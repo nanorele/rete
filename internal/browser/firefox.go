@@ -61,10 +61,10 @@ const firefoxUserChrome = `/* Written by Rete: the page is hosted inside the Exp
 func (d *firefoxDriver) prepare() ([]string, error) {
 	dir := d.s.dir
 	_ = os.Remove(filepath.Join(dir, firefoxPortFile))
-	if err := os.MkdirAll(filepath.Join(dir, "chrome"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "chrome"), privateDir); err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(filepath.Join(dir, "chrome", "userChrome.css"), []byte(firefoxUserChrome), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "chrome", "userChrome.css"), []byte(firefoxUserChrome), privateFile); err != nil {
 		return nil, err
 	}
 	port := d.s.fwd.Port()
@@ -127,7 +127,7 @@ func (d *firefoxDriver) prepare() ([]string, error) {
 		v, _ := json.Marshal(p.value)
 		fmt.Fprintf(&b, "user_pref(%q, %s);\n", p.name, v)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "user.js"), []byte(b.String()), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "user.js"), []byte(b.String()), privateFile); err != nil {
 		return nil, err
 	}
 	return []string{"-profile", dir, "-no-remote", "-new-instance", "--remote-debugging-port", "0", BlankURL}, nil

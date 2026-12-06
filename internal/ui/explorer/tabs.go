@@ -237,17 +237,26 @@ func (s *Section) layoutTab(gtx layout.Context, idx, closeW int) layout.Dimensio
 
 func (s *Section) layoutAddCell(gtx layout.Context) layout.Dimensions {
 	size := gtx.Constraints.Min
+	enabled := s.selected() != nil
 	bg := theme.BgDark
-	if s.AddTabBtn.Hovered() {
+	if enabled && s.AddTabBtn.Hovered() {
 		bg = theme.BgHover
 	}
 	paint.FillShape(gtx.Ops, bg, clip.Rect{Max: size}.Op())
-	return s.AddTabBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		pointer.CursorPointer.Add(gtx.Ops)
+	draw := func(gtx layout.Context) layout.Dimensions {
+		col := disabledOn(bg)
+		if enabled {
+			col = textOn(bg)
+			pointer.CursorPointer.Add(gtx.Ops)
+		}
 		return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			sz := gtx.Dp(unit.Dp(16))
 			gtx.Constraints = layout.Exact(image.Pt(sz, sz))
-			return widgets.IconAdd.Layout(gtx, textOn(bg))
+			return widgets.IconAdd.Layout(gtx, col)
 		})
-	})
+	}
+	if !enabled {
+		return draw(gtx)
+	}
+	return s.AddTabBtn.Layout(gtx, draw)
 }

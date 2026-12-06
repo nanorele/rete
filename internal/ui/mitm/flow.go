@@ -256,6 +256,30 @@ func (s *Store) FindByID(id uint64) *Flow {
 	return nil
 }
 
+func (s *Store) Refresh(prev *Flow, id uint64) *Flow {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, f := range s.flows {
+		if f.ID != id {
+			continue
+		}
+		if !f.Live() {
+			c := *f
+			c.stored = false
+			return &c
+		}
+		if prev == nil || prev.ID != id || prev.rev != f.rev {
+			return cloneFlow(f)
+		}
+		c := *f
+		c.stored = false
+		c.ReqBody, c.RespBody = prev.ReqBody, prev.RespBody
+		c.ReqHeaders, c.RespHeaders = prev.ReqHeaders, prev.RespHeaders
+		return &c
+	}
+	return nil
+}
+
 func cloneFlow(f *Flow) *Flow {
 	if f == nil {
 		return nil

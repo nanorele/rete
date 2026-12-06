@@ -6,26 +6,38 @@ import (
 	"time"
 )
 
-const redrawMinInterval = 50 * time.Millisecond
+const (
+	redrawMinInterval    = 50 * time.Millisecond
+	redrawStatusInterval = 500 * time.Millisecond
+)
 
 type redrawGate struct {
 	mu      sync.Mutex
 	last    time.Time
 	pending bool
 	hidden  atomic.Bool
+	status  atomic.Bool
 	fire    func()
 }
 
+func (g *redrawGate) muted() bool {
+	return g.hidden.Load() && !g.status.Load()
+}
+
 func (g *redrawGate) notify() {
-	if g.hidden.Load() {
+	if g.muted() {
 		return
+	}
+	interval := redrawMinInterval
+	if g.hidden.Load() {
+		interval = redrawStatusInterval
 	}
 	g.mu.Lock()
 	if g.pending {
 		g.mu.Unlock()
 		return
 	}
-	wait := redrawMinInterval - time.Since(g.last)
+	wait := interval - time.Since(g.last)
 	if wait > 0 {
 		g.pending = true
 		g.mu.Unlock()
@@ -46,9 +58,13 @@ func (g *redrawGate) flush() {
 	g.last = time.Now()
 	fire := g.fire
 	g.mu.Unlock()
-	if fire != nil && !g.hidden.Load() {
+	if fire != nil && !g.muted() {
 		fire()
 	}
+}
+
+func (s *UIState) SetStatusVisible(visible bool) {
+	s.redraw.status.Store(visible)
 }
 
 func (s *UIState) SetSectionVisible(visible bool) {
@@ -57,5 +73,6 @@ func (s *UIState) SetSectionVisible(visible bool) {
 		s.CtxOpen = false
 		s.WSCtxOpen = false
 		s.ClearConfirmOpen = false
+		s.AnnotateOpen = false
 	}
 }

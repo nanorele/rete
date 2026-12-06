@@ -76,6 +76,7 @@ func (t *RequestTab) drainBodyChans() {
 		case res := <-t.binaryFileChan:
 			t.BinaryFilePath = res.path
 			t.BinaryFileSize = res.size
+			t.UpdateSystemHeaders()
 			t.dirtyCheckNeeded = true
 		default:
 		}

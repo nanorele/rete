@@ -165,7 +165,7 @@ func (ui *AppUI) layoutCloseConfirm(gtx layout.Context) {
 	}
 	if !cc.focused {
 		cc.focused = true
-		gtx.Execute(key.FocusCmd{})
+		ui.takeModalFocus(gtx)
 	}
 	layoutModal(gtx, &cc.tag, ui.layoutCloseConfirmPanel)
 }

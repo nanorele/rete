@@ -63,7 +63,37 @@ func runeIdxToByte(text []byte, runeIdx int) int {
 
 type ResponseViewer struct {
 	textCore
+
+	ctxTag     bool
+	ctxPending bool
+	ctxPos     image.Point
+	ctxOrigin  menuOrigin
 }
+
+func (v *ResponseViewer) TakeContextPress() (image.Point, menuOrigin, bool) {
+	if !v.ctxPending {
+		return image.Point{}, menuOrigin{}, false
+	}
+	v.ctxPending = false
+	return v.ctxPos, v.ctxOrigin, true
+}
+
+func (v *ResponseViewer) SelectionRange() (int, int) {
+	s, e := v.selStart, v.selEnd
+	if s > e {
+		s, e = e, s
+	}
+	return max(s, 0), min(e, len(v.text))
+}
+
+func (v *ResponseViewer) SetSelection(start, end int) {
+	v.selStart = min(max(start, 0), len(v.text))
+	v.selEnd = min(max(end, 0), len(v.text))
+	v.dragActive = false
+	v.dragPosValid = false
+}
+
+func (v *ResponseViewer) TextGen() uint64 { return v.textGen }
 
 func NewResponseViewer() *ResponseViewer {
 	return &ResponseViewer{
@@ -375,6 +405,7 @@ func (s ResponseViewerStyle) Layout(gtx layout.Context) layout.Dimensions {
 	}
 	v.Click.Add(gtx.Ops)
 	event.Op(gtx.Ops, v)
+	event.Op(gtx.Ops, &v.ctxTag)
 
 	if pad > 0 {
 		padTr := op.Offset(image.Pt(pad, pad)).Push(gtx.Ops)
@@ -403,7 +434,11 @@ func (s ResponseViewerStyle) Layout(gtx layout.Context) layout.Dimensions {
 			v.selStart, v.selEnd = v.sourceLineBoundsAt(off)
 			v.dragActive = false
 		case clicks == 2:
-			v.selStart, v.selEnd = v.wordBoundsAt(off)
+			if bs, be, ok := v.valueBoundsAt(off, s.Lang == syntax.LangJSON); ok {
+				v.selStart, v.selEnd = bs, be
+			} else {
+				v.selStart, v.selEnd = v.wordBoundsAt(off)
+			}
 			v.dragActive = false
 		case ev.Modifiers&key.ModShift != 0:
 			v.selEnd = off
@@ -416,6 +451,35 @@ func (s ResponseViewerStyle) Layout(gtx layout.Context) layout.Dimensions {
 			v.dragActive = true
 			v.dragPos = ev.Position
 			v.dragPosValid = true
+		}
+		hasSel = v.selStart != v.selEnd
+	}
+
+	for {
+		ev, ok := gtx.Event(pointer.Filter{Target: &v.ctxTag, Kinds: pointer.Press})
+		if !ok {
+			break
+		}
+		pe, ok := ev.(pointer.Event)
+		if !ok || pe.Kind != pointer.Press || !pe.Buttons.Contain(pointer.ButtonSecondary) {
+			continue
+		}
+		pos := image.Pt(int(pe.Position.X), int(pe.Position.Y))
+		off := v.coordToByteOffset(gtx, pos.X-pad, pos.Y-pad, charAdv, exactLineH, innerW, s.Wrap)
+		if selS, selE := v.SelectionRange(); off < selS || off > selE || selS == selE {
+			if bs, be, ok := v.valueBoundsAt(off, false); ok {
+				v.SetSelection(bs, be)
+			}
+		}
+		gtx.Execute(key.FocusCmd{Tag: v})
+		v.ctxPending = true
+		v.ctxPos = pos
+		v.ctxOrigin = menuOrigin{}
+		if ws := widgets.GlobalWindowSize; ws.X > 0 && ws.Y > 0 {
+			v.ctxOrigin = menuOrigin{
+				pt: image.Pt(int(widgets.GlobalPointerPos.X)-pos.X, int(widgets.GlobalPointerPos.Y)-pos.Y),
+				ok: true,
+			}
 		}
 		hasSel = v.selStart != v.selEnd
 	}

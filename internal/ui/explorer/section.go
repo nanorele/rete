@@ -32,6 +32,7 @@ func (s *Section) Layout(gtx layout.Context, host *Host) layout.Dimensions {
 	s.laidOut = true
 	size := gtx.Constraints.Max
 	paint.FillShape(gtx.Ops, theme.Bg, clip.Rect{Max: size}.Op())
+	s.handleTabMenu(gtx)
 
 	y := 0
 	stack := func(w layout.Widget) {
@@ -84,7 +85,7 @@ func (s *Section) Layout(gtx layout.Context, host *Host) layout.Dimensions {
 	return layout.Dimensions{Size: size}
 }
 
-func (s *Section) layoutTabMenu(gtx layout.Context) {
+func (s *Section) handleTabMenu(gtx layout.Context) {
 	run := func(clk *widget.Clickable, fn func(i int)) {
 		for clk.Clicked(gtx) {
 			i := s.ctxIdx
@@ -113,6 +114,9 @@ func (s *Section) layoutTabMenu(gtx layout.Context) {
 			s.closeTab(j)
 		}
 	})
+}
+
+func (s *Section) layoutTabMenu(gtx layout.Context) {
 	if !s.ctxOpen {
 		return
 	}
@@ -129,10 +133,13 @@ func (s *Section) layoutTabMenu(gtx layout.Context) {
 func (s *Section) navigate(t *Tab, input string) {
 	target := browser.NormalizeURL(input)
 	if t == nil {
-		s.NewTab(target)
+		if s.selected() != nil {
+			s.newTabFor(s.SelectedID, target).typed = true
+		}
 		return
 	}
 	t.URL = target
+	t.typed = true
 	t.errText = ""
 	s.urlShown = ""
 	s.markDirty()
@@ -168,12 +175,28 @@ func (s *Section) layoutToolbar(gtx layout.Context) layout.Dimensions {
 	th := s.host.Theme
 	t := s.activeTab()
 
+	widgets.HandleEditorShortcuts(gtx, &s.URL)
+	revert := false
+	for !s.MenuOpen() {
+		ev, ok := gtx.Event(key.Filter{Focus: &s.URL, Name: key.NameEscape})
+		if !ok {
+			break
+		}
+		if e, ok := ev.(key.Event); ok && e.State == key.Press {
+			revert = true
+		}
+	}
 	for {
 		ev, ok := s.URL.Update(gtx)
 		if !ok {
 			break
 		}
-		if _, ok := ev.(widget.SubmitEvent); ok {
+		switch ev.(type) {
+		case widget.ChangeEvent:
+			s.urlEdited = true
+		case widget.SubmitEvent:
+			s.urlEdited = false
+			gtx.Execute(key.FocusCmd{})
 			s.navigate(t, s.URL.Text())
 			t = s.activeTab()
 		}
@@ -182,9 +205,14 @@ func (s *Section) layoutToolbar(gtx layout.Context) layout.Dimensions {
 	if t != nil && !browser.IsBlank(t.URL) {
 		shown = browser.DisplayURL(t.URL)
 	}
-	if t != s.urlTab || (!gtx.Focused(&s.URL) && shown != s.urlShown) {
+	typing := gtx.Focused(&s.URL) && s.urlEdited
+	if revert || t != s.urlTab || (!typing && shown != s.urlShown) {
 		s.URL.SetText(shown)
+		if gtx.Focused(&s.URL) {
+			s.URL.SetCaret(s.URL.Len(), s.URL.Len())
+		}
 		s.urlTab, s.urlShown = t, shown
+		s.urlEdited = false
 	}
 	if s.urlFocused {
 		s.urlFocused = false
@@ -219,7 +247,7 @@ func (s *Section) layoutToolbar(gtx layout.Context) layout.Dimensions {
 		s.markDirty()
 	}
 	for s.ProfileBtn.Clicked(gtx) {
-		s.profileMenu = !s.profileMenu
+		s.profileMenu = !s.profileMenu && len(s.Profiles) > 0
 	}
 	for _, p := range s.Profiles {
 		for p.Pick.Clicked(gtx) {
@@ -439,13 +467,24 @@ func (s *Section) layoutNet(gtx layout.Context) layout.Dimensions {
 	if rt.log.Sync(&rt.view) || rt.net.Doc != rt.view.Doc {
 		rt.net.SyncLive(rt.view.Doc, rt.view.Reset, rt.view.Shift, rt.view.Changed)
 	}
+	widgets.HandleEditorShortcuts(gtx, &s.Filter)
 	for {
 		ev, ok := s.Filter.Update(gtx)
 		if !ok {
 			break
 		}
 		if _, ok := ev.(widget.ChangeEvent); ok {
-			s.netNote = ""
+			s.setNetNote("", false)
+		}
+	}
+	if s.netNote != "" && !s.netNoteErr {
+		if s.netNoteUntil.IsZero() {
+			s.netNoteUntil = gtx.Now.Add(netNoteLife)
+		}
+		if gtx.Now.Before(s.netNoteUntil) {
+			gtx.Execute(op.InvalidateCmd{At: s.netNoteUntil})
+		} else {
+			s.setNetNote("", false)
 		}
 	}
 	rt.net.SetFilter(s.Filter.Text())
@@ -512,11 +551,28 @@ func (s *Section) layoutNetBar(gtx layout.Context, rt *runtime) layout.Dimension
 			layout.Rigid(label(th, unit.Sp(11), count+" requests", mutedOn(bar)).Layout),
 			layout.Rigid(layout.Spacer{Width: unit.Dp(12)}.Layout),
 			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+				fieldW := min(gtx.Constraints.Max.X, gtx.Dp(unit.Dp(320)))
 				if s.netNote != "" {
-					return layout.W.Layout(gtx, label(th, unit.Sp(11), s.netNote, mutedOn(bar)).Layout)
+					fieldW = min(fieldW, gtx.Constraints.Max.X/2)
 				}
-				gtx.Constraints.Max.X = min(gtx.Constraints.Max.X, gtx.Dp(unit.Dp(320)))
-				return widgets.TextField(gtx, fieldTheme(th, theme.BgField), &s.Filter, "Filter by URL, method, status or type", true, nil, 0, unit.Sp(11))
+				return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						gtx.Constraints.Min.X, gtx.Constraints.Max.X = fieldW, fieldW
+						return widgets.TextField(gtx, fieldTheme(th, theme.BgField), &s.Filter, "Filter by URL, method, status or type", true, nil, 0, unit.Sp(11))
+					}),
+					layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
+					layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+						if s.netNote == "" {
+							return layout.Dimensions{}
+						}
+						col := mutedOn(bar)
+						if s.netNoteErr {
+							col = badOn(bar)
+						}
+						gtx.Constraints.Min.X = 0
+						return label(th, unit.Sp(11), s.netNote, col).Layout(gtx)
+					}),
+				)
 			}),
 			gap,
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -582,9 +638,9 @@ func (s *Section) exportHAR(rt *runtime) {
 	create := s.host.CreateFile
 	go func() {
 		defer s.exporting.Store(false)
-		note := ""
+		note, failed := "", false
 		defer func() {
-			s.post(func() { s.netNote = note })
+			s.post(func() { s.setNetNote(note, failed) })
 		}()
 		w, err := create(safeName(name) + ".har")
 		if err != nil || w == nil {
@@ -599,11 +655,17 @@ func (s *Section) exportHAR(rt *runtime) {
 			err = cerr
 		}
 		if err != nil {
-			note = "Export failed: " + err.Error()
+			note, failed = "Export failed: "+err.Error(), true
 			return
 		}
 		note = "Exported " + strconv.Itoa(len(doc.Entries)) + " requests"
 	}()
+}
+
+const netNoteLife = 6 * time.Second
+
+func (s *Section) setNetNote(note string, failed bool) {
+	s.netNote, s.netNoteErr, s.netNoteUntil = note, failed, time.Time{}
 }
 
 func safeName(name string) string {
@@ -664,6 +726,7 @@ func (s *Section) bringToFront(rt *runtime, t *Tab) {
 			}
 			if err != nil {
 				rt.retryAt = time.Now().Add(500 * time.Millisecond)
+				time.AfterFunc(500*time.Millisecond, s.invalidate)
 				return
 			}
 			if rt.session() == sess {
@@ -685,6 +748,10 @@ func (s *Section) EndFrame(blocked bool) {
 	s.syncScheme()
 	visible := s.laidOut
 	s.laidOut = false
+	if !visible {
+		s.drain()
+		s.flushSave(false)
+	}
 	var want *browser.View
 	t := s.activeTab()
 	if v := s.viewOf(t); visible && v.Alive() {

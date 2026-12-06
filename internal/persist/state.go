@@ -78,6 +78,9 @@ type WSTabState struct {
 	HeadersCollapsed   bool          `json:"headers_collapsed,omitempty"`
 	ComposeCollapsed   bool          `json:"compose_collapsed,omitempty"`
 	MessagesCollapsed  bool          `json:"messages_collapsed,omitempty"`
+	HeadersAbsHeight   int           `json:"headers_abs_height,omitempty"`
+	Composer           string        `json:"composer,omitempty"`
+	ComposerBinary     bool          `json:"composer_binary,omitempty"`
 	ComposeSavedRatio  float32       `json:"compose_saved_ratio,omitempty"`
 	MsgsSavedRatio     float32       `json:"msgs_saved_ratio,omitempty"`
 }

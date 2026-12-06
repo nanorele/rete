@@ -11,6 +11,21 @@ type (
 	Def           = pkgtheme.Def
 )
 
+const (
+	TextContrast       = pkgtheme.TextContrast
+	IconContrast       = pkgtheme.IconContrast
+	OverrideContrast   = pkgtheme.OverrideContrast
+	DisabledContrast   = pkgtheme.DisabledContrast
+	BorderContrast     = pkgtheme.BorderContrast
+	ThumbContrast      = pkgtheme.ThumbContrast
+	SearchTextContrast = pkgtheme.SearchTextContrast
+)
+
+var (
+	Harden = pkgtheme.Harden
+	Guard  = pkgtheme.Guard
+)
+
 var (
 	Shade             = pkgtheme.Shade
 	Mix               = pkgtheme.Mix

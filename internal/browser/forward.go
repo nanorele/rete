@@ -284,7 +284,10 @@ func (f *Forwarder) tunnel(c net.Conn, br *bufio.Reader, req *http.Request) {
 		return
 	}
 	if err != nil {
-		writeProxyError(c, err)
+		if g != nil && loopbackName(hostOnly(req.Host)) {
+			up = Proxy{}
+		}
+		writeProxyError(c, up, err)
 		return
 	}
 	if !f.track(remote) {
@@ -305,7 +308,7 @@ func (f *Forwarder) roundTrip(c net.Conn, br *bufio.Reader, req *http.Request) b
 	up, tr, route := f.snapshot()
 	if req.URL == nil || req.URL.Host == "" {
 		if req.Host == "" {
-			writeProxyError(c, errors.New("request has no target host"))
+			writeProxyError(c, Proxy{}, errors.New("request has no target host"))
 			return false
 		}
 		req.URL.Scheme = "http"
@@ -313,6 +316,10 @@ func (f *Forwarder) roundTrip(c net.Conn, br *bufio.Reader, req *http.Request) b
 	}
 	if req.URL.Scheme == "" {
 		req.URL.Scheme = "http"
+	}
+	if f.own(req.URL) {
+		writeNotAProxyRequest(c)
+		return false
 	}
 	if g, local := f.watch(); g != nil {
 		host := req.URL.Hostname()
@@ -324,7 +331,7 @@ func (f *Forwarder) roundTrip(c net.Conn, br *bufio.Reader, req *http.Request) b
 		// What is not relayed is connected to from here, under watch. This
 		// computer is never asked for through the proxy.
 		if !up.Active() || loopbackName(host) {
-			tr = local
+			tr, up = local, Proxy{}
 		}
 		route = context.WithValue(route, permitKey{}, permitted)
 	}
@@ -343,7 +350,7 @@ func (f *Forwarder) roundTrip(c net.Conn, br *bufio.Reader, req *http.Request) b
 		return false
 	}
 	if err != nil {
-		writeProxyError(c, err)
+		writeProxyError(c, up, err)
 		return false
 	}
 	if resp.StatusCode == http.StatusSwitchingProtocols {
@@ -377,6 +384,22 @@ func (f *Forwarder) roundTrip(c net.Conn, br *bufio.Reader, req *http.Request) b
 	return keep
 }
 
+func (f *Forwarder) own(u *url.URL) bool {
+	port := u.Port()
+	if port == "" {
+		port = "80"
+		if u.Scheme == "https" {
+			port = "443"
+		}
+	}
+	return port == strconv.Itoa(f.Port()) && loopbackName(u.Hostname())
+}
+
+func writeNotAProxyRequest(c net.Conn) {
+	msg := "rete: this address is the proxy of a browser profile and serves no pages\n"
+	_, _ = fmt.Fprintf(c, "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(msg), msg)
+}
+
 func pipe(client net.Conn, clientR io.Reader, remote net.Conn) {
 	done := make(chan struct{}, 2)
 	go func() {
@@ -402,8 +425,42 @@ func closeWrite(c net.Conn) {
 	_ = c.Close()
 }
 
-func writeProxyError(c net.Conn, err error) {
-	msg := "rete: upstream proxy error: " + err.Error() + "\n"
+func proxyErrorText(up Proxy, err error) string {
+	if !up.Active() {
+		return err.Error()
+	}
+	var dns *net.DNSError
+	if errors.As(err, &dns) {
+		return "the address of the upstream proxy could not be resolved"
+	}
+	var cert *tls.CertificateVerificationError
+	if errors.As(err, &cert) {
+		return "the certificate of the upstream proxy was not accepted"
+	}
+	text := err.Error()
+	var op *net.OpError
+	if errors.As(err, &op) {
+		for {
+			var inner *net.OpError
+			if op.Err == nil || !errors.As(op.Err, &inner) {
+				break
+			}
+			op = inner
+		}
+		text = "the upstream proxy could not be reached"
+		if op.Err != nil {
+			text += ": " + op.Err.Error()
+		}
+	}
+	text = strings.ReplaceAll(text, up.Addr(), "the proxy")
+	if host := strings.TrimSpace(up.Host); len(host) >= 4 {
+		text = strings.ReplaceAll(text, host, "the proxy")
+	}
+	return text
+}
+
+func writeProxyError(c net.Conn, up Proxy, err error) {
+	msg := "rete: upstream proxy error: " + proxyErrorText(up, err) + "\n"
 	_, _ = fmt.Fprintf(c, "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(msg), msg)
 }
 

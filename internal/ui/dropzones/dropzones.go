@@ -157,20 +157,9 @@ func (s *State) LayoutOverlay(gtx layout.Context, host *Host) {
 	for i := len(s.zones) - 1; i >= 0; i-- {
 		z := s.zones[i]
 		isHover := z.id == hovered
-		fill := theme.WithAlpha(theme.Accent, 36)
-		borderCol := theme.WithAlpha(theme.Accent, 120)
-		labelCol := theme.FgMuted
-		if isHover {
-			fill = theme.WithAlpha(theme.Accent, 110)
-			borderCol = theme.AccentHover
-			labelCol = theme.Fg
-		}
+		fill, borderCol, labelCol := zoneColors(isHover, z.id == autoZone)
 		labelRect := z.rect
 		if z.id == autoZone {
-			fill = theme.WithAlpha(theme.Accent, 18)
-			if isHover {
-				fill = theme.WithAlpha(theme.Accent, 48)
-			}
 			labelRect = s.freeRect(z.rect)
 		}
 		paint.FillShape(gtx.Ops, fill, clip.Rect(z.rect).Op())
@@ -178,6 +167,26 @@ func (s *State) LayoutOverlay(gtx layout.Context, host *Host) {
 		s.drawZoneLabel(gtx, labelRect, z.label, labelCol, borderCol)
 	}
 	op.Defer(gtx.Ops, macro.Stop())
+}
+
+func zoneColors(hovered, auto bool) (fill, border, label color.NRGBA) {
+	fill = theme.WithAlpha(theme.Accent, 36)
+	border = theme.AccentMark
+	label = theme.FgMuted
+	if hovered {
+		fill = theme.WithAlpha(theme.Accent, 110)
+		border = theme.AccentHover
+		label = theme.Fg
+	}
+	if auto {
+		fill = theme.WithAlpha(theme.Accent, 18)
+		if hovered {
+			fill = theme.WithAlpha(theme.Accent, 48)
+		}
+	}
+	border = theme.Legible(border, theme.IconContrast,
+		theme.Composite(fill, theme.Bg), theme.Composite(fill, theme.BgDark), theme.Composite(fill, theme.BgField), theme.BgPopup)
+	return fill, border, label
 }
 
 func (s *State) freeRect(whole image.Rectangle) image.Rectangle {

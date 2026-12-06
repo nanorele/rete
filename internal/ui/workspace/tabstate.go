@@ -127,6 +127,13 @@ func TabFromState(ts persist.TabState) *RequestTab {
 		ws.HeadersCollapsed = ts.WS.HeadersCollapsed
 		ws.ComposeCollapsed = ts.WS.ComposeCollapsed
 		ws.MessagesCollapsed = ts.WS.MessagesCollapsed
+		if ts.WS.HeadersAbsHeight > 0 {
+			ws.HeadersAbsHeight = ts.WS.HeadersAbsHeight
+		}
+		if ts.WS.Composer != "" {
+			ws.ComposerEditor.SetText(ts.WS.Composer)
+		}
+		ws.OpcodeText = !ts.WS.ComposerBinary
 		ws.composeSavedRatio = ts.WS.ComposeSavedRatio
 		ws.msgsSavedRatio = ts.WS.MsgsSavedRatio
 		for _, s := range ts.WS.SavedSends {
@@ -237,6 +244,9 @@ func StateFromTab(rt *RequestTab) persist.TabState {
 			HeadersCollapsed:   rt.WS.HeadersCollapsed,
 			ComposeCollapsed:   rt.WS.ComposeCollapsed,
 			MessagesCollapsed:  rt.WS.MessagesCollapsed,
+			HeadersAbsHeight:   rt.WS.HeadersAbsHeight,
+			Composer:           rt.WS.ComposerEditor.Text(),
+			ComposerBinary:     !rt.WS.OpcodeText,
 			ComposeSavedRatio:  rt.WS.composeSavedRatio,
 			MsgsSavedRatio:     rt.WS.msgsSavedRatio,
 		}

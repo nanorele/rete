@@ -57,6 +57,14 @@ const (
 	listHeaderDp  = 32
 )
 
+func colPx(gtx layout.Context, w unit.Dp) int {
+	px := gtx.Dp(w)
+	if m := gtx.Metric; m.PxPerDp > 0 && m.PxPerSp > m.PxPerDp {
+		px = int(float32(px)*m.PxPerSp/m.PxPerDp + 0.5)
+	}
+	return px
+}
+
 var rowBtnHover = color.NRGBA{R: 0x88, G: 0x88, B: 0x88, A: 0x44}
 
 func vCentred(gtx layout.Context, h int, w layout.Widget) layout.Dimensions {
@@ -107,7 +115,7 @@ func histVisibleCols(gtx layout.Context, avail int) (vis [len(histCols)]bool) {
 			}
 			n += gtx.Dp(unit.Dp(histGapDp))
 			if i != histHostCol {
-				n += gtx.Dp(histColWidth(i))
+				n += colPx(gtx, histColWidth(i))
 			}
 		}
 		return n
@@ -213,7 +221,7 @@ func (s *UIState) historyHeader(gtx layout.Context) layout.Dimensions {
 			if w == 0 {
 				children = append(children, layout.Flexed(1, cell))
 			} else {
-				px := gtx.Dp(w)
+				px := colPx(gtx, w)
 				children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					gtx.Constraints.Min.X = px
 					gtx.Constraints.Max.X = px
@@ -232,37 +240,30 @@ func (s *UIState) flowRow(gtx layout.Context, f *Flow, w *rowWidgets, selected b
 	clk, more := &w.Click, &w.More
 	gutter := listGutter(gtx, s.host.Theme, &s.List)
 	return clk.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		bg := theme.Bg
-		if hl := highlightColor(f.Highlight); hl != (color.NRGBA{}) {
-			bg = hl
-		}
-		if selected {
-			bg = theme.AccentDim
-		} else if clk.Hovered() {
-			bg = theme.BgHover
-		}
+		hovered := clk.Hovered()
+		bg := rowFill(f.Highlight, selected, hovered)
+		muted := readable(theme.FgMuted, bg)
 		fullW := gtx.Constraints.Max.X
 		contentW := max(fullW-gutter, 0)
 		pointer.CursorPointer.Add(gtx.Ops)
 		event.Op(gtx.Ops, &w.ctx)
-		hovered := clk.Hovered()
 		dims := rowBand(gtx, bg, unit.Dp(listRowDp), func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints.Max.X = contentW
 			gtx.Constraints.Min.X = min(gtx.Constraints.Min.X, contentW)
 			return layout.Inset{Top: unit.Dp(3), Bottom: unit.Dp(3), Left: unit.Dp(widgets.TableHInset), Right: unit.Dp(widgets.TableHInset)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 				cells := []func(gtx layout.Context) layout.Dimensions{
 					func(gtx layout.Context) layout.Dimensions {
-						return textCell(s.host.Theme, fmt.Sprintf("%d", f.ID), text.Start, theme.FgMuted, false)(gtx)
+						return textCell(s.host.Theme, fmt.Sprintf("%d", f.ID), text.Start, muted, false)(gtx)
 					},
-					methodCell(s.host.Theme, f.Method),
-					hostCell(s.host.Theme, f),
-					srcCell(s.host.Theme, f),
-					statusCell(s.host.Theme, f),
+					methodCell(s.host.Theme, f.Method, bg),
+					hostCell(s.host.Theme, f, bg),
+					srcCell(s.host.Theme, f, bg),
+					statusCell(s.host.Theme, f, bg),
 					func(gtx layout.Context) layout.Dimensions {
-						return textCell(s.host.Theme, humanSize(f.RespSize), text.End, theme.FgMuted, true)(gtx)
+						return textCell(s.host.Theme, humanSize(f.RespSize), text.End, muted, true)(gtx)
 					},
 					func(gtx layout.Context) layout.Dimensions {
-						return textCell(s.host.Theme, humanDuration(f), text.End, theme.FgMuted, true)(gtx)
+						return textCell(s.host.Theme, humanDuration(f), text.End, muted, true)(gtx)
 					},
 				}
 				children := make([]layout.FlexChild, 0, 2*len(cells)+1)
@@ -275,7 +276,7 @@ func (s *UIState) flowRow(gtx layout.Context, f *Flow, w *rowWidgets, selected b
 					if w == 0 {
 						children = append(children, layout.Flexed(1, c))
 					} else {
-						px := gtx.Dp(w)
+						px := colPx(gtx, w)
 						children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 							gtx.Constraints.Min.X = px
 							gtx.Constraints.Max.X = px
@@ -296,10 +297,10 @@ func (s *UIState) flowRow(gtx layout.Context, f *Flow, w *rowWidgets, selected b
 		more.Layout(bgtx, func(gtx layout.Context) layout.Dimensions {
 			col := theme.Transparent
 			if hovered {
-				col = theme.FgMuted
+				col = rowMoreIcon(theme.FgMuted, bg, false)
 			}
 			if more.Hovered() {
-				col = s.host.Theme.Fg
+				col = rowMoreIcon(s.host.Theme.Fg, bg, true)
 				paint.FillShape(gtx.Ops, rowBtnHover, clip.Rect{Max: gtx.Constraints.Min}.Op())
 			}
 			pointer.CursorPointer.Add(gtx.Ops)
@@ -327,17 +328,17 @@ func textCell(th *material.Theme, s string, al text.Alignment, col color.NRGBA, 
 	}
 }
 
-func methodCell(th *material.Theme, method string) func(layout.Context) layout.Dimensions {
+func methodCell(th *material.Theme, method string, bg color.NRGBA) func(layout.Context) layout.Dimensions {
 	return func(gtx layout.Context) layout.Dimensions {
 		lbl := material.Label(th, unit.Sp(11), method)
-		lbl.Color = theme.MethodColor(method)
+		lbl.Color = readable(theme.MethodColor(method), bg)
 		lbl.Font.Weight = font.Bold
 		lbl.MaxLines = 1
 		return lbl.Layout(gtx)
 	}
 }
 
-func hostCell(th *material.Theme, f *Flow) func(layout.Context) layout.Dimensions {
+func hostCell(th *material.Theme, f *Flow, bg color.NRGBA) func(layout.Context) layout.Dimensions {
 	return func(gtx layout.Context) layout.Dimensions {
 		host := f.Host
 		if f.Path != "" {
@@ -348,6 +349,7 @@ func hostCell(th *material.Theme, f *Flow) func(layout.Context) layout.Dimension
 		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 				lbl := material.Label(th, unit.Sp(11), host)
+				lbl.Color = readable(th.Fg, bg)
 				lbl.MaxLines = 1
 				lbl.Truncator = "…"
 				lbl.Font.Typeface = widgets.MonoTypeface
@@ -358,7 +360,7 @@ func hostCell(th *material.Theme, f *Flow) func(layout.Context) layout.Dimension
 					return layout.Dimensions{}
 				}
 				lbl := material.Label(th, unit.Sp(10), "  💬 "+f.Comment)
-				lbl.Color = theme.FgMuted
+				lbl.Color = readable(theme.FgMuted, bg)
 				lbl.MaxLines = 1
 				lbl.Truncator = "…"
 				return lbl.Layout(gtx)
@@ -367,7 +369,7 @@ func hostCell(th *material.Theme, f *Flow) func(layout.Context) layout.Dimension
 	}
 }
 
-func srcCell(th *material.Theme, f *Flow) func(layout.Context) layout.Dimensions {
+func srcCell(th *material.Theme, f *Flow, bg color.NRGBA) func(layout.Context) layout.Dimensions {
 	return func(gtx layout.Context) layout.Dimensions {
 		src := f.Src
 		if src == "" {
@@ -378,38 +380,21 @@ func srcCell(th *material.Theme, f *Flow) func(layout.Context) layout.Dimensions
 			col = theme.Accent
 		}
 		lbl := material.Label(th, unit.Sp(10), src)
-		lbl.Color = col
+		lbl.Color = readable(col, bg)
 		lbl.MaxLines = 1
 		lbl.Font.Typeface = widgets.MonoTypeface
 		return lbl.Layout(gtx)
 	}
 }
 
-func statusCell(th *material.Theme, f *Flow) func(layout.Context) layout.Dimensions {
+func statusCell(th *material.Theme, f *Flow, bg color.NRGBA) func(layout.Context) layout.Dimensions {
 	return func(gtx layout.Context) layout.Dimensions {
-		var s string
-		col := theme.FgMuted
-		switch {
-		case f.Error != "":
-			s = "ERR"
-			col = theme.Danger
-		case f.StatusCode == 0:
-			s = "…"
-		default:
+		s, col := statusTone(f)
+		if s == "" {
 			s = strconv.Itoa(f.StatusCode)
-			switch {
-			case f.StatusCode >= 500:
-				col = theme.Danger
-			case f.StatusCode >= 400:
-				col = theme.MethodPost
-			case f.StatusCode >= 300:
-				col = theme.Accent
-			case f.StatusCode >= 200:
-				col = theme.MethodGet
-			}
 		}
 		lbl := material.Label(th, unit.Sp(11), s)
-		lbl.Color = col
+		lbl.Color = readable(col, bg)
 		lbl.Alignment = text.End
 		lbl.MaxLines = 1
 		lbl.Font.Typeface = widgets.MonoTypeface

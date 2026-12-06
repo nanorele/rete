@@ -249,10 +249,7 @@ func Render(gtx layout.Context, th *material.Theme, p *State) layout.Dimensions 
 	cx := svRect.Min.X + int(clamp01(p.S)*float32(svW-1))
 	cy := svRect.Min.Y + int((1-clamp01(p.V))*float32(svH-1))
 	r := border * 5
-	ringCol := color.NRGBA{R: 255, G: 255, B: 255, A: 230}
-	if p.V > 0.6 && p.S < 0.5 {
-		ringCol = color.NRGBA{R: 30, G: 30, B: 30, A: 230}
-	}
+	ringCol := svRingColor(p.H, p.S, p.V)
 	paint.FillShape(gtx.Ops, ringCol, clip.Stroke{
 		Path:  clip.Ellipse{Min: image.Pt(cx-r, cy-r), Max: image.Pt(cx+r, cy+r)}.Path(gtx.Ops),
 		Width: float32(border * 2),
@@ -408,6 +405,16 @@ func Render(gtx layout.Context, th *material.Theme, p *State) layout.Dimensions 
 		gtx.Execute(op.InvalidateCmd{})
 	}
 	return layout.Dimensions{Size: cardSize}
+}
+
+func svRingColor(h, s, v float32) color.NRGBA {
+	under := hsvToRGB(h, clamp01(s), clamp01(v))
+	light := color.NRGBA{R: 255, G: 255, B: 255, A: 230}
+	dark := color.NRGBA{R: 30, G: 30, B: 30, A: 230}
+	if theme.ContrastRatio(theme.Composite(dark, under), under) > theme.ContrastRatio(theme.Composite(light, under), under) {
+		return dark
+	}
+	return light
 }
 
 var _ = event.Op

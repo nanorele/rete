@@ -251,13 +251,14 @@ func TestMITMBadgeClickInvokesToggle(t *testing.T) {
 	rg.b.MITMShow = true
 	rg.b.MITMActive = true
 	rg.b.MITMAddr = "127.0.0.1:8080"
-	rg.b.OnMITMToggle = func() { calls++ }
+	rg.b.MITMLink = true
+	rg.b.OnMITMOpen = func() { calls++ }
 	rg.frames(2)
 
 	rg.b.BtnMITM.Click()
 	rg.frame()
 	if calls != 1 {
-		t.Errorf("OnMITMToggle called %d times, want 1", calls)
+		t.Errorf("OnMITMOpen called %d times, want 1", calls)
 	}
 }
 
@@ -276,7 +277,8 @@ func TestMITMBadgeTakesPrecedenceOverNetBadge(t *testing.T) {
 	rg.b.MITMAddr = "127.0.0.1:8080"
 	rg.b.NetActive = true
 	var mitm, net int
-	rg.b.OnMITMToggle = func() { mitm++ }
+	rg.b.MITMLink = true
+	rg.b.OnMITMOpen = func() { mitm++ }
 	rg.b.OnNetToggle = func() { net++ }
 	rg.frames(2)
 
@@ -676,14 +678,15 @@ func TestMITMBadgeCompactsInsteadOfDisappearing(t *testing.T) {
 	rg.b.MITMAddr = "127.0.0.1:8080"
 	rg.b.MITMFlows = 13
 	var calls int
-	rg.b.OnMITMToggle = func() { calls++ }
+	rg.b.MITMLink = true
+	rg.b.OnMITMOpen = func() { calls++ }
 	rg.frames(2)
 	for x := float32(150); x < 420 && calls == 0; x += 4 {
 		rg.press(x, 15)
 		rg.release(x, 15)
 	}
 	if calls == 0 {
-		t.Fatal("the proxy status badge (the only Stop control in the title bar) must stay available at 560px")
+		t.Fatal("the proxy status badge (the way back to the Proxy section) must stay available at 560px")
 	}
 }
 

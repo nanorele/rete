@@ -122,7 +122,7 @@ func (s *Section) toolbar(gtx layout.Context) layout.Dimensions {
 func (s *Section) toolbarError(gtx layout.Context) layout.Dimensions {
 	gtx.Constraints.Min.X = gtx.Constraints.Max.X
 	lbl := material.Label(s.host.Theme, unit.Sp(11), s.Banner)
-	lbl.Color = theme.Danger
+	lbl.Color = toolbarErrorText()
 	lbl.MaxLines = 3
 	lbl.Truncator = "…"
 	return lbl.Layout(gtx)
@@ -141,7 +141,7 @@ func (s *Section) toolbarRows(gtx layout.Context) layout.Dimensions {
 			sz := gtx.Dp(unit.Dp(18))
 			gtx.Constraints.Min = image.Pt(sz, sz)
 			gtx.Constraints.Max = gtx.Constraints.Min
-			return widgets.IconHAR.Layout(gtx, theme.Accent)
+			return widgets.IconHAR.Layout(gtx, toolbarMark())
 		}),
 		layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {

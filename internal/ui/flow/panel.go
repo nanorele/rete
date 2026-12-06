@@ -15,6 +15,7 @@ import (
 	"github.com/nanorele/gio/io/event"
 	"github.com/nanorele/gio/io/key"
 	"github.com/nanorele/gio/io/pointer"
+	"github.com/nanorele/gio/io/semantic"
 	"github.com/nanorele/gio/layout"
 	"github.com/nanorele/gio/op"
 	"github.com/nanorele/gio/op/clip"
@@ -136,7 +137,7 @@ func (ed *Editor) layoutModeToggle(gtx layout.Context, th *material.Theme) layou
 			pointer.CursorPointer.Add(gtx.Ops)
 			if active {
 				ih := gtx.Dp(unit.Dp(2))
-				paint.FillShape(gtx.Ops, theme.Accent, clip.Rect{Min: image.Pt(0, sz.Y-ih), Max: sz}.Op())
+				paint.FillShape(gtx.Ops, accentMark(), clip.Rect{Min: image.Pt(0, sz.Y-ih), Max: sz}.Op())
 			}
 			col := theme.FgMuted
 			if active {
@@ -212,7 +213,7 @@ func (ed *Editor) statusLine(gtx layout.Context, th *material.Theme) layout.Dime
 				x := 0
 				if icon {
 					is := lineH * 3 / 4
-					drawWarnIcon(gtx, f32.Pt(0, float32(lineH-is)/2), float32(is), warnColor)
+					drawWarnIcon(gtx, f32.Pt(0, float32(lineH-is)/2), float32(is), warnMark(theme.Bg), theme.Bg)
 					x = is + gtx.Dp(unit.Dp(4))
 				}
 				defer op.Offset(image.Pt(x, 0)).Push(gtx.Ops).Pop()
@@ -228,7 +229,7 @@ func (ed *Editor) statusLine(gtx layout.Context, th *material.Theme) layout.Dime
 	}
 	noteCol := theme.FgMuted
 	if warn {
-		noteCol = warnColor
+		noteCol = warnText(theme.Bg)
 	}
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		line(status, theme.FgMuted, false),
@@ -246,7 +247,7 @@ func hand(gtx layout.Context, d layout.Dimensions) layout.Dimensions {
 func (ed *Editor) squareIconBtn(gtx layout.Context, clk *widget.Clickable, ic *widget.Icon, s int, bg, fg color.NRGBA) layout.Dimensions {
 	return clk.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		if clk.Hovered() {
-			bg = theme.Mix(bg, theme.Fg, 0.12)
+			bg = hoverFill(bg)
 		}
 		rect := image.Rectangle{Max: image.Pt(s, s)}
 		rr := gtx.Dp(unit.Dp(5))
@@ -596,7 +597,7 @@ func (ed *Editor) fieldEditor(gtx layout.Context, th *material.Theme, e *widget.
 			rect := image.Rectangle{Max: gtx.Constraints.Min}
 			border := theme.Border
 			if gtx.Focused(e) {
-				border = theme.Accent
+				border = focusBorder()
 			}
 			paint.FillShape(gtx.Ops, theme.BgField, clip.UniformRRect(rect, rr).Op(gtx.Ops))
 			paint.FillShape(gtx.Ops, border, clip.Stroke{Path: clip.UniformRRect(rect, rr).Path(gtx.Ops), Width: 1}.Op())
@@ -615,11 +616,14 @@ func (ed *Editor) fieldEditor(gtx layout.Context, th *material.Theme, e *widget.
 					if !ok {
 						break
 					}
-					if _, ok := ev.(widget.SubmitEvent); ok {
+					switch ev.(type) {
+					case widget.SubmitEvent:
 						gtx.Execute(key.FocusCmd{})
 						if onSubmit != nil {
 							onSubmit()
 						}
+					case widget.ChangeEvent:
+						ed.touch()
 					}
 				}
 				me := material.Editor(th, e, hint)
@@ -631,24 +635,33 @@ func (ed *Editor) fieldEditor(gtx layout.Context, th *material.Theme, e *widget.
 	)
 }
 
-func (ed *Editor) chipRow(gtx layout.Context, th *material.Theme, btns []*widget.Clickable, labels []string, selected string, onClick func(string)) layout.Dimensions {
+func chipClicks(gtx layout.Context, btns []*widget.Clickable, labels []string, onClick func(string)) {
+	for i := range labels {
+		for btns[i].Clicked(gtx) {
+			onClick(labels[i])
+		}
+	}
+}
+
+func (ed *Editor) chipRow(gtx layout.Context, th *material.Theme, btns []*widget.Clickable, labels []string, selected string) layout.Dimensions {
 	avail := gtx.Constraints.Max.X
 	chip := func(i int) layout.FlexChild {
 		return layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return layout.Inset{Right: unit.Dp(4), Bottom: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 				return btns[i].Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 					active := labels[i] == selected
-					bg := theme.BgField
-					fg := theme.FgMuted
-					if active {
-						bg = theme.BtnPrimary
-						fg = theme.BtnPrimaryFg
-					} else if btns[i].Hovered() {
-						bg = theme.BgHover
-					}
+					semantic.SelectedOp(active).Add(gtx.Ops)
+					bg, fg := chipColors(active, btns[i].Hovered())
 					return layout.Background{}.Layout(gtx,
 						func(gtx layout.Context) layout.Dimensions {
-							paint.FillShape(gtx.Ops, bg, clip.UniformRRect(image.Rectangle{Max: gtx.Constraints.Min}, gtx.Dp(unit.Dp(4))).Op(gtx.Ops))
+							rect := image.Rectangle{Max: gtx.Constraints.Min}
+							rr := gtx.Dp(unit.Dp(4))
+							if ring := gtx.Dp(unit.Dp(1)); active && ring > 0 {
+								paint.FillShape(gtx.Ops, chipStateMark(), clip.UniformRRect(rect, rr).Op(gtx.Ops))
+								paint.FillShape(gtx.Ops, theme.Composite(bg, theme.Bg), clip.UniformRRect(rect.Inset(ring), pillRadius(rr-ring, rect.Inset(ring))).Op(gtx.Ops))
+							} else {
+								paint.FillShape(gtx.Ops, bg, clip.UniformRRect(rect, rr).Op(gtx.Ops))
+							}
 							pointer.CursorPointer.Add(gtx.Ops)
 							return layout.Dimensions{Size: gtx.Constraints.Min}
 						},
@@ -680,9 +693,6 @@ func (ed *Editor) chipRow(gtx layout.Context, th *material.Theme, btns []*widget
 	}
 	for i := range labels {
 		i := i
-		for btns[i].Clicked(gtx) {
-			onClick(labels[i])
-		}
 		cw := widgets.MeasureTextWidthCached(gtx, th, unit.Sp(11), font.Font{}, labels[i]) + gtx.Dp(unit.Dp(20))
 		if used > 0 && used+cw > avail {
 			flush()
@@ -696,6 +706,7 @@ func (ed *Editor) chipRow(gtx layout.Context, th *material.Theme, btns []*widget
 
 func (ed *Editor) radioRow(gtx layout.Context, th *material.Theme, clk *widget.Clickable, title string, active bool) layout.Dimensions {
 	return clk.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		semantic.SelectedOp(active).Add(gtx.Ops)
 		gtx.Constraints.Min.X = gtx.Constraints.Max.X
 		bg := theme.Transparent
 		if clk.Hovered() {
@@ -712,7 +723,7 @@ func (ed *Editor) radioRow(gtx layout.Context, th *material.Theme, clk *widget.C
 				circ := image.Rect(c.X-r, c.Y-r, c.X+r, c.Y+r)
 				col := theme.FgDim
 				if active {
-					col = theme.Accent
+					col = accentMark()
 					paint.FillShape(gtx.Ops, col, clip.Ellipse(circ).Op(gtx.Ops))
 				}
 				paint.FillShape(gtx.Ops, col, clip.Stroke{Path: clip.Ellipse(circ).Path(gtx.Ops), Width: 1.5}.Op())
@@ -740,13 +751,13 @@ func (ed *Editor) warnBlock(gtx layout.Context, th *material.Theme, n *Node) lay
 	}
 	return layout.Inset{Top: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		is := gtx.Sp(unit.Sp(11))
-		drawWarnIcon(gtx, f32.Pt(0, float32(gtx.Dp(unit.Dp(1)))), float32(is), warnColor)
+		drawWarnIcon(gtx, f32.Pt(0, float32(gtx.Dp(unit.Dp(1)))), float32(is), warnMark(theme.Bg), theme.Bg)
 		x := is + gtx.Dp(unit.Dp(5))
 		defer op.Offset(image.Pt(x, 0)).Push(gtx.Ops).Pop()
 		gtx.Constraints.Max.X -= x
 		gtx.Constraints.Min.X = 0
 		lbl := material.Label(th, unit.Sp(11), "Unknown variables: "+joinComma(missing))
-		lbl.Color = warnColor
+		lbl.Color = warnText(theme.Bg)
 		d := lbl.Layout(gtx)
 		d.Size.X += x
 		return d
@@ -1004,7 +1015,31 @@ func (ed *Editor) fitMenu(gtx layout.Context, th *material.Theme, tag event.Tag,
 	return image.Rectangle{Min: origin, Max: origin.Add(dims.Size)}
 }
 
+func (ed *Editor) deleteClicks(gtx layout.Context) {
+	for ed.BtnDelete.Clicked(gtx) {
+		if n := ed.selectedNode(); n != nil {
+			if n.Kind == KindStart {
+				continue
+			}
+			ed.pushHistory()
+			if len(ed.selected) > 1 {
+				for id := range ed.selected {
+					ed.Scenario.RemoveNode(id)
+				}
+			} else {
+				ed.Scenario.RemoveNode(n.ID)
+			}
+			ed.clearSelection()
+		} else if e := ed.selectedEdge(); e != nil {
+			ed.pushHistory()
+			ed.Scenario.RemoveEdge(e.ID)
+			ed.selEdgeID = ""
+		}
+	}
+}
+
 func (ed *Editor) layoutProps(gtx layout.Context, th *material.Theme) layout.Dimensions {
+	ed.deleteClicks(gtx)
 	if n := ed.selectedNode(); n != nil {
 		return ed.layoutNodeProps(gtx, th, n)
 	}
@@ -1032,7 +1067,7 @@ func (ed *Editor) layoutNodeProps(gtx layout.Context, th *material.Theme, n *Nod
 					title += " · " + strconv.Itoa(len(ed.selected)) + " selected"
 				}
 				lbl := material.Label(th, unit.Sp(13), title)
-				lbl.Color = kindColor(n.Kind)
+				lbl.Color = kindTitle(n.Kind)
 				return lbl.Layout(gtx)
 			})
 		}),
@@ -1094,6 +1129,16 @@ func (ed *Editor) layoutNodeProps(gtx layout.Context, th *material.Theme, n *Nod
 		for i := range authTypes {
 			authBtns[i] = &ed.authKindBtn[i]
 		}
+		chipClicks(gtx, authBtns, authTypes, func(a string) {
+			if a == "none" {
+				a = ""
+			}
+			if n.AuthType == a {
+				return
+			}
+			ed.pushHistory()
+			n.AuthType = a
+		})
 		sel := n.AuthType
 		if sel == "" {
 			sel = "none"
@@ -1101,14 +1146,7 @@ func (ed *Editor) layoutNodeProps(gtx layout.Context, th *material.Theme, n *Nod
 		out := []layout.FlexChild{
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions { return ed.sectionLabel(gtx, th, "Auth") }),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return ed.chipRow(gtx, th, authBtns, authTypes, sel, func(a string) {
-					ed.pushHistory()
-					if a == "none" {
-						n.AuthType = ""
-					} else {
-						n.AuthType = a
-					}
-				})
+				return ed.chipRow(gtx, th, authBtns, authTypes, sel)
 			}),
 		}
 		switch n.AuthType {
@@ -1153,13 +1191,17 @@ func (ed *Editor) layoutNodeProps(gtx layout.Context, th *material.Theme, n *Nod
 		for i := range methods {
 			btns[i] = &ed.methodBtn[i]
 		}
+		chipClicks(gtx, btns, methods, func(m string) {
+			if n.Method == m {
+				return
+			}
+			ed.pushHistory()
+			n.Method = m
+		})
 		children = append(children,
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions { return ed.sectionLabel(gtx, th, "Method") }),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return ed.chipRow(gtx, th, btns, methods, n.Method, func(m string) {
-					ed.pushHistory()
-					n.Method = m
-				})
+				return ed.chipRow(gtx, th, btns, methods, n.Method)
 			}),
 		)
 		children = append(children, urlSection("https://example.com/api or {{base_url}}/path")...)
@@ -1169,6 +1211,13 @@ func (ed *Editor) layoutNodeProps(gtx layout.Context, th *material.Theme, n *Nod
 		for i := range bodyTypes {
 			btBtns[i] = &ed.bodyTypeBtn[i]
 		}
+		chipClicks(gtx, btBtns, bodyTypes, func(b string) {
+			if n.BodyType == b || (n.BodyType == "" && b == "raw") {
+				return
+			}
+			ed.pushHistory()
+			n.BodyType = b
+		})
 		bt := n.BodyType
 		if bt == "" {
 			bt = "raw"
@@ -1176,10 +1225,7 @@ func (ed *Editor) layoutNodeProps(gtx layout.Context, th *material.Theme, n *Nod
 		children = append(children,
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions { return ed.sectionLabel(gtx, th, "Body") }),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return ed.chipRow(gtx, th, btBtns, bodyTypes, bt, func(b string) {
-					ed.pushHistory()
-					n.BodyType = b
-				})
+				return ed.chipRow(gtx, th, btBtns, bodyTypes, bt)
 			}),
 		)
 		switch bt {
@@ -1234,14 +1280,18 @@ func (ed *Editor) layoutNodeProps(gtx layout.Context, th *material.Theme, n *Nod
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				opTypes := []string{"TEXT", "BIN"}
 				opBtns := []*widget.Clickable{&ed.wsOpBtn[0], &ed.wsOpBtn[1]}
+				chipClicks(gtx, opBtns, opTypes, func(o string) {
+					if n.WSOpcode == o || (n.WSOpcode == "" && o == "TEXT") {
+						return
+					}
+					ed.pushHistory()
+					n.WSOpcode = o
+				})
 				sel := n.WSOpcode
 				if sel == "" {
 					sel = "TEXT"
 				}
-				return ed.chipRow(gtx, th, opBtns, opTypes, sel, func(o string) {
-					ed.pushHistory()
-					n.WSOpcode = o
-				})
+				return ed.chipRow(gtx, th, opBtns, opTypes, sel)
 			}),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return ed.sectionLabel(gtx, th, short("Collect replies for, ms", "Wait, ms"))
@@ -1252,25 +1302,29 @@ func (ed *Editor) layoutNodeProps(gtx layout.Context, th *material.Theme, n *Nod
 			layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				lbls := []string{"skip TLS verify"}
+				btns := []*widget.Clickable{&ed.wsInsecBtn[0]}
+				chipClicks(gtx, btns, lbls, func(string) {
+					ed.pushHistory()
+					n.InsecureTLS = !n.InsecureTLS
+				})
 				sel := ""
 				if n.InsecureTLS {
 					sel = lbls[0]
 				}
-				return ed.chipRow(gtx, th, []*widget.Clickable{&ed.wsInsecBtn[0]}, lbls, sel, func(string) {
-					ed.pushHistory()
-					n.InsecureTLS = !n.InsecureTLS
-				})
+				return ed.chipRow(gtx, th, btns, lbls, sel)
 			}),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				lbls := []string{"keep socket open"}
+				btns := []*widget.Clickable{&ed.wsKeepBtn}
+				chipClicks(gtx, btns, lbls, func(string) {
+					ed.pushHistory()
+					n.KeepOpen = !n.KeepOpen
+				})
 				sel := ""
 				if n.KeepOpen {
 					sel = lbls[0]
 				}
-				return ed.chipRow(gtx, th, []*widget.Clickable{&ed.wsKeepBtn}, lbls, sel, func(string) {
-					ed.pushHistory()
-					n.KeepOpen = !n.KeepOpen
-				})
+				return ed.chipRow(gtx, th, btns, lbls, sel)
 			}),
 		)
 		children = append(children, authCookieSections()...)
@@ -1291,14 +1345,18 @@ func (ed *Editor) layoutNodeProps(gtx layout.Context, th *material.Theme, n *Nod
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				opTypes := []string{"TEXT", "BIN"}
 				opBtns := []*widget.Clickable{&ed.wsOpBtn[0], &ed.wsOpBtn[1]}
+				chipClicks(gtx, opBtns, opTypes, func(o string) {
+					if n.WSOpcode == o || (n.WSOpcode == "" && o == "TEXT") {
+						return
+					}
+					ed.pushHistory()
+					n.WSOpcode = o
+				})
 				sel := n.WSOpcode
 				if sel == "" {
 					sel = "TEXT"
 				}
-				return ed.chipRow(gtx, th, opBtns, opTypes, sel, func(o string) {
-					ed.pushHistory()
-					n.WSOpcode = o
-				})
+				return ed.chipRow(gtx, th, opBtns, opTypes, sel)
 			}),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return ed.sectionLabel(gtx, th, short("Collect replies for, ms", "Wait, ms"))
@@ -1309,14 +1367,16 @@ func (ed *Editor) layoutNodeProps(gtx layout.Context, th *material.Theme, n *Nod
 			layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				lbls := []string{"close socket after"}
+				btns := []*widget.Clickable{&ed.wsCloseBtn}
+				chipClicks(gtx, btns, lbls, func(string) {
+					ed.pushHistory()
+					n.WSClose = !n.WSClose
+				})
 				sel := ""
 				if n.WSClose {
 					sel = lbls[0]
 				}
-				return ed.chipRow(gtx, th, []*widget.Clickable{&ed.wsCloseBtn}, lbls, sel, func(string) {
-					ed.pushHistory()
-					n.WSClose = !n.WSClose
-				})
+				return ed.chipRow(gtx, th, btns, lbls, sel)
 			}),
 			hint("Sends the message into the socket opened by the nearest previous WebSocket node with 'keep socket open'. Replies collected during the wait window become the response body for conditions and Set Variable."),
 		)
@@ -1439,17 +1499,6 @@ func (ed *Editor) layoutNodeProps(gtx layout.Context, th *material.Theme, n *Nod
 				)
 			}),
 		)
-		for ed.BtnDelete.Clicked(gtx) {
-			ed.pushHistory()
-			if len(ed.selected) > 1 {
-				for id := range ed.selected {
-					ed.Scenario.RemoveNode(id)
-				}
-			} else {
-				ed.Scenario.RemoveNode(n.ID)
-			}
-			ed.clearSelection()
-		}
 		label := "Delete node"
 		if len(ed.selected) > 1 {
 			label = "Delete " + strconv.Itoa(len(ed.selected)) + " nodes"
@@ -1538,10 +1587,14 @@ func (ed *Editor) layoutEdgeProps(gtx layout.Context, th *material.Theme, e *Edg
 			}),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions { return ed.sectionLabel(gtx, th, "Comparison") }),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return ed.chipRow(gtx, th, btns, ops, e.Op, func(o string) {
+				chipClicks(gtx, btns, ops, func(o string) {
+					if e.Op == o {
+						return
+					}
 					ed.pushHistory()
 					e.Op = o
 				})
+				return ed.chipRow(gtx, th, btns, ops, e.Op)
 			}),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions { return ed.sectionLabel(gtx, th, "Count") }),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -1560,10 +1613,14 @@ func (ed *Editor) layoutEdgeProps(gtx layout.Context, th *material.Theme, e *Edg
 			}),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions { return ed.sectionLabel(gtx, th, "Comparison") }),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return ed.chipRow(gtx, th, btns, valueOps, e.Op, func(o string) {
+				chipClicks(gtx, btns, valueOps, func(o string) {
+					if e.Op == o {
+						return
+					}
 					ed.pushHistory()
 					e.Op = o
 				})
+				return ed.chipRow(gtx, th, btns, valueOps, e.Op)
 			}),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				lbl := "Expected value ({{vars}} allowed)"
@@ -1578,11 +1635,6 @@ func (ed *Editor) layoutEdgeProps(gtx layout.Context, th *material.Theme, e *Edg
 		)
 	}
 
-	for ed.BtnDelete.Clicked(gtx) {
-		ed.pushHistory()
-		ed.Scenario.RemoveEdge(e.ID)
-		ed.selEdgeID = ""
-	}
 	delLbl := "Delete arrow"
 	if ed.panelCompact {
 		delLbl = "Delete"
@@ -1597,17 +1649,6 @@ func (ed *Editor) layoutEdgeProps(gtx layout.Context, th *material.Theme, e *Edg
 	}))
 
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
-}
-
-func statusCodeColor(code int, ok bool) color.NRGBA {
-	switch {
-	case !ok:
-		return theme.Danger
-	case code >= 300 && code < 400:
-		return color.NRGBA{R: 235, G: 180, B: 60, A: 255}
-	default:
-		return color.NRGBA{R: 70, G: 190, B: 100, A: 255}
-	}
 }
 
 func fmtDur(d time.Duration) string {
@@ -1689,6 +1730,7 @@ func (ed *Editor) historyRows(gtx layout.Context, th *material.Theme) (int, func
 }
 
 func (ed *Editor) historyRunRow(gtx layout.Context, th *material.Theme, rec, selected *RunRecord) layout.Dimensions {
+	st := ed.Runner.runState(rec)
 	return rec.SelBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		gtx.Constraints.Min.X = gtx.Constraints.Max.X
 		bg := theme.Transparent
@@ -1706,15 +1748,7 @@ func (ed *Editor) historyRunRow(gtx layout.Context, th *material.Theme, rec, sel
 				r := gtx.Dp(unit.Dp(4))
 				c := image.Pt(gtx.Dp(unit.Dp(9)), rect.Max.Y/2)
 				circ := image.Rect(c.X-r, c.Y-r, c.X+r, c.Y+r)
-				col := color.NRGBA{R: 235, G: 180, B: 60, A: 255}
-				if rec.Done {
-					if rec.Failed || rec.Stopped {
-						col = theme.Danger
-					} else {
-						col = color.NRGBA{R: 70, G: 190, B: 100, A: 255}
-					}
-				}
-				paint.FillShape(gtx.Ops, col, clip.Ellipse(circ).Op(gtx.Ops))
+				paint.FillShape(gtx.Ops, runDot(st), clip.Ellipse(circ).Op(gtx.Ops))
 				return layout.Dimensions{Size: image.Pt(gtx.Dp(unit.Dp(18)), rect.Max.Y)}
 			}),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -1726,7 +1760,7 @@ func (ed *Editor) historyRunRow(gtx layout.Context, th *material.Theme, rec, sel
 						clock = clock[:5]
 					}
 					txt = itoa(rec.Seq) + " · " + clock
-				} else if d := fmtDur(rec.Dur); rec.Done && d != "" {
+				} else if d := fmtDur(st.dur); st.done && d != "" {
 					txt += " · " + d
 				}
 				lbl := material.Label(th, unit.Sp(11), txt)

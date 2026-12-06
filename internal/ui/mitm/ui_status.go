@@ -96,7 +96,7 @@ func (s *UIState) statusContent(gtx layout.Context, msg string) layout.Dimension
 							lbl := material.Label(s.host.Theme, unit.Sp(11), msg)
 							lbl.Color = theme.FgMuted
 							if isErr {
-								lbl.Color = theme.Danger
+								lbl.Color = onBar(theme.Danger)
 							}
 							lbl.MaxLines = 1
 							lbl.Truncator = "…"

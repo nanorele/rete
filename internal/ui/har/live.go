@@ -37,19 +37,28 @@ func (st *Section) SyncLive(doc *har.HAR, reset bool, shift int, changed []int) 
 		st.ReqRows = nil
 		st.reqSet = rowSet{}
 		st.visValid = false
+		st.pageCount = nil
+		st.SelReq = -1
+		if !rebind && shift > 0 {
+			if sel >= shift {
+				st.SelReq = sel - shift
+			}
+			st.liveBase += shift
+			st.bodyStale = true
+			st.followEnd = !st.ReqList.Position.BeforeEnd
+			if st.filter == "" && st.SelPageID == "" {
+				st.ReqList.Position.First = max(st.ReqList.Position.First-shift, 0)
+			}
+			return
+		}
 		st.docGen++
+		st.liveBase = 0
 		st.inspFor = ""
 		st.ReqViewerKey = ""
 		st.bodyCacheKey = ""
 		st.bodyCache = nil
-		st.pageCount = nil
-		st.SelReq = -1
-		if !rebind && shift > 0 && sel >= shift {
-			st.SelReq = sel - shift
-		}
-		if rebind || shift < 0 {
-			st.ReqList.Position = layout.Position{}
-		}
+		st.bodyStale = false
+		st.ReqList.Position = layout.Position{}
 		st.followEnd = true
 		return
 	}

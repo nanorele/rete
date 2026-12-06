@@ -86,7 +86,7 @@ func TestRootMenuHasExportTreeAndSeparator(t *testing.T) {
 	req := rig.addRequest(root, "r", "GET")
 
 	labels := flatLabels(nodeMenuItems(root))
-	want := []string{"Add Request", "Add Folder", "Rename", "Duplicate", "Export", "---", "Add Separator", "---", "Delete"}
+	want := []string{"Add request", "Add folder", "Rename", "Duplicate", "Export", "---", "Add separator", "---", "Delete"}
 	if strings.Join(labels, ",") != strings.Join(want, ",") {
 		t.Fatalf("root menu = %v, want %v", labels, want)
 	}
@@ -109,7 +109,7 @@ func TestRootMenuHasExportTreeAndSeparator(t *testing.T) {
 
 	reqLabels := flatLabels(nodeMenuItems(req))
 	for _, l := range reqLabels {
-		if l == "Export" || l == "Add Separator" {
+		if l == "Export" || l == "Add separator" {
 			t.Errorf("request menu must not offer %q: %v", l, reqLabels)
 		}
 	}

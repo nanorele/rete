@@ -250,6 +250,18 @@ type RequestTab struct {
 	AuthUser        widget.Editor
 	AuthPass        widget.Editor
 
+	RespCtxOpen       bool
+	RespCtxCopyBtn    widget.Clickable
+	RespCtxSelAllBtn  widget.Clickable
+	RespCtxPreviewBtn widget.Clickable
+	respCtxPos        image.Point
+	respCtxOrigin     menuOrigin
+	respCtxSelS       int
+	respCtxSelE       int
+	respCtxGen        uint64
+	respCtxImage      bool
+	ImgPreview        imagePreview
+
 	ErrDetailsBtn  widget.Clickable
 	ErrCopyBtn     widget.Clickable
 	ErrDetailsOpen bool
@@ -302,11 +314,11 @@ type RequestTab struct {
 	focusNext      *widget.Editor
 	focusFrames    int
 	suppressedAuto map[string]bool
+	gqlRev         uint64
 	kvRowExtraDp   int
 
-	ReqLabel     gesture.Click
-	RespLabel    gesture.Click
-	HeadersLabel gesture.Click
+	ReqLabel  gesture.Click
+	RespLabel gesture.Click
 
 	BodyType        model.BodyType
 	FormParts       []*FormDataPart
@@ -432,7 +444,7 @@ const (
 func (t *RequestTab) layoutBodyTypeSelector(gtx layout.Context, th *material.Theme) layout.Dimensions {
 	for t.BodyTypeBtn.Clicked(gtx) {
 		t.BodyTypeOpen = !t.BodyTypeOpen
-		t.bodyTypeMenu.capture(&t.BodyTypeBtn)
+		t.bodyTypeMenu.capture(gtx, &t.BodyTypeBtn)
 	}
 	for i := range t.BodyTypeChoices {
 		for t.BodyTypeChoices[i].Clicked(gtx) {
@@ -674,7 +686,7 @@ func (t *RequestTab) kvFitDp(rows int) int {
 }
 
 func (t *RequestTab) headersFitDp(activeKV []*HeaderItem) int {
-	if t.ReqSubTab == reqSubAuth {
+	if t.reqSub() == reqSubAuth {
 		if t.AuthType == authBasic {
 			return 150 + 3*t.kvRowExtraDp
 		}
@@ -720,7 +732,7 @@ func (t *RequestTab) layoutModeBtn(gtx layout.Context, btn *widget.Clickable, ve
 		}
 		iconCol := theme.FgMuted
 		if pinned {
-			widgets.PaintBorder1px(gtx, gtx.Constraints.Min, theme.Accent)
+			widgets.PaintBorder1px(gtx, gtx.Constraints.Min, pinnedLayoutBorder())
 			iconCol = theme.Fg
 		}
 		pointer.CursorPointer.Add(gtx.Ops)
@@ -777,7 +789,7 @@ func (p barPart) replay(gtx layout.Context) layout.Dimensions {
 func (t *RequestTab) layoutSaveToColBtn(gtx layout.Context) layout.Dimensions {
 	iconColor := theme.FgDisabled
 	if t.IsDirty {
-		iconColor = theme.Accent
+		iconColor = saveIconColor()
 	}
 	return t.SaveToColBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		s := gtx.Dp(unit.Dp(22))
@@ -949,15 +961,12 @@ func (t *RequestTab) checkDirty() {
 		t.IsDirty = true
 		return
 	}
-	if string(t.ReqEditor.Bytes()) != req.Body {
+	gql := t.Method == MethodGraphQL
+	if gql && t.gqlDirty(req) {
 		t.IsDirty = true
 		return
 	}
-	if t.BodyType != req.BodyType {
-		t.IsDirty = true
-		return
-	}
-	if t.BinaryFilePath != req.BinaryPath {
+	if !gql && (string(t.ReqEditor.Bytes()) != req.Body || t.BodyType != req.BodyType || t.BinaryFilePath != req.BinaryPath) {
 		t.IsDirty = true
 		return
 	}
@@ -971,7 +980,7 @@ func (t *RequestTab) checkDirty() {
 		t.IsDirty = true
 		return
 	}
-	if t.formPartsDirty(req) || t.urlEncodedDirty(req) {
+	if !gql && (t.formPartsDirty(req) || t.urlEncodedDirty(req)) {
 		t.IsDirty = true
 		return
 	}
@@ -1068,6 +1077,11 @@ func (t *RequestTab) SaveToCollection() *collections.ParsedCollection {
 	req.BinaryPath = src.binaryPath
 	req.Auth = t.AuthModel()
 	req.Cookies = t.CookieModels()
+	req.GQLQuery, req.GQLVariables = "", ""
+	if src.method == MethodGraphQL {
+		g := t.EnsureGQL()
+		req.GQLQuery, req.GQLVariables = g.Query.Text(), g.Variables.Text()
+	}
 	req.FormParts = req.FormParts[:0]
 	for _, p := range src.formParts {
 		if p.Key == "" {
@@ -1157,7 +1171,19 @@ func (t *RequestTab) persistedFields() requestFields {
 
 func (t *RequestTab) baseDirty(req *model.ParsedRequest) bool {
 	b := t.BaseState
-	if b.method != req.Method || b.url != req.URL || b.reqBody != req.Body || b.bodyType != req.BodyType || b.binaryPath != req.BinaryPath {
+	if b.method != req.Method || b.url != req.URL {
+		return true
+	}
+	if b.method == MethodGraphQL {
+		var rows [][2]string
+		for _, h := range b.headers {
+			if h[0] != "" {
+				rows = append(rows, h)
+			}
+		}
+		return t.gqlDirty(req) || headerRowsDiffer(rows, req) || t.AuthModel() != req.Auth || t.cookiesDirty(req)
+	}
+	if b.reqBody != req.Body || b.bodyType != req.BodyType || b.binaryPath != req.BinaryPath {
 		return true
 	}
 	var rows [][2]string
@@ -1200,22 +1226,35 @@ func (t *RequestTab) baseDirty(req *model.ParsedRequest) bool {
 	return t.AuthModel() != req.Auth || t.cookiesDirty(req)
 }
 
+func normHeaderRow(k, v string) ([2]string, bool) {
+	k = strings.TrimSpace(utils.SanitizeText(k))
+	if k == "" {
+		return [2]string{}, false
+	}
+	return [2]string{k, strings.TrimSpace(utils.SanitizeText(v))}, true
+}
+
 func headerRowsDiffer(rows [][2]string, req *model.ParsedRequest) bool {
-	saved := RequestHeaderRows(req)
-	if len(rows) != len(saved) {
-		return true
+	left := map[[2]string]int{}
+	n := 0
+	for _, kv := range RequestHeaderRows(req) {
+		if r, ok := normHeaderRow(kv.Key, kv.Value); ok {
+			left[r]++
+			n++
+		}
 	}
-	left := make(map[[2]string]int, len(saved))
-	for _, kv := range saved {
-		left[[2]string{kv.Key, kv.Value}]++
-	}
-	for _, r := range rows {
+	for _, raw := range rows {
+		r, ok := normHeaderRow(raw[0], raw[1])
+		if !ok {
+			continue
+		}
 		if left[r] == 0 {
 			return true
 		}
 		left[r]--
+		n--
 	}
-	return false
+	return n != 0
 }
 
 func (t *RequestTab) requestFocus(gtx layout.Context, ed *widget.Editor) {
@@ -1340,9 +1379,9 @@ func (t *RequestTab) UpdateSystemHeaders() {
 	case model.BodyURLEncoded:
 		sysHeaders["Content-Type"] = "application/x-www-form-urlencoded"
 	case model.BodyFormData:
-
+		sysHeaders["Content-Type"] = multipartAutoContentType
 	case model.BodyBinary:
-		sysHeaders["Content-Type"] = "application/octet-stream"
+		sysHeaders["Content-Type"] = binaryContentType(t.BinaryFilePath)
 	default:
 		autoCT := "text/plain"
 		if t.ReqEditor.Len() > 0 {
@@ -1364,7 +1403,16 @@ func (t *RequestTab) UpdateSystemHeaders() {
 		sysHeaders["Content-Type"] = "application/json"
 	}
 
+	for _, h := range t.Headers {
+		if !h.IsGenerated && len(t.suppressedAuto) > 0 {
+			delete(t.suppressedAuto, strings.ToLower(strings.TrimSpace(h.Key.Text())))
+		}
+	}
+	forced := t.contentTypeForced()
 	for sysK := range sysHeaders {
+		if forced && sysK == "Content-Type" {
+			continue
+		}
 		if t.suppressedAuto[strings.ToLower(sysK)] {
 			delete(sysHeaders, sysK)
 		}
@@ -1373,6 +1421,9 @@ func (t *RequestTab) UpdateSystemHeaders() {
 		if !h.IsGenerated {
 			k := h.Key.Text()
 			for sysK := range sysHeaders {
+				if forced && sysK == "Content-Type" {
+					continue
+				}
 				if strings.EqualFold(k, sysK) {
 					delete(sysHeaders, sysK)
 				}
@@ -1740,6 +1791,7 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 		case widget.SubmitEvent:
 			if t.Method != MethodWS || t.WS == nil || t.WS.State() != WSStateOpen {
 				t.URLSubmitted = true
+				gtx.Execute(op.InvalidateCmd{})
 			}
 		case widget.ChangeEvent:
 			t.dirtyCheckNeeded = true
@@ -1753,6 +1805,13 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 		t.dirtyCheckNeeded = true
 		t.ReqSearch.invalidate()
 	}
+	if t.Method == MethodGraphQL && t.GQL != nil {
+		if rev := t.GQL.Query.Revision() + t.GQL.Variables.Revision(); rev != t.gqlRev {
+			t.gqlRev = rev
+			t.dirtyCheckNeeded = true
+		}
+	}
+	t.drainBodyChans()
 
 	select {
 	case res := <-t.responseChan:
@@ -1849,7 +1908,7 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 	for t.MethodBtn.Clicked(gtx) {
 		t.MethodListOpen = !t.MethodListOpen
 		t.ProtocolListOpen = false
-		t.methodMenu.capture(&t.MethodBtn)
+		t.methodMenu.capture(gtx, &t.MethodBtn)
 	}
 	for i := range t.MethodClickables {
 		for t.MethodClickables[i].Clicked(gtx) {
@@ -1865,15 +1924,19 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 	for t.ProtocolBtn.Clicked(gtx) {
 		t.ProtocolListOpen = !t.ProtocolListOpen
 		t.MethodListOpen = false
-		t.protocolMenu.capture(&t.ProtocolBtn)
+		t.protocolMenu.capture(gtx, &t.ProtocolBtn)
 	}
 	for i := range t.ProtocolClickables {
 		for t.ProtocolClickables[i].Clicked(gtx) {
+			prevSub := t.reqSub()
 			if protocols[i] != t.protocolName() {
 				t.leaveProtocol(th)
 			}
 			switch protocols[i] {
 			case "WS":
+				if t.Run != nil {
+					t.Run.stop()
+				}
 				if t.Method != MethodWS {
 					if t.Method != MethodGraphQL {
 						t.LastHTTPMethod = t.Method
@@ -1904,14 +1967,18 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 				}
 			}
 			t.UpdateSystemHeaders()
+			if t.reqSub() != prevSub && t.HeadersExpanded {
+				t.fitPrevHeadersDp = t.HeadersAbsHeight
+				t.fitHeadersExact = true
+			}
 			t.ProtocolListOpen = false
 			t.dirtyCheckNeeded = true
 		}
 	}
 
 	for t.AddHeaderBtn.Clicked(gtx) {
-		sub := t.ReqSubTab
-		if t.Method == MethodWS || t.Method == MethodGraphQL {
+		sub := t.reqSub()
+		if t.Method == MethodWS {
 			sub = reqSubHeaders
 		}
 		switch sub {
@@ -1934,8 +2001,7 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 		t.dirtyCheckNeeded = true
 	}
 
-	headersToggle := paneLabelClicked(gtx, &t.HeadersLabel)
-	for t.ViewGeneratedBtn.Clicked(gtx) || takeFlag(&headersToggle) {
+	for t.ViewGeneratedBtn.Clicked(gtx) {
 		t.HeadersExpanded = !t.HeadersExpanded
 		t.reqHugPending = true
 		t.layoutSaveNeeded = true
@@ -1945,12 +2011,17 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 
 	for i := 0; i < len(t.Headers); i++ {
 		if t.Headers[i].DelBtn.Clicked(gtx) {
-			if t.Headers[i].IsGenerated {
+			generated := t.Headers[i].IsGenerated
+			pinned := generated && t.pinnedAutoHeader(t.Headers[i])
+			if generated && !pinned {
 				t.suppressAuto(t.Headers[i].LastAutoKey)
 			}
 			t.Headers = append(t.Headers[:i], t.Headers[i+1:]...)
 			i--
 			t.dirtyCheckNeeded = true
+			if (!generated || pinned) && t.Method != MethodWS {
+				t.UpdateSystemHeaders()
+			}
 		}
 	}
 
@@ -2032,7 +2103,14 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 		}
 	}
 
-	visibleHeaders := t.visibleHeadersBuf[:0]
+	restoreAuto := false
+	adopt := func(h *HeaderItem) {
+		was := h.IsGenerated
+		h.adoptIfEdited()
+		if was && !h.IsGenerated && t.pinnedAutoHeader(h) {
+			restoreAuto = true
+		}
+	}
 	for _, h := range t.Headers {
 		widgets.HandleEditorShortcuts(gtx, &h.Key)
 		widgets.HandleEditorShortcuts(gtx, &h.Value)
@@ -2043,7 +2121,10 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 			}
 			if _, ok := ev.(widget.ChangeEvent); ok {
 				t.dirtyCheckNeeded = true
-				h.adoptIfEdited()
+				adopt(h)
+				if !h.IsGenerated && t.suppressedAuto[strings.ToLower(strings.TrimSpace(h.Key.Text()))] {
+					restoreAuto = true
+				}
 			}
 		}
 		for {
@@ -2053,18 +2134,22 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 			}
 			if _, ok := ev.(widget.ChangeEvent); ok {
 				t.dirtyCheckNeeded = true
-				h.adoptIfEdited()
+				adopt(h)
 			}
 		}
-		if t.HeadersExpanded {
-			visibleHeaders = append(visibleHeaders, h)
-		}
+	}
+	if restoreAuto && t.Method != MethodWS {
+		t.UpdateSystemHeaders()
+	}
+	visibleHeaders := t.visibleHeadersBuf[:0]
+	if t.HeadersExpanded {
+		visibleHeaders = append(visibleHeaders, t.Headers...)
 	}
 	t.visibleHeadersBuf = visibleHeaders
 
 	activeKV := visibleHeaders
 	if t.HeadersExpanded {
-		switch t.ReqSubTab {
+		switch t.reqSub() {
 		case reqSubParams:
 			activeKV = t.Params
 		case reqSubCookies:
@@ -2179,6 +2264,9 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 	t.prevStacked = stacked
 	if t.RespSearch.Open && !t.respViewerShown() {
 		t.RespSearch.Close(t.RespEditor)
+	}
+	if t.RespCtxOpen && !t.respViewerShown() {
+		t.RespCtxOpen = false
 	}
 	if t.ReqSearch.Open && (t.ReqBodyCollapsed || t.BodyType != model.BodyRaw || t.Method == MethodWS || t.Method == MethodGraphQL) {
 		t.ReqSearch.Close(&t.ReqEditor)
@@ -2324,15 +2412,16 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 		}
 	}
 
-	if t.fitHeadersExact && t.Method != MethodWS && t.Method != MethodGraphQL {
+	if t.fitHeadersExact && t.Method != MethodWS {
 		t.fitHeadersExact = false
+		gql := t.Method == MethodGraphQL
 		fit := t.headersFitDp(activeKV)
 		if t.hbUserResized {
 			manual := t.hbManualDp
 			if manual <= 0 {
 				manual = t.HeadersAbsHeight
 			}
-			if t.ReqSubTab == reqSubAuth && fit > manual {
+			if t.reqSub() == reqSubAuth && fit > manual {
 				t.HeadersAbsHeight = fit
 			} else {
 				t.HeadersAbsHeight = manual
@@ -2340,7 +2429,7 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 		} else {
 			prev := t.fitPrevHeadersDp
 			t.HeadersAbsHeight = fit
-			if stacked && flexExtent > 0 {
+			if stacked && flexExtent > 0 && !gql {
 				deltaPx := gtx.Dp(unit.Dp(fit)) - gtx.Dp(unit.Dp(prev))
 				if prev == 0 {
 					deltaPx += gtx.Dp(unit.Dp(1))
@@ -2348,7 +2437,7 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 				*ratio += float32(deltaPx) / flexExtent
 			}
 		}
-		if stacked {
+		if stacked && !gql {
 			reqMinDp = float32(t.stackedReqPaneMinPx(gtx))
 			if flexExtent > 0 && t.ReqBodyCollapsed {
 				*ratio = reqMinDp / flexExtent
@@ -2627,7 +2716,7 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 							gtx.Constraints.Min.Y = 0
 							btn := widgets.MonoButton(th, &t.MethodBtn, t.Method)
 							btn.Background = theme.BgSecondary
-							btn.Color = theme.MethodColor(t.Method)
+							btn.Color = methodButtonColor(t.Method)
 							btn.TextSize = unit.Sp(12)
 							btn.CornerRadius = unit.Dp(0)
 							btn.Inset = layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(7), Left: unit.Dp(8), Right: unit.Dp(8)}
@@ -2645,7 +2734,7 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 									Click:    &t.MethodClickables[i],
 									Checked:  m == t.Method,
 									Mono:     true,
-									LabelCol: theme.MethodColor(m),
+									LabelCol: methodMenuColor(m),
 								}
 							}
 							deferPlacedMenu(gtx, th, &t.MethodListOpen, t.methodMenu, image.Pt(dims.Size.X, btnH), false, 120, items)
@@ -2824,82 +2913,12 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 									}
 									headersRowAt := func(gtx layout.Context, vInset unit.Dp) layout.Dimensions {
 										return layout.Inset{Top: vInset, Bottom: vInset}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-											btnsW := gtx.Dp(unit.Dp(28))
-											if t.ReqSubTab != reqSubAuth {
-												btnsW *= 2
-											}
-											tabsMax := max(gtx.Constraints.Max.X-btnsW, 0)
-											children := []layout.FlexChild{
-												layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-													gtx.Constraints.Max.X = tabsMax
-													return t.layoutReqTabs(gtx, th)
-												}),
-											}
-											children = append(children,
-												layout.Flexed(1, layout.Spacer{Width: unit.Dp(1)}.Layout),
-												layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-													if t.ReqSubTab == reqSubAuth {
-														return layout.Dimensions{}
-													}
-													return widgets.SquareBtn(gtx, &t.AddHeaderBtn, widgets.IconAdd, th)
-												}),
-												layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-													return collapseChevron(gtx, th, &t.ViewGeneratedBtn, !t.HeadersExpanded)
-												}),
-											)
-											return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx, children...)
+											return t.layoutReqSubTabsRow(gtx, th)
 										})
 									}
 
 									kvBody := func(gtx layout.Context) layout.Dimensions {
-										bdr := gtx.Dp(unit.Dp(1))
-										sz := gtx.Constraints.Max
-										defer clip.Rect{Max: sz}.Push(gtx.Ops).Pop()
-										paint.FillShape(gtx.Ops, theme.Border, clip.Rect{Max: sz}.Op())
-										inner := image.Rect(bdr, 0, sz.X-bdr, sz.Y-bdr)
-										paint.FillShape(gtx.Ops, widgets.KVSurface(), clip.Rect(inner).Op())
-										gtx.Constraints.Min = image.Pt(inner.Dx(), inner.Dy())
-										gtx.Constraints.Max = gtx.Constraints.Min
-										op.Offset(image.Pt(bdr, 0)).Add(gtx.Ops)
-										if t.ReqSubTab == reqSubAuth {
-											return t.layoutAuthPanel(gtx, th, activeEnv)
-										}
-										kvList := t.activeKVList()
-										if len(activeKV) == 0 {
-											return layout.Dimensions{Size: gtx.Constraints.Min}
-										}
-										minKey := widgets.KVKeysMinWidth(gtx, th, &t.KeyWidths, len(activeKV), func(i int) *widget.Editor { return &activeKV[i].Key })
-										anyDrag := false
-										for _, h := range activeKV {
-											widgets.KVRowDragPrepass(gtx, t.kvRowW, minKey, &t.HeaderKeyW, &h.SplitDrag, &h.splitLastX, &t.HeaderKeyBelowMin)
-											if h.SplitDrag.Dragging() {
-												anyDrag = true
-											}
-										}
-										return layout.UniformInset(unit.Dp(2)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-											return widgets.VScrollList(gtx, th, kvList, len(activeKV), func(gtx layout.Context, i int) layout.Dimensions {
-												h := activeKV[i]
-												return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-													layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-														return layout.Inset{Top: unit.Dp(1), Bottom: unit.Dp(0), Left: unit.Dp(1), Right: unit.Dp(1)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-															t.kvRowW = gtx.Constraints.Max.X
-															lineExtend := gtx.Dp(unit.Dp(2))
-															if i >= len(activeKV)-1 {
-																lineExtend = 0
-															}
-															return widgets.KVRow(gtx, th, &h.Key, &h.Value, &h.DelBtn, &t.HeaderKeyW, &h.SplitDrag, &h.splitLastX, &t.HeaderKeyBelowMin, minKey, activeEnv, &h.RowHover, &h.RowFade,
-																widgets.KVRowLine{Extend: lineExtend, Active: anyDrag})
-														})
-													}),
-													layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-														if i >= len(activeKV)-1 {
-															return layout.Dimensions{}
-														}
-														return rowDivider(gtx)
-													}),
-												)
-											})
-										})
+										return t.layoutKVPanel(gtx, th, activeEnv, activeKV, "")
 									}
 
 									sliderHandle := func(gtx layout.Context) layout.Dimensions {
@@ -3377,6 +3396,7 @@ func (t *RequestTab) layoutResponseBody(gtx layout.Context, th *material.Theme, 
 	gtx.Constraints.Min = image.Pt(rInner.Dx(), rInner.Dy())
 	gtx.Constraints.Max = gtx.Constraints.Min
 
+	t.updateImagePreview(gtx)
 	return layout.Stack{}.Layout(gtx,
 		layout.Expanded(func(gtx layout.Context) layout.Dimensions {
 			lang := t.responseLang()
@@ -3394,7 +3414,9 @@ func (t *RequestTab) layoutResponseBody(gtx layout.Context, th *material.Theme, 
 				Syntax:         theme.Syntax,
 				BracketCycle:   settings.BracketColorization,
 			}
-			return vs.Layout(gtx)
+			dims := vs.Layout(gtx)
+			t.layoutRespContextMenu(gtx, th)
+			return dims
 		}),
 		layout.Stacked(func(gtx layout.Context) layout.Dimensions {
 			return layoutVScrollbar(gtx, win, &t.RespEditor.textCore, &t.ScrollDrag, &t.ScrollDragY)
@@ -3407,6 +3429,9 @@ func (t *RequestTab) layoutResponseBody(gtx layout.Context, th *material.Theme, 
 		}),
 		layout.Stacked(func(gtx layout.Context) layout.Dimensions {
 			return t.RespEditor.LayoutScrollbarHover(gtx, t.ScrollDrag.Dragging() || t.HScrollDrag.Dragging())
+		}),
+		layout.Expanded(func(gtx layout.Context) layout.Dimensions {
+			return t.layoutImagePreview(gtx, th)
 		}),
 	)
 }

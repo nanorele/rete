@@ -41,13 +41,14 @@ type Bar struct {
 	OnNetToggle  func()
 	OnNetCancel  func()
 
-	// MITM proxy status block (shown centered when the Proxy module is active).
-	MITMShow     bool
-	MITMActive   bool
-	MITMAddr     string
-	MITMFlows    int
-	BtnMITM      widget.Clickable
-	OnMITMToggle func()
+	// MITM proxy status block (shown centered while the proxy runs).
+	MITMShow   bool
+	MITMActive bool
+	MITMAddr   string
+	MITMFlows  int
+	MITMLink   bool
+	BtnMITM    widget.Clickable
+	OnMITMOpen func()
 
 	titleTag  struct{}
 	lastClick time.Time
@@ -67,7 +68,7 @@ func (b *Bar) layoutBtn(gtx layout.Context, th *material.Theme, btn *widget.Clic
 			bg = theme.BgHover
 			if kind == 3 {
 				bg = theme.CloseHover
-				fg = theme.White
+				fg = theme.CloseHoverFg
 			}
 		}
 
@@ -154,14 +155,12 @@ func (b *Bar) layoutSettingsBtn(gtx layout.Context, th *material.Theme, win *app
 
 	col := theme.FgMuted
 	if settingsActive {
-		col = theme.Accent
+		col = theme.AccentText
 	}
 
 	return b.SettingsBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 
-		areaStack := clip.Rect{Max: btnSize}.Push(gtx.Ops)
-		system.ActionInputOp(system.ActionRaise).Add(gtx.Ops)
-		areaStack.Pop()
+		clientArea(gtx, btnSize)
 
 		bg := theme.Bg
 		if b.SettingsBtn.Hovered() {
@@ -204,9 +203,7 @@ func (b *Bar) layoutBugBtn(gtx layout.Context, th *material.Theme, bugReportURL 
 
 	return b.BugReportBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 
-		areaStack := clip.Rect{Max: btnSize}.Push(gtx.Ops)
-		system.ActionInputOp(system.ActionRaise).Add(gtx.Ops)
-		areaStack.Pop()
+		clientArea(gtx, btnSize)
 
 		bg := theme.Bg
 		if b.BugReportBtn.Hovered() {
@@ -217,7 +214,7 @@ func (b *Bar) layoutBugBtn(gtx layout.Context, th *material.Theme, bugReportURL 
 
 		col := theme.FgMuted
 		if b.BugReportBtn.Hovered() {
-			col = theme.Danger
+			col = theme.DangerText
 		}
 
 		layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -273,8 +270,8 @@ func (b *Bar) Layout(gtx layout.Context, th *material.Theme, win *app.Window, ti
 	if b.BtnNetCancel.Clicked(gtx) && b.OnNetCancel != nil {
 		b.OnNetCancel()
 	}
-	if b.BtnMITM.Clicked(gtx) && b.OnMITMToggle != nil {
-		b.OnMITMToggle()
+	if b.BtnMITM.Clicked(gtx) && b.MITMLink && b.OnMITMOpen != nil {
+		b.OnMITMOpen()
 	}
 
 	btnW := gtx.Dp(unit.Dp(46))
@@ -437,6 +434,12 @@ func (b *Bar) Layout(gtx layout.Context, th *material.Theme, win *app.Window, ti
 	return layout.Dimensions{Size: image.Point{X: totalW, Y: height}}
 }
 
+func clientArea(gtx layout.Context, size image.Point) {
+	area := clip.Rect{Max: size}.Push(gtx.Ops)
+	system.ActionInputOp(system.ActionRaise).Add(gtx.Ops)
+	area.Pop()
+}
+
 func (b *Bar) dragZone(gtx layout.Context, x, w, h int) {
 	if w <= 0 {
 		return
@@ -457,34 +460,54 @@ func (b *Bar) recordMITMBadge(gtx layout.Context, th *material.Theme, height int
 	return macro.Stop(), dim.Size.X
 }
 
-// layoutMITMBadge draws the proxy status as a pill inset from the bar edges so
-// it never touches the title-bar frame.
+func mitmBadgeColors(active, hovered bool) (fill, edge, fg, dot color.NRGBA) {
+	if !active {
+		fill = theme.BgField
+		if hovered {
+			fill = theme.BgHover
+		}
+		edge = theme.Mix(fill, theme.Fg, 0.14)
+		return fill, edge, theme.Legible(theme.FgMuted, 4.5, fill), theme.Legible(theme.FgMuted, 3, fill)
+	}
+	tint := float32(0.14)
+	if hovered {
+		tint = 0.24
+	}
+	fill = theme.Mix(theme.Bg, theme.MethodGet, tint)
+	edge = theme.Mix(theme.Bg, theme.MethodGet, tint+0.22)
+	return fill, edge, theme.Legible(theme.Fg, 4.5, fill), theme.Legible(theme.MethodGet, 3, fill)
+}
+
 func (b *Bar) layoutMITMBadge(gtx layout.Context, th *material.Theme) layout.Dimensions {
-	var label string
-	var bg, fg color.NRGBA
+	label := "MITM Stopped"
+	if b.compact {
+		label = "MITM off"
+	}
 	if b.MITMActive {
-		bg = theme.MethodGet
-		fg = theme.White
 		label = "MITM Active: " + b.MITMAddr + "  ·  " + itoa(b.MITMFlows) + " flows"
 		if b.compact {
 			label = "MITM · " + itoa(b.MITMFlows)
 		}
-	} else {
-		bg = theme.BgField
-		fg = theme.FgMuted
-		label = "MITM Stopped"
-		if b.compact {
-			label = "MITM off"
-		}
 	}
+	fill, edge, fg, dot := mitmBadgeColors(b.MITMActive, b.MITMLink && b.BtnMITM.Hovered())
 	barH := gtx.Constraints.Min.Y
+	dotSz := gtx.Dp(unit.Dp(6))
 	macro := op.Record(gtx.Ops)
-	dims := layout.Inset{Left: unit.Dp(14), Right: unit.Dp(14)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+	dims := layout.Inset{Left: unit.Dp(9), Right: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		gtx.Constraints.Min = image.Point{}
-		lbl := material.Label(th, unit.Sp(12), label)
-		lbl.Color = fg
-		lbl.MaxLines = 1
-		return lbl.Layout(gtx)
+		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				paint.FillShape(gtx.Ops, dot, clip.Ellipse{Max: image.Pt(dotSz, dotSz)}.Op(gtx.Ops))
+				return layout.Dimensions{Size: image.Pt(dotSz, dotSz)}
+			}),
+			layout.Rigid(layout.Spacer{Width: unit.Dp(7)}.Layout),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				lbl := material.Label(th, unit.Sp(12), label)
+				lbl.Color = fg
+				lbl.MaxLines = 1
+				return lbl.Layout(gtx)
+			}),
+		)
 	})
 	call := macro.Stop()
 
@@ -497,20 +520,30 @@ func (b *Bar) layoutMITMBadge(gtx layout.Context, th *material.Theme) layout.Dim
 		pillH = barH
 	}
 	pillSize := image.Pt(dims.Size.X, pillH)
-	if b.BtnMITM.Hovered() {
-		bg = theme.Mix(bg, theme.White, 0.12)
-	}
+	radius := gtx.Dp(unit.Dp(4))
+	line := max(gtx.Dp(unit.Dp(1)), 1)
 	off := op.Offset(image.Pt(0, (barH-pillH)/2)).Push(gtx.Ops)
 	pgtx := gtx
 	pgtx.Constraints = layout.Exact(pillSize)
-	b.BtnMITM.Layout(pgtx, func(gtx layout.Context) layout.Dimensions {
-		paint.FillShape(gtx.Ops, bg, clip.UniformRRect(image.Rectangle{Max: pillSize}, pillH/2).Op(gtx.Ops))
+	body := func(gtx layout.Context) layout.Dimensions {
+		paint.FillShape(gtx.Ops, edge, clip.UniformRRect(image.Rectangle{Max: pillSize}, radius).Op(gtx.Ops))
+		inner := image.Rectangle{Min: image.Pt(line, line), Max: pillSize.Sub(image.Pt(line, line))}
+		paint.FillShape(gtx.Ops, fill, clip.UniformRRect(inner, max(radius-line, 0)).Op(gtx.Ops))
 		lo := op.Offset(image.Pt(0, (pillH-dims.Size.Y)/2)).Push(gtx.Ops)
 		call.Add(gtx.Ops)
 		lo.Pop()
-		pointer.CursorPointer.Add(gtx.Ops)
 		return layout.Dimensions{Size: pillSize}
-	})
+	}
+	if b.MITMLink {
+		b.BtnMITM.Layout(pgtx, func(gtx layout.Context) layout.Dimensions {
+			clientArea(gtx, pillSize)
+			d := body(gtx)
+			pointer.CursorPointer.Add(gtx.Ops)
+			return d
+		})
+	} else {
+		body(pgtx)
+	}
 	off.Pop()
 	return layout.Dimensions{Size: image.Pt(dims.Size.X, barH)}
 }
@@ -527,7 +560,7 @@ func (b *Bar) recordNetBadge(gtx layout.Context, th *material.Theme, height int)
 }
 
 func (b *Bar) layoutNetBadge(gtx layout.Context, th *material.Theme) layout.Dimensions {
-	dotCol := theme.Accent
+	dotCol := theme.AccentMark
 	label := "network limit: active"
 	toggleIcon := widgets.IconPause
 	if b.NetPaused {
@@ -574,6 +607,7 @@ func (b *Bar) netIconBtn(gtx layout.Context, clk *widget.Clickable, ic *widget.I
 	gtx.Constraints.Min = sz
 	gtx.Constraints.Max = sz
 	return clk.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		clientArea(gtx, sz)
 		if clk.Hovered() {
 			bg := theme.BgHover
 			if danger {
@@ -590,7 +624,7 @@ func (b *Bar) netIconBtn(gtx layout.Context, clk *widget.Clickable, ic *widget.I
 			if clk.Hovered() {
 				col = theme.Fg
 				if danger {
-					col = theme.White
+					col = theme.CloseHoverFg
 				}
 			}
 			return ic.Layout(gtx, col)

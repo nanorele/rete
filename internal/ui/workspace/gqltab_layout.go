@@ -120,10 +120,18 @@ func (t *RequestTab) layoutGraphQLComposerPane(gtx layout.Context, th *material.
 
 	t.reqPaneH = gtx.Constraints.Max.Y
 
+	activeKV := t.activeKVItems()
+	emptyText := "No headers"
+	if t.reqSub() == reqSubCookies {
+		emptyText = "No cookies"
+	}
+
 	sliderTop := 0
 	children := []layout.FlexChild{
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			d := t.layoutGraphQLHeadersHeader(gtx, th)
+			d := t.paneHeaderRow(gtx, func(gtx layout.Context) layout.Dimensions {
+				return t.layoutReqSubTabsRow(gtx, th)
+			})
 			sliderTop += d.Size.Y
 			return d
 		}),
@@ -140,7 +148,7 @@ func (t *RequestTab) layoutGraphQLComposerPane(gtx layout.Context, th *material.
 					t.HeadersAbsHeight = 120
 				}
 				if t.FitHeaders {
-					if fit := t.kvFitDp(len(t.Headers)); fit > t.HeadersAbsHeight {
+					if fit := t.headersFitDp(activeKV); fit > t.HeadersAbsHeight {
 						t.HeadersAbsHeight = fit
 					}
 					t.FitHeaders = false
@@ -159,7 +167,7 @@ func (t *RequestTab) layoutGraphQLComposerPane(gtx layout.Context, th *material.
 				t.headersRenderH = h
 				gtx.Constraints.Min.Y = h
 				gtx.Constraints.Max.Y = h
-				d := t.layoutGraphQLHeadersList(gtx, th, activeEnv)
+				d := t.layoutKVPanel(gtx, th, activeEnv, activeKV, emptyText)
 				d.Size.Y = h
 				sliderTop += d.Size.Y
 				return d
@@ -200,69 +208,6 @@ func (t *RequestTab) layoutGraphQLComposerPane(gtx layout.Context, th *material.
 	call.Add(gtx.Ops)
 	widgets.PaintBorder1px(gtx, dims.Size, theme.Border)
 	return dims
-}
-
-func (t *RequestTab) layoutGraphQLHeadersHeader(gtx layout.Context, th *material.Theme) layout.Dimensions {
-	return t.paneHeaderRow(gtx, func(gtx layout.Context) layout.Dimensions {
-		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return paneToggleLabel(gtx, &t.HeadersLabel, &t.ViewGeneratedBtn, func(gtx layout.Context) layout.Dimensions {
-					return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-						lbl := widgets.MonoLabel(th, unit.Sp(12), "Headers")
-						lbl.Font.Weight = font.Bold
-						return lbl.Layout(gtx)
-					})
-				})
-			}),
-			layout.Flexed(1, layout.Spacer{Width: unit.Dp(1)}.Layout),
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return widgets.SquareBtn(gtx, &t.AddHeaderBtn, widgets.IconAdd, th)
-			}),
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return linkedChevron(gtx, th, &t.ViewGeneratedBtn, &t.HeadersLabel, !t.HeadersExpanded)
-			}),
-		)
-	})
-}
-
-func (t *RequestTab) layoutGraphQLHeadersList(gtx layout.Context, th *material.Theme, env map[string]string) layout.Dimensions {
-	bdr := gtx.Dp(unit.Dp(1))
-	sz := gtx.Constraints.Max
-	paint.FillShape(gtx.Ops, theme.Border, clip.Rect{Max: sz}.Op())
-	inner := image.Rect(bdr, 0, sz.X-bdr, sz.Y-bdr)
-	paint.FillShape(gtx.Ops, widgets.KVSurface(), clip.Rect(inner).Op())
-	gtx.Constraints.Min = image.Pt(inner.Dx(), inner.Dy())
-	gtx.Constraints.Max = gtx.Constraints.Min
-	op.Offset(image.Pt(bdr, 0)).Add(gtx.Ops)
-	if len(t.Headers) == 0 {
-		return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			lbl := widgets.MonoLabel(th, unit.Sp(11), "No headers")
-			lbl.Color = theme.FgMuted
-			return lbl.Layout(gtx)
-		})
-	}
-	minKey := widgets.KVKeysMinWidth(gtx, th, &t.KeyWidths, len(t.Headers), func(i int) *widget.Editor { return &t.Headers[i].Key })
-	anyDrag := t.kvDragPrepass(gtx, t.Headers, minKey)
-	return layout.UniformInset(unit.Dp(4)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		return widgets.VScrollList(gtx, th, &t.HeadersList, len(t.Headers), func(gtx layout.Context, i int) layout.Dimensions {
-			hd := t.Headers[i]
-			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return layout.Inset{Top: unit.Dp(1), Left: unit.Dp(1), Right: unit.Dp(1)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-						t.kvRowW = gtx.Constraints.Max.X
-						return widgets.KVRow(gtx, th, &hd.Key, &hd.Value, &hd.DelBtn, &t.HeaderKeyW, &hd.SplitDrag, &hd.splitLastX, &t.HeaderKeyBelowMin, minKey, env, &hd.RowHover, &hd.RowFade,
-							kvRowLine(gtx, i, len(t.Headers), anyDrag))
-					})
-				}),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					if i >= len(t.Headers)-1 {
-						return layout.Dimensions{}
-					}
-					return rowDivider(gtx)
-				}),
-			)
-		})
-	})
 }
 
 func (t *RequestTab) layoutGraphQLQueryVars(gtx layout.Context, th *material.Theme, win *app.Window, activeEnv map[string]string) layout.Dimensions {

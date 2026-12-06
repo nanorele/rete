@@ -18,6 +18,7 @@ type process struct {
 	pid    int
 	handle windows.Handle
 	job    *killJob
+	jobErr error
 }
 
 // environment is the environment block of a new process: this process's own
@@ -84,13 +85,23 @@ func startProcess(path string, args, env []string, job *killJob) (*process, erro
 	if err := windows.CreateProcess(exe, cmdline, nil, nil, false, flags, block, nil, &si, &pi); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	if job != nil {
-		_ = windows.AssignProcessToJobObject(job.handle, pi.Process)
-	}
+	job, jobErr := confine(job, pi.Process)
 	_, _ = windows.ResumeThread(pi.Thread)
 	_ = windows.CloseHandle(pi.Thread)
-	return &process{pid: int(pi.ProcessId), handle: pi.Process, job: job}, nil
+	return &process{pid: int(pi.ProcessId), handle: pi.Process, job: job, jobErr: jobErr}, nil
 }
+
+func confine(job *killJob, proc windows.Handle) (*killJob, error) {
+	if job == nil {
+		return nil, nil
+	}
+	if err := windows.AssignProcessToJobObject(job.handle, proc); err != nil {
+		return nil, err
+	}
+	return job, nil
+}
+
+func (p *process) confined() (bool, error) { return p.job != nil, p.jobErr }
 
 // wait blocks until the browser has exited: the process that was launched
 // and every process it left behind.

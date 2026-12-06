@@ -2,6 +2,7 @@ package varpopup
 
 import (
 	"image"
+	"image/color"
 	"time"
 
 	"rete/internal/ui/environments"
@@ -315,11 +316,7 @@ func (s *State) layoutEnvSelect(gtx layout.Context, host *Host) layout.Dimension
 				}
 				paint.FillShape(gtx.Ops, bg, clip.Rect{Max: size}.Op())
 				pointer.CursorPointer.Add(gtx.Ops)
-				borderC := theme.BorderLight
-				if s.EnvMenuOpen {
-					borderC = theme.Accent
-				}
-				widgets.PaintBorder1px(gtx, size, borderC)
+				widgets.PaintBorder1px(gtx, size, envButtonBorder(s.EnvMenuOpen))
 				return layout.Inset{Left: unit.Dp(10), Right: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
@@ -434,4 +431,11 @@ func (s *State) layoutEnvSelect(gtx layout.Context, host *Host) layout.Dimension
 			})
 		}),
 	)
+}
+
+func envButtonBorder(open bool) color.NRGBA {
+	if open {
+		return theme.AccentMark
+	}
+	return theme.BorderLight
 }

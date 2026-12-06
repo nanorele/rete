@@ -72,7 +72,7 @@ func infoRow(th *material.Theme, gtx layout.Context, kv infoKV) layout.Dimension
 	if kv.header {
 		return layout.Inset{Top: unit.Dp(12), Bottom: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			lbl := material.Label(th, unit.Sp(12), kv.key)
-			lbl.Color = theme.Accent
+			lbl.Color = infoHeading()
 			lbl.Font.Weight = font.Bold
 			return lbl.Layout(gtx)
 		})

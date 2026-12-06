@@ -146,7 +146,7 @@ func countBadge(gtx layout.Context, th *material.Theme, count string) layout.Dim
 	macro := record(gtx)
 	dims := layout.Inset{Top: unit.Dp(1), Bottom: unit.Dp(1), Left: unit.Dp(6), Right: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		lbl := material.Label(th, unit.Sp(10), count)
-		lbl.Color = theme.BtnPrimaryFg
+		lbl.Color = badgeFg()
 		return lbl.Layout(gtx)
 	})
 	call := macro.Stop()
@@ -176,7 +176,7 @@ func listRowDivider(gtx layout.Context) layout.Dimensions {
 // fieldLabel is a small uppercase caption placed above an input/control.
 func (s *UIState) fieldLabel(txt string) layout.Widget {
 	return func(gtx layout.Context) layout.Dimensions {
-		lbl := material.Label(s.host.Theme, unit.Sp(9), strings.ToUpper(txt))
+		lbl := material.Label(s.host.Theme, unit.Sp(10), strings.ToUpper(txt))
 		lbl.Color = theme.FgMuted
 		lbl.Font.Weight = font.Bold
 		return layout.Inset{Bottom: unit.Dp(3)}.Layout(gtx, lbl.Layout)
@@ -228,6 +228,8 @@ func btnWide(gtx layout.Context, th *material.Theme, clk *widget.Clickable, labe
 	return clk.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		macro := record(gtx)
 		w := gtx.Constraints.Max.X
+		fill := btnFillColor(clk, bg, true)
+		fg := readable(fg, fill)
 		dims := layout.Inset{Top: unit.Dp(7), Bottom: unit.Dp(7)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints.Min.X = w
 			return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -258,7 +260,7 @@ func btnWide(gtx layout.Context, th *material.Theme, clk *widget.Clickable, labe
 		})
 		call := macro.Stop()
 		sz := image.Pt(w, dims.Size.Y)
-		paint.FillShape(gtx.Ops, btnFillColor(clk, bg, true), clip.UniformRRect(image.Rectangle{Max: sz}, gtx.Dp(unit.Dp(3))).Op(gtx.Ops))
+		paint.FillShape(gtx.Ops, fill, clip.UniformRRect(image.Rectangle{Max: sz}, gtx.Dp(unit.Dp(3))).Op(gtx.Ops))
 		call.Add(gtx.Ops)
 		pointer.CursorPointer.Add(gtx.Ops)
 		return layout.Dimensions{Size: sz}
@@ -281,7 +283,7 @@ func checkBox(gtx layout.Context, th *material.Theme, b *widget.Bool) layout.Dim
 	return b.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		sz := gtx.Dp(unit.Dp(16))
 		size := image.Pt(sz, sz)
-		border := theme.Mix(theme.Bg, theme.Fg, 0.45)
+		border := checkBorder()
 		if b.Hovered() {
 			border = th.Fg
 		}
@@ -292,7 +294,7 @@ func checkBox(gtx layout.Context, th *material.Theme, b *widget.Bool) layout.Dim
 			layout.Center.Layout(cgtx, func(gtx layout.Context) layout.Dimensions {
 				ic := gtx.Dp(unit.Dp(13))
 				gtx.Constraints = layout.Exact(image.Pt(ic, ic))
-				return widgets.IconCheck.Layout(gtx, theme.BtnPrimaryFg)
+				return widgets.IconCheck.Layout(gtx, checkMark())
 			})
 			if b.Hovered() {
 				widgets.PaintBorder1px(gtx, size, border)
@@ -310,6 +312,7 @@ func btnFill(gtx layout.Context, th *material.Theme, clk *widget.Clickable, labe
 	return clickableIf(gtx, clk, enabled, func(gtx layout.Context) layout.Dimensions {
 		w := gtx.Constraints.Max.X
 		bg = btnFillColor(clk, bg, enabled)
+		fg = readable(fg, bg)
 		if !enabled {
 			fg = theme.FgDim
 		}
@@ -370,7 +373,7 @@ func (s *UIState) secTargets() []layout.Widget {
 						col = theme.MethodGet
 					}
 					lbl := material.Label(s.host.Theme, unit.Sp(10), s.TargetBanner)
-					lbl.Color = col
+					lbl.Color = onGroup(col)
 					lbl.MaxLines = 2
 					return layout.Inset{Top: unit.Dp(6)}.Layout(gtx, lbl.Layout)
 				}),
@@ -419,7 +422,7 @@ func (s *UIState) targetRow(t TargetView) layout.Widget {
 												lbl.MaxLines = 1
 												lbl.Truncator = "…"
 												if row.Expand.Hovered() {
-													lbl.Color = theme.Accent
+													lbl.Color = onBar(theme.Accent)
 												}
 												return lbl.Layout(gtx)
 											}),

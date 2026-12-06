@@ -1382,7 +1382,7 @@ func methodGrid(th *material.Theme, e *Editor, gtx layout.Context) layout.Dimens
 				borderW := gtx.Dp(unit.Dp(1))
 				active := e.Draft.DefaultMethod == m
 				if active {
-					borderC = theme.Accent
+					borderC = selectedBorderColor()
 					borderW = gtx.Dp(unit.Dp(2))
 				} else if e.DefaultMethodBtn[i].Hovered() {
 					borderC = theme.BorderLight
@@ -1418,7 +1418,7 @@ func acceptEncodingGrid(th *material.Theme, e *Editor, gtx layout.Context) layou
 				borderW := gtx.Dp(unit.Dp(1))
 				active := e.Draft.DefaultAcceptEncoding == opt.Value
 				if active {
-					borderC = theme.Accent
+					borderC = selectedBorderColor()
 					borderW = gtx.Dp(unit.Dp(2))
 				} else if e.AcceptEncodingBtn[i].Hovered() {
 					borderC = theme.BorderLight
@@ -1477,7 +1477,7 @@ func (e *Editor) layoutHeader(gtx layout.Context, host *Host) layout.Dimensions 
 		}),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			if e.ResetArmed {
-				return headerButton(gtx, host.Theme, &e.ResetBtn, "Reset everything?", theme.Danger, theme.Mix(theme.Danger, theme.White, 0.15), theme.DangerFg)
+				return headerButton(gtx, host.Theme, &e.ResetBtn, "Reset everything?", theme.Danger, dangerHoverFill(), theme.DangerFg)
 			}
 			return headerButton(gtx, host.Theme, &e.ResetBtn, "Reset to defaults", theme.Border, theme.BorderLight, host.Theme.Fg)
 		}),
@@ -1764,7 +1764,7 @@ func spoilerHeader(th *material.Theme, headerBtn, resetBtn *widget.Clickable, ti
 								if !canReset {
 									lbl.Color = theme.FgDisabled
 								} else if resetBtn.Hovered() {
-									lbl.Color = theme.Accent
+									lbl.Color = resetHoverTextColor()
 								}
 								return lbl.Layout(gtx)
 							})
@@ -2418,7 +2418,7 @@ func multiLineField(gtx layout.Context, th *material.Theme, ed *widget.Editor, h
 			paint.FillShape(gtx.Ops, theme.BgField, clip.Rect{Max: size}.Op())
 			border := theme.Border
 			if gtx.Focused(ed) {
-				border = theme.Accent
+				border = theme.FocusRing
 			}
 			widgets.PaintBorder1px(gtx, size, border)
 			area := clip.Rect{Max: size}.Push(gtx.Ops)
@@ -2485,7 +2485,7 @@ func (e *Editor) layoutNewThemeRow(gtx layout.Context, host *Host) layout.Dimens
 					}
 					return layout.Inset{Top: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 						lbl := material.Label(host.Theme, unit.Sp(11), "Enter a name for the theme")
-						lbl.Color = theme.Danger
+						lbl.Color = theme.DangerText
 						return lbl.Layout(gtx)
 					})
 				}),
@@ -2554,7 +2554,7 @@ func (e *Editor) layoutBaseThemePicker(gtx layout.Context, host *Host) layout.Di
 						borderC := theme.Border
 						borderW := gtx.Dp(unit.Dp(1))
 						if e.NewThemeBaseID == t.ID {
-							borderC = theme.Accent
+							borderC = selectedBorderColor()
 							borderW = gtx.Dp(unit.Dp(2))
 						} else if btn.Hovered() {
 							borderC = theme.BorderLight
@@ -2563,7 +2563,7 @@ func (e *Editor) layoutBaseThemePicker(gtx layout.Context, host *Host) layout.Di
 						paint.FillShape(gtx.Ops, t.Palette.Bg, clip.Rect(image.Rect(borderW, borderW, size.X-borderW, size.Y-borderW)).Op())
 						return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 							lbl := material.Label(host.Theme, unit.Sp(11), t.Name)
-							lbl.Color = t.Palette.Fg
+							lbl.Color = tileLabelColor(t.Palette)
 							return lbl.Layout(gtx)
 						})
 					})
@@ -2656,7 +2656,7 @@ func themeTileFixedNew(th *material.Theme, btn *widget.Clickable, active bool, t
 			borderC := theme.Border
 			borderW := gtx.Dp(unit.Dp(1))
 			if active {
-				borderC = theme.Accent
+				borderC = selectedBorderColor()
 				borderW = gtx.Dp(unit.Dp(2))
 			} else if btn.Hovered() {
 				borderC = theme.BorderLight
@@ -2740,7 +2740,7 @@ func themeTileFixed(th *material.Theme, btn, inner *widget.Clickable, def theme.
 			borderC := theme.Border
 			borderW := gtx.Dp(unit.Dp(1))
 			if active {
-				borderC = theme.Accent
+				borderC = selectedBorderColor()
 				borderW = gtx.Dp(unit.Dp(2))
 			} else if btn.Hovered() || (inner != nil && inner.Hovered()) {
 				borderC = theme.BorderLight
@@ -2760,11 +2760,27 @@ func themeTileFixed(th *material.Theme, btn, inner *widget.Clickable, def theme.
 
 			return layout.Inset{Left: unit.Dp(10), Top: unit.Dp(40)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 				lbl := material.Label(th, unit.Sp(12), def.Name)
-				lbl.Color = p.Fg
+				lbl.Color = tileLabelColor(p)
 				lbl.Font.Weight = font.Bold
 				lbl.MaxLines = 1
 				return lbl.Layout(gtx)
 			})
 		})
 	}
+}
+
+func selectedBorderColor() color.NRGBA {
+	return theme.AccentMark
+}
+
+func dangerHoverFill() color.NRGBA {
+	return theme.ContrastBgFor(theme.Mix(theme.Danger, theme.White, 0.15), theme.DangerFg, theme.TextContrast)
+}
+
+func resetHoverTextColor() color.NRGBA {
+	return theme.Legible(theme.AccentText, theme.TextContrast, theme.BgHover, theme.Bg)
+}
+
+func tileLabelColor(p theme.Palette) color.NRGBA {
+	return theme.Legible(p.Fg, theme.TextContrast, p.Bg)
 }

@@ -137,12 +137,16 @@ func (t *RequestTab) WSConnect(ctx context.Context, tlsCfg *tls.Config, env map[
 		}
 	}
 
+	subprotocols := s.SubprotocolList()
+	offerDeflate := s.OfferDeflate
+	s.msgpackLive.Store(s.UseMsgpackProto)
+
 	go func() {
 		opts := ws.DialOptions{
 			TLSConfig:    tlsCfg,
-			Subprotocols: s.SubprotocolList(),
+			Subprotocols: subprotocols,
 			Headers:      handshakeHeaders,
-			OfferDeflate: s.OfferDeflate,
+			OfferDeflate: offerDeflate,
 			DialTimeout:  15 * time.Second,
 		}
 		res, err := ws.Dial(dialCtx, url, opts)
@@ -262,10 +266,10 @@ func (t *RequestTab) WSDisconnect() {
 		return
 	}
 	s := t.WS
-	if s.State() != WSStateOpen && s.State() != WSStateConnecting {
+	if !s.state.CompareAndSwap(int32(WSStateOpen), int32(WSStateClosing)) &&
+		!s.state.CompareAndSwap(int32(WSStateConnecting), int32(WSStateClosing)) {
 		return
 	}
-	s.setState(WSStateClosing)
 	s.setStatus("Disconnecting…", false)
 	s.sessionMu.Lock()
 	conn := s.conn
@@ -513,7 +517,7 @@ func (s *WSSession) readLoop(ctx context.Context, session int) {
 			Payload: payload,
 			Session: session,
 		}
-		if op == ws.OpBinary && s.UseMsgpackProto {
+		if op == ws.OpBinary && s.msgpackLive.Load() {
 			in.Proto = decodeProtoView(payload)
 		}
 		s.appendMessage(in)

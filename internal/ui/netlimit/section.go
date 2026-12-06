@@ -281,7 +281,7 @@ func (s *Section) LayoutBody(gtx layout.Context, host *Host) layout.Dimensions {
 			gap(8)
 			add(func(gtx layout.Context) layout.Dimensions {
 				lbl := material.Label(th, unit.Sp(11), e)
-				lbl.Color = theme.Danger
+				lbl.Color = errorTextColor()
 				return lbl.Layout(gtx)
 			})
 		}
@@ -911,7 +911,7 @@ func (s *Section) diagCard(gtx layout.Context) layout.Dimensions {
 							if running {
 								return layout.Inset{Top: unit.Dp(3), Bottom: unit.Dp(3), Left: unit.Dp(8), Right: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 									lbl := material.Label(th, unit.Sp(11), "Testing…")
-									lbl.Color = theme.FgDisabled
+									lbl.Color = busyTextColor()
 									lbl.MaxLines = 1
 									return lbl.Layout(gtx)
 								})
@@ -947,13 +947,7 @@ func (s *Section) diagCard(gtx layout.Context) layout.Dimensions {
 }
 
 func diagRow(gtx layout.Context, th *material.Theme, ln diagLine) layout.Dimensions {
-	col := theme.Fg
-	switch ln.ok {
-	case 1:
-		col = theme.MethodGet
-	case -1:
-		col = theme.Danger
-	}
+	col := diagValueColor(ln.ok)
 	return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			lbl := material.Label(th, unit.Sp(12), ln.label)
@@ -995,7 +989,7 @@ func stateBadge(gtx layout.Context, th *material.Theme, state netlim.State, spec
 	switch state {
 	case netlim.StateActive:
 		text = "Limit active — " + specSummary(spec)
-		col = theme.Accent
+		col = activeStateColor()
 	case netlim.StatePaused:
 		text = "Limit paused — " + specSummary(spec)
 		col = theme.FgMuted
@@ -1060,7 +1054,7 @@ func button(gtx layout.Context, th *material.Theme, clk *widget.Clickable, label
 	}
 	body := func(gtx layout.Context) layout.Dimensions {
 		if enabled && clk.Hovered() {
-			bg = lighten(bg)
+			bg = hoverFill(bg, fg)
 		}
 		if enabled {
 			pointer.CursorPointer.Add(gtx.Ops)
@@ -1109,7 +1103,7 @@ func chipPadded(gtx layout.Context, th *material.Theme, clk *widget.Clickable, l
 	}
 	return clk.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		if !active && clk.Hovered() {
-			bg = lighten(bg)
+			bg = hoverFill(bg, fg)
 		}
 		pointer.CursorPointer.Add(gtx.Ops)
 		minW := gtx.Constraints.Min.X
@@ -1145,6 +1139,42 @@ func box(gtx layout.Context, bg, border color.NRGBA, w layout.Widget) layout.Dim
 		}),
 		layout.Stacked(w),
 	)
+}
+
+func errorTextColor() color.NRGBA { return theme.DangerText }
+
+func busyTextColor() color.NRGBA { return theme.FgMuted }
+
+func activeStateColor() color.NRGBA { return theme.AccentText }
+
+func diagValueColor(ok int8) color.NRGBA {
+	switch ok {
+	case 1:
+		return theme.MethodGet
+	case -1:
+		return theme.DangerText
+	}
+	return theme.Fg
+}
+
+func hoverFill(bg, fg color.NRGBA) color.NRGBA {
+	up, down := lighten(bg), darken(bg)
+	upRatio, downRatio := theme.ContrastRatio(fg, up), theme.ContrastRatio(fg, down)
+	if up != bg && (upRatio >= theme.TextContrast || upRatio >= downRatio) {
+		return up
+	}
+	return down
+}
+
+func darken(c color.NRGBA) color.NRGBA {
+	sub := func(v uint8) uint8 {
+		n := int(v) - 18
+		if n < 0 {
+			n = 0
+		}
+		return uint8(n)
+	}
+	return color.NRGBA{R: sub(c.R), G: sub(c.G), B: sub(c.B), A: c.A}
 }
 
 func lighten(c color.NRGBA) color.NRGBA {

@@ -166,6 +166,9 @@ type DropZoneRect struct {
 }
 
 func (h *Host) HideSidebar() bool {
+	if h.SidebarSection != nil && *h.SidebarSection == "har" {
+		return true
+	}
 	return h.Settings != nil && h.Settings.HideSidebar
 }
 

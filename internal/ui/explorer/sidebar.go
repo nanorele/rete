@@ -31,6 +31,7 @@ var schemeLabels = []string{"HTTP", "HTTPS", "SOCKS5"}
 // one.
 func (s *Section) LayoutSidebar(gtx layout.Context, host *Host) layout.Dimensions {
 	s.ensure(host)
+	s.drain()
 	th := host.Theme
 	size := gtx.Constraints.Max
 	panel := theme.BgDark
@@ -430,6 +431,9 @@ func (s *Section) handleForm(gtx layout.Context) {
 	if p == nil {
 		return
 	}
+	for _, ed := range []*widget.Editor{&s.NameEd, &s.HostEd, &s.PortEd, &s.UserEd, &s.PassEd} {
+		widgets.HandleEditorShortcuts(gtx, ed)
+	}
 	for {
 		ev, ok := s.NameEd.Update(gtx)
 		if !ok {
@@ -771,15 +775,10 @@ func (s *Section) layoutEngineSelect(gtx layout.Context, p *profileRow) layout.D
 	th := s.host.Theme
 	dims := dropdown(gtx, th, &s.EngineSel, s.engineMenu, p.Data.Engine.Label(), color.NRGBA{}, true)
 	if s.engineMenu {
-		items := make([]widgets.MenuItem, 0, len(browser.AllEngines))
-		for i, kind := range browser.AllEngines {
-			it := widgets.MenuItem{Label: kind.Label(), Click: &s.EngineBtns[i], Checked: kind == p.Data.Engine}
-			if _, ok := browser.Find(kind); !ok {
-				it.Shortcut = "not installed"
-				it.LabelCol = disabledOn(theme.BgMenu)
-			}
-			items = append(items, it)
-		}
+		items := s.engineItems(p.Data.Engine, func(kind browser.EngineKind) bool {
+			_, ok := browser.Find(kind)
+			return ok
+		})
 		mgtx := gtx
 		mgtx.Constraints = layout.Constraints{Max: image.Pt(gtx.Dp(unit.Dp(360)), 1<<20)}
 		widgets.DeferMenuAt(mgtx, th, &s.engineMenu,
@@ -787,4 +786,20 @@ func (s *Section) layoutEngineSelect(gtx layout.Context, p *profileRow) layout.D
 			widgets.MenuMinWidthDp, items)
 	}
 	return dims
+}
+
+func (s *Section) engineItems(current browser.EngineKind, installed func(browser.EngineKind) bool) []widgets.MenuItem {
+	items := make([]widgets.MenuItem, 0, len(browser.AllEngines))
+	for i, kind := range browser.AllEngines {
+		if i >= len(s.EngineBtns) {
+			break
+		}
+		it := widgets.MenuItem{Label: kind.Label(), Click: &s.EngineBtns[i], Checked: kind == current}
+		if !installed(kind) {
+			it.Shortcut = "not installed"
+			it.Disabled = true
+		}
+		items = append(items, it)
+	}
+	return items
 }

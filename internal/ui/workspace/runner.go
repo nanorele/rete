@@ -254,6 +254,7 @@ type runSpec struct {
 	headers      [][2]string
 	useTmplBody  bool
 	bodyTmpl     string
+	rawOpts      rawBodyOpts
 	bodyBytes    []byte
 	explicitCT   string
 	authHeader   string
@@ -306,7 +307,7 @@ func (t *RequestTab) buildRunSpec(ctx context.Context, env map[string]string) (*
 			}
 			s.bodyBytes = b
 		}
-		s.explicitCT = ct
+		s.explicitCT = t.forcedContentType(ct)
 		return s, nil
 	}
 	switch t.BodyType {
@@ -314,6 +315,7 @@ func (t *RequestTab) buildRunSpec(ctx context.Context, env map[string]string) (*
 	case model.BodyRaw:
 		s.useTmplBody = true
 		s.bodyTmpl = t.ReqEditor.Text()
+		s.rawOpts = currentRawBodyOpts()
 	default:
 		reader, ct, err := t.buildBody(ctx, env)
 		if err != nil {
@@ -328,7 +330,7 @@ func (t *RequestTab) buildRunSpec(ctx context.Context, env map[string]string) (*
 			}
 			s.bodyBytes = b
 		}
-		s.explicitCT = ct
+		s.explicitCT = t.forcedContentType(ct)
 	}
 	return s, nil
 }
@@ -345,8 +347,8 @@ func (s *runSpec) newRequest(ctx context.Context, env map[string]string) (*http.
 
 	var body io.Reader
 	if s.useTmplBody {
-		if s.bodyTmpl != "" {
-			body = strings.NewReader(processTemplate(s.bodyTmpl, env))
+		if rendered := renderRawBody(s.bodyTmpl, env, s.rawOpts); rendered != "" {
+			body = strings.NewReader(rendered)
 		}
 	} else if s.bodyBytes != nil {
 		body = bytes.NewReader(s.bodyBytes)
@@ -382,6 +384,7 @@ func (s *runSpec) newRequest(ctx context.Context, env map[string]string) (*http.
 	if s.noAgent && req.Header.Get("User-Agent") == "" {
 		req.Header.Set("User-Agent", "")
 	}
+	applyTransportSettings(req)
 	return req, nil
 }
 
@@ -728,25 +731,25 @@ func statusLabel(code int) string {
 
 func cflag(c color.NRGBA) *color.NRGBA { return &c }
 
-func runOKColor() color.NRGBA { return theme.MethodGet }
+func runOKColor() color.NRGBA { return onPane(theme.MethodGet) }
 
 func runStatusColor(code int) color.NRGBA {
 	switch {
 	case code == 0, code >= 500:
-		return theme.Danger
+		return onPane(theme.Danger)
 	case code >= 400:
-		return theme.MethodPost
+		return onPane(theme.MethodPost)
 	case code >= 300:
-		return theme.Accent
+		return onPane(theme.Accent)
 	case code >= 200:
-		return theme.MethodGet
+		return onPane(theme.MethodGet)
 	}
 	return theme.Fg
 }
 
 func failColor(n int64) *color.NRGBA {
 	if n > 0 {
-		return cflag(theme.Danger)
+		return cflag(onPane(theme.Danger))
 	}
 	return nil
 }
@@ -917,6 +920,13 @@ func (t *RequestTab) dropRunningRequest() {
 	t.CancelRequest()
 	t.requestID.Add(1)
 	t.drainAppendChan()
+	select {
+	case prev := <-t.responseChan:
+		if prev.respFile != "" && prev.respFile != t.respFile {
+			_ = os.Remove(prev.respFile)
+		}
+	default:
+	}
 	t.isRequesting = false
 }
 
@@ -967,7 +977,7 @@ func (t *RequestTab) layoutExampleNameRow(gtx layout.Context, th *material.Theme
 	}
 	return layout.Inset{Top: unit.Dp(3), Left: unit.Dp(6), Right: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		lbl := widgets.MonoLabel(th, unit.Sp(11), "Example: "+name)
-		lbl.Color = theme.Accent
+		lbl.Color = exampleNameColor()
 		lbl.Font.Weight = font.Bold
 		lbl.MaxLines = 1
 		lbl.Truncator = "…"
@@ -985,7 +995,7 @@ func (t *RequestTab) exampleSelLabel() string {
 func (t *RequestTab) layoutExampleSelector(gtx layout.Context, th *material.Theme) layout.Dimensions {
 	for t.ExampleBtn.Clicked(gtx) {
 		t.ExampleListOpen = !t.ExampleListOpen
-		t.exampleMenu.capture(&t.ExampleBtn)
+		t.exampleMenu.capture(gtx, &t.ExampleBtn)
 	}
 	for len(t.ExampleChoices) < len(t.Examples)+1 {
 		t.ExampleChoices = append(t.ExampleChoices, widget.Clickable{})
@@ -1282,9 +1292,10 @@ func (r *RequestRunner) layoutStats(gtx layout.Context, th *material.Theme, win 
 		return layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					l := material.Label(th, unit.Sp(9), label)
+					l := material.Label(th, unit.Sp(10), label)
 					l.Color = theme.FgMuted
 					l.MaxLines = 1
+					l.Truncator = "…"
 					return l.Layout(gtx)
 				}),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -1302,7 +1313,7 @@ func (r *RequestRunner) layoutStats(gtx layout.Context, th *material.Theme, win 
 
 	header := func(gtx layout.Context) layout.Dimensions {
 		statusTxt := "Running…"
-		statusCol := theme.Accent
+		statusCol := runRunningColor()
 		if !running {
 			if r.endedAtStopped() {
 				statusTxt = "Stopped"
@@ -1340,7 +1351,7 @@ func (r *RequestRunner) layoutStats(gtx layout.Context, th *material.Theme, win 
 		h := gtx.Dp(unit.Dp(4))
 		w := gtx.Constraints.Max.X
 		paint.FillShape(gtx.Ops, theme.BgDark, clip.Rect{Max: image.Pt(w, h)}.Op())
-		paint.FillShape(gtx.Ops, theme.Accent, clip.Rect{Max: image.Pt(int(float32(w)*frac), h)}.Op())
+		paint.FillShape(gtx.Ops, runProgressFill(), clip.Rect{Max: image.Pt(int(float32(w)*frac), h)}.Op())
 		return layout.Dimensions{Size: image.Pt(w, h)}
 	}
 

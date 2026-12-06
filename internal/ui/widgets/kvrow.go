@@ -86,12 +86,9 @@ func deleteButtonInside(gtx layout.Context, reveal float32, hovered bool) layout
 		reveal = 1
 	}
 	a := uint8(reveal * 255)
-	base := theme.Mix(theme.Bg, theme.Danger, 0.6)
-	if hovered {
-		base = theme.Mix(theme.Bg, theme.Danger, 0.85)
-	}
+	base, icon := deleteButtonColors(hovered)
 	bg := theme.WithAlpha(base, a)
-	fg := theme.WithAlpha(theme.ContrastOn(base), a)
+	fg := theme.WithAlpha(icon, a)
 	sz := gtx.Constraints.Min
 	rect := clip.UniformRRect(image.Rectangle{Max: sz}, 2)
 	paint.FillShape(gtx.Ops, bg, rect.Op(gtx.Ops))
@@ -100,6 +97,21 @@ func deleteButtonInside(gtx layout.Context, reveal float32, hovered bool) layout
 		gtx.Constraints.Min = image.Point{X: is, Y: is}
 		return IconDel.Layout(gtx, fg)
 	})
+}
+
+func deleteButtonColors(hovered bool) (fill, icon color.NRGBA) {
+	fill = theme.Mix(theme.Bg, theme.Danger, 0.6)
+	if hovered {
+		fill = theme.Mix(theme.Bg, theme.Danger, 0.85)
+	}
+	return fill, theme.ContrastOn(fill)
+}
+
+func kvDividerColor(active bool) color.NRGBA {
+	if active {
+		return theme.AccentMark
+	}
+	return theme.BorderLight
 }
 
 func kvResolveKeyW(stored float32, flexTotal, valueMin, minKey int, belowMin *bool) int {
@@ -265,10 +277,7 @@ func KVRow(gtx layout.Context, th *material.Theme, key, value *widget.Editor, de
 	}
 	line := gtx.Dp(unit.Dp(1))
 	lineActive := (drag != nil && drag.Dragging()) || lineOptActive
-	col := theme.BorderLight
-	if lineActive {
-		col = theme.Accent
-	}
+	col := kvDividerColor(lineActive)
 	cx := kw + dividerW/2
 	paint.FillShape(gtx.Ops, col, clip.Rect{Min: image.Pt(cx-line/2, 0), Max: image.Pt(cx-line/2+line, fieldH+lineExtend)}.Op())
 

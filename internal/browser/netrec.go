@@ -26,9 +26,10 @@ type recorder struct {
 }
 
 type recRequest struct {
-	id      uint64
-	started time.Time
-	frames  int
+	id       uint64
+	started  time.Time
+	frames   int
+	received int64
 }
 
 func newRecorder(log *NetLog) *recorder {
@@ -67,6 +68,23 @@ func (r *recorder) has(key string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.reqs[key] != nil
+}
+
+func (r *recorder) grow(key string, n int64) {
+	r.mu.Lock()
+	if req := r.reqs[key]; req != nil {
+		req.received += n
+	}
+	r.mu.Unlock()
+}
+
+func (r *recorder) received(key string) int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if req := r.reqs[key]; req != nil {
+		return req.received
+	}
+	return 0
 }
 
 func (r *recorder) update(key string, fn func(e *har.Entry)) {

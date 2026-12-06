@@ -29,6 +29,9 @@ func MarshalRequest(req *model.ParsedRequest) map[string]any {
 		out[k] = v
 	}
 	out["method"] = req.Method
+	if req.Method == model.MethodGraphQL {
+		out["method"] = "POST"
+	}
 
 	if len(req.RawURL) > 0 {
 		var urlObj map[string]any
@@ -167,6 +170,11 @@ func marshalRequestBody(req *model.ParsedRequest) map[string]any {
 	out := map[string]any{}
 	for k, v := range req.BodyExtras {
 		out[k] = v
+	}
+	if req.Method == model.MethodGraphQL {
+		out["mode"] = "graphql"
+		out["graphql"] = map[string]any{"query": req.GQLQuery, "variables": req.GQLVariables}
+		return out
 	}
 	out["mode"] = req.BodyType.PostmanMode()
 	switch req.BodyType {

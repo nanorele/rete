@@ -37,7 +37,7 @@ func Folder(dir string) error {
 func Reveal(path string) error {
 	switch runtime.GOOS {
 	case "windows":
-		return start("explorer.exe", "/select,", filepath.FromSlash(path))
+		return revealWindows(filepath.FromSlash(path))
 	case "darwin":
 		return start("open", "-R", path)
 	}

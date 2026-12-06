@@ -385,6 +385,8 @@ func (t *RequestTab) layoutWSBody(gtx layout.Context, th *material.Theme, win *a
 
 func (t *RequestTab) handleWSButtons(gtx layout.Context) {
 	s := t.EnsureWS()
+	s.syncView()
+	s.msgpackLive.Store(s.UseMsgpackProto)
 	for s.DisconnectBtn.Clicked(gtx) {
 		if t.WSHost.OnDisconnect != nil {
 			t.WSHost.OnDisconnect(t)
@@ -413,6 +415,7 @@ func (t *RequestTab) handleWSButtons(gtx layout.Context) {
 	for s.HeadersAddBtn.Clicked(gtx) {
 		s.HeadersCollapsed = false
 		t.AddHeader("", "")
+		t.HeadersList.ScrollTo(len(t.wsHeaderRows()) - 1)
 		t.requestFocus(gtx, &t.Headers[len(t.Headers)-1].Key)
 	}
 	for s.HeadersCollapseBtn.Clicked(gtx) || takeFlag(&headersToggle) {
@@ -444,7 +447,7 @@ func (t *RequestTab) handleWSButtons(gtx layout.Context) {
 	}
 	for s.OpcodeMenuBtn.Clicked(gtx) {
 		s.OpcodeMenuOpen = !s.OpcodeMenuOpen
-		s.opcodeMenu.capture(&s.OpcodeMenuBtn)
+		s.opcodeMenu.capture(gtx, &s.OpcodeMenuBtn)
 	}
 	for s.OpcodeTextChoice.Clicked(gtx) {
 		s.OpcodeText = true
@@ -470,7 +473,7 @@ func (t *RequestTab) handleWSButtons(gtx layout.Context) {
 	}
 	for s.FilterMenuBtn.Clicked(gtx) {
 		s.FilterMenuOpen = !s.FilterMenuOpen
-		s.filterMenu.capture(&s.FilterMenuBtn)
+		s.filterMenu.capture(gtx, &s.FilterMenuBtn)
 	}
 	for s.FilterPingBtn.Clicked(gtx) {
 		s.Filter.HidePing = !s.Filter.HidePing
@@ -1081,7 +1084,11 @@ func layoutNoWrapEditor(gtx layout.Context, ed material.EditorStyle) layout.Dime
 	macro := op.Record(gtx.Ops)
 	dims := ed.Layout(egtx)
 	call := macro.Stop()
-	scrollX, _, addGesture := widgets.UpdateHScroll(gtx, ed.Editor, view.X, dims.Size.X)
+	contentW := dims.Size.X
+	if ed.Editor.Len() == 0 {
+		contentW = min(contentW, view.X)
+	}
+	scrollX, _, addGesture := widgets.UpdateHScroll(gtx, ed.Editor, view.X, contentW)
 	size := image.Pt(view.X, dims.Size.Y)
 	cl := clip.Rect{Max: size}.Push(gtx.Ops)
 	addGesture()
@@ -1089,7 +1096,7 @@ func layoutNoWrapEditor(gtx layout.Context, ed material.EditorStyle) layout.Dime
 	call.Add(gtx.Ops)
 	off.Pop()
 	cl.Pop()
-	widgets.DrawHScrollbar(gtx, ed.Editor, dims.Size.X, scrollX, size, view.X, 0, 1)
+	widgets.DrawHScrollbar(gtx, ed.Editor, contentW, scrollX, size, view.X, 0, 1)
 	widgets.AddFieldHover(gtx, ed.Editor, size)
 	return layout.Dimensions{Size: size}
 }
@@ -1294,7 +1301,7 @@ func (t *RequestTab) layoutWSStatusRow(gtx layout.Context, th *material.Theme) l
 						}
 						col := theme.Fg
 						if statusErr {
-							col = theme.Danger
+							col = wsStatusErrorColor()
 						}
 						lbl := widgets.MonoLabel(th, unit.Sp(12), msg)
 						lbl.Color = col
@@ -1317,7 +1324,7 @@ func (t *RequestTab) layoutWSStatusRow(gtx layout.Context, th *material.Theme) l
 					}),
 					layout.Rigid(layout.Spacer{Width: unit.Dp(2)}.Layout),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return wsMiniBtn(gtx, th, &s.DisconnectBtn, "Disconnect", theme.Cancel, th.Fg)
+						return wsMiniBtn(gtx, th, &s.DisconnectBtn, "Disconnect", theme.Cancel, theme.DangerFg)
 					}),
 					layout.Rigid(layout.Spacer{Width: unit.Dp(4)}.Layout),
 				)
@@ -1540,7 +1547,7 @@ func wsMessageRowContent(gtx layout.Context, th *material.Theme, m WSDisplayMess
 					wsCellText(th, m.Time.Format("15:04:05.000"), wsColTime, text.Start, theme.FgMuted, true),
 					layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 						lbl := widgets.MonoLabel(th, unit.Sp(11), "ERR  "+m.Error)
-						lbl.Color = theme.Danger
+						lbl.Color = wsRowErrorColor()
 						lbl.MaxLines = 1
 						return lbl.Layout(gtx)
 					}),
@@ -1603,23 +1610,23 @@ func wsCellOp(th *material.Theme, op ws.Opcode, w int) layout.FlexChild {
 
 func wsDirColor(d ws.Dir) color.NRGBA {
 	if d == ws.DirOut {
-		return theme.Accent
+		return onRows(theme.Accent)
 	}
-	return theme.MethodGet
+	return onRows(theme.MethodGet)
 }
 
 func wsOpColor(op ws.Opcode) color.NRGBA {
 	switch op {
 	case ws.OpText:
-		return theme.Accent
+		return onRows(theme.Accent)
 	case ws.OpBinary:
-		return theme.MethodPost
+		return onRows(theme.MethodPost)
 	case ws.OpPing, ws.OpPong:
-		return theme.FgMuted
+		return onRows(theme.FgMuted)
 	case ws.OpClose:
-		return theme.Danger
+		return onRows(theme.Danger)
 	}
-	return theme.Fg
+	return onRows(theme.Fg)
 }
 
 func wsCellPreview(th *material.Theme, m WSDisplayMessage) layout.FlexChild {
@@ -1944,13 +1951,13 @@ func wsMiniBtn(gtx layout.Context, th *material.Theme, clk *widget.Clickable, la
 		macro := op.Record(gtx.Ops)
 		dims := layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(4), Left: unit.Dp(8), Right: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			lbl := widgets.MonoLabel(th, unit.Sp(11), label)
-			lbl.Color = fg
+			lbl.Color = miniBtnLabel(fg, bg)
 			lbl.MaxLines = 1
 			return lbl.Layout(gtx)
 		})
 		call := macro.Stop()
 		if clk.Hovered() {
-			bg = theme.Mix(bg, theme.Fg, 0.12)
+			bg = miniBtnHoverFill(bg, miniBtnLabel(fg, bg))
 		}
 		paint.FillShape(gtx.Ops, bg, clip.Rect{Max: dims.Size}.Op())
 		widgets.PaintBorder1px(gtx, dims.Size, theme.Border)

@@ -27,14 +27,35 @@ type SwitchStyle struct {
 }
 
 func Switch(th *material.Theme, sw *widget.Bool, description string) SwitchStyle {
+	on, off, track := switchColors(th.Palette.ContrastBg)
 	return SwitchStyle{
 		Theme:       th,
 		Switch:      sw,
 		Description: description,
-		On:          th.Palette.ContrastBg,
-		Off:         theme.Mix(theme.Bg, theme.Fg, 0.55),
-		Track:       theme.Mix(theme.Bg, theme.Fg, 0.3),
+		On:          on,
+		Off:         off,
+		Track:       track,
 	}
+}
+
+type switchPalette struct {
+	in             [6]color.NRGBA
+	on, off, track color.NRGBA
+}
+
+var switchMemo switchPalette
+
+func switchColors(accent color.NRGBA) (on, off, track color.NRGBA) {
+	in := [6]color.NRGBA{accent, theme.Bg, theme.Fg, theme.BgDark, theme.BgField, theme.BgPopup}
+	if switchMemo.in == in && in[1].A != 0 {
+		return switchMemo.on, switchMemo.off, switchMemo.track
+	}
+	track = theme.Legible(theme.Mix(theme.Bg, theme.Fg, 0.18), theme.ThumbContrast, theme.Bg, theme.BgDark, theme.BgPopup)
+	against := []color.NRGBA{track, theme.Bg, theme.BgDark, theme.BgField, theme.BgPopup}
+	on = theme.Legible(accent, theme.IconContrast, against...)
+	off = theme.Legible(theme.Mix(theme.Bg, theme.Fg, 0.55), theme.IconContrast, against...)
+	switchMemo = switchPalette{in: in, on: on, off: off, track: track}
+	return on, off, track
 }
 
 func SwitchSize(gtx layout.Context) image.Point {

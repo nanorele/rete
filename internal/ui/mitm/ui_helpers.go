@@ -62,12 +62,12 @@ func loadUACShield() {
 	uacShieldOK = true
 }
 
-func paintUACShield(gtx layout.Context, sz int) layout.Dimensions {
+func paintUACShield(gtx layout.Context, sz int, fallback color.NRGBA) layout.Dimensions {
 	uacShieldOnce.Do(loadUACShield)
 	gtx.Constraints.Min = image.Pt(sz, sz)
 	gtx.Constraints.Max = gtx.Constraints.Min
 	if !uacShieldOK {
-		return widgets.IconShield.Layout(gtx, theme.Accent)
+		return widgets.IconShield.Layout(gtx, fallback)
 	}
 	im := widget.Image{Src: uacShieldOp, Fit: widget.Contain}
 	return im.Layout(gtx)

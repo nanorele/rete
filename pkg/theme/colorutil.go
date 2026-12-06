@@ -232,8 +232,12 @@ func AdjustForContrast(fg, bg color.NRGBA, minRatio float32) color.NRGBA {
 		return fg
 	}
 	toward := color.NRGBA{R: 0, G: 0, B: 0, A: 255}
+	other := color.NRGBA{R: 255, G: 255, B: 255, A: 255}
 	if RelLuminance(bg) < 0.5 {
-		toward = color.NRGBA{R: 255, G: 255, B: 255, A: 255}
+		toward, other = other, toward
+	}
+	if ContrastRatio(toward, bg) < minRatio && ContrastRatio(other, bg) >= minRatio {
+		toward = other
 	}
 	out := fg
 	lo, hi := float32(0), float32(1)

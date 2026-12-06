@@ -172,11 +172,42 @@ func (s *Strip) Forget(tab *workspace.RequestTab) {
 	delete(s.widthCache, tab)
 }
 
+var activeTabMarkMemo struct {
+	in  [3]color.NRGBA
+	out color.NRGBA
+}
+
+func activeTabMarkColor() color.NRGBA {
+	in := [3]color.NRGBA{theme.AccentMark, theme.Bg, theme.BgSecondary}
+	if activeTabMarkMemo.in != in || in[1].A == 0 {
+		activeTabMarkMemo.in = in
+		activeTabMarkMemo.out = theme.Legible(theme.AccentMark, theme.IconContrast, theme.Bg, theme.BgSecondary)
+	}
+	return activeTabMarkMemo.out
+}
+
+func closeHoverFill() color.NRGBA {
+	return theme.Mix(theme.BgHover, theme.Fg, 0.14)
+}
+
+func tabColors(active, hovered bool) (bg, fg color.NRGBA) {
+	bg, fg = theme.BgDark, theme.FgMuted
+	if active {
+		bg, fg = theme.Bg, theme.Fg
+		if hovered {
+			bg = theme.BgSecondary
+		}
+	} else if hovered {
+		bg = theme.BgHover
+	}
+	return bg, fg
+}
+
 func layoutCloseGlyph(gtx layout.Context, dirty, hovered bool, fg color.NRGBA) layout.Dimensions {
 	box := gtx.Dp(unit.Dp(20))
 	size := image.Pt(box, box)
 	if hovered {
-		paint.FillShape(gtx.Ops, theme.Mix(theme.BgHover, theme.Fg, 0.14), clip.UniformRRect(image.Rectangle{Max: size}, gtx.Dp(unit.Dp(4))).Op(gtx.Ops))
+		paint.FillShape(gtx.Ops, closeHoverFill(), clip.UniformRRect(image.Rectangle{Max: size}, gtx.Dp(unit.Dp(4))).Op(gtx.Ops))
 	}
 	if dirty && !hovered {
 		d := gtx.Dp(unit.Dp(8))
@@ -583,24 +614,14 @@ func (s *Strip) Layout(
 								}
 							}
 
-							bgColor := theme.BgDark
-							fgColor := theme.FgMuted
 							hovered := tab.TabBtn.Hovered() || tab.CloseBtn.Hovered()
-							if idx == *activeIdx {
-								bgColor = theme.Bg
-								fgColor = theme.Fg
-								if hovered {
-									bgColor = theme.BgSecondary
-								}
-							} else if hovered {
-								bgColor = theme.BgHover
-							}
+							bgColor, fgColor := tabColors(idx == *activeIdx, hovered)
 
 							return layout.Stack{}.Layout(gtx,
 								layout.Expanded(func(gtx layout.Context) layout.Dimensions {
 									paint.FillShape(gtx.Ops, bgColor, clip.Rect{Max: gtx.Constraints.Min}.Op())
 									if idx == *activeIdx {
-										paint.FillShape(gtx.Ops, theme.Accent, clip.Rect{Max: image.Point{X: gtx.Constraints.Min.X, Y: gtx.Dp(unit.Dp(2))}}.Op())
+										paint.FillShape(gtx.Ops, activeTabMarkColor(), clip.Rect{Max: image.Point{X: gtx.Constraints.Min.X, Y: gtx.Dp(unit.Dp(2))}}.Op())
 									}
 									return layout.Dimensions{Size: gtx.Constraints.Min}
 								}),
@@ -688,7 +709,7 @@ func (s *Strip) Layout(
 			dGtx.Constraints.Min = image.Pt(dW, tabHeight)
 			dGtx.Constraints.Max = dGtx.Constraints.Min
 			paint.FillShape(dGtx.Ops, theme.BgDragGhost, clip.Rect{Max: dGtx.Constraints.Min}.Op())
-			paint.FillShape(dGtx.Ops, theme.Accent, clip.Rect{Max: image.Point{X: dW, Y: dGtx.Dp(unit.Dp(2))}}.Op())
+			paint.FillShape(dGtx.Ops, activeTabMarkColor(), clip.Rect{Max: image.Point{X: dW, Y: dGtx.Dp(unit.Dp(2))}}.Op())
 			layout.Inset{Top: unit.Dp(3), Bottom: unit.Dp(1), Left: unit.Dp(10), Right: unit.Dp(6)}.Layout(dGtx, func(gtx layout.Context) layout.Dimensions {
 				t := utils.SanitizeText(dTab.Title)
 				t = strings.ReplaceAll(t, "\n", " ")

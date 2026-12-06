@@ -66,6 +66,7 @@ type Tab struct {
 	ProfileID string
 	URL       string
 	Title     string
+	typed     bool
 
 	sess     *browser.Session
 	page     *browser.Page
@@ -162,9 +163,11 @@ type Section struct {
 	taskMu sync.Mutex
 	tasks  []func()
 
-	dirty   bool
-	dirtyAt time.Time
-	saveMu  sync.Mutex
+	dirty    bool
+	dirtyAt  time.Time
+	saveMu   sync.Mutex
+	saveSeq  uint64
+	savedSeq uint64
 
 	// tab strip
 	AddTabBtn  widget.Clickable
@@ -190,24 +193,27 @@ type Section struct {
 	urlTab      *Tab
 	urlShown    string
 	urlFocused  bool
+	urlEdited   bool
 	RetryBtn    widget.Clickable
 	EmptyNewBtn widget.Clickable
 
 	// network panel
-	NetOpen    bool
-	NetRatio   float32
-	netDrag    gesture.Drag
-	netDragY   float32
-	netPx      float32
-	netTop     int
-	netShown   atomic.Pointer[string]
-	Filter     widget.Editor
-	RecordBtn  widget.Clickable
-	ClearBtn   widget.Clickable
-	ExportBtn  widget.Clickable
-	NetHideBtn widget.Clickable
-	exporting  atomic.Bool
-	netNote    string
+	NetOpen      bool
+	NetRatio     float32
+	netDrag      gesture.Drag
+	netDragY     float32
+	netPx        float32
+	netTop       int
+	netShown     atomic.Pointer[string]
+	Filter       widget.Editor
+	RecordBtn    widget.Clickable
+	ClearBtn     widget.Clickable
+	ExportBtn    widget.Clickable
+	NetHideBtn   widget.Clickable
+	exporting    atomic.Bool
+	netNote      string
+	netNoteErr   bool
+	netNoteUntil time.Time
 
 	// sidebar
 	AddProfileBtn widget.Clickable
@@ -266,7 +272,14 @@ func (s *Section) post(fn func()) {
 	s.invalidate()
 }
 
+var frameAsked func()
+
+var startBrowser = browser.Start
+
 func (s *Section) invalidate() {
+	if frameAsked != nil {
+		frameAsked()
+	}
 	if w := s.win.Load(); w != nil {
 		w.Invalidate()
 	}
@@ -310,7 +323,7 @@ func (s *Section) ensure(host *Host) {
 		s.markDirty()
 	}
 	for _, t := range st.Tabs {
-		s.Tabs = append(s.Tabs, &Tab{ProfileID: t.ProfileID, URL: t.URL, Title: t.Title})
+		s.Tabs = append(s.Tabs, &Tab{ProfileID: t.ProfileID, URL: t.URL, Title: t.Title, typed: t.Typed})
 	}
 	s.Active = st.ActiveTab
 	if s.Active >= len(s.Tabs) {
@@ -341,6 +354,7 @@ func (s *Section) markDirty() {
 		s.dirty = true
 		s.dirtyAt = time.Now()
 	}
+	s.invalidate()
 }
 
 func (s *Section) snapshotState() browser.State {
@@ -355,7 +369,7 @@ func (s *Section) snapshotState() browser.State {
 		st.Profiles = append(st.Profiles, p.Data)
 	}
 	for _, t := range s.Tabs {
-		st.Tabs = append(st.Tabs, browser.TabState{ProfileID: t.ProfileID, URL: t.URL, Title: t.Title})
+		st.Tabs = append(st.Tabs, browser.TabState{ProfileID: t.ProfileID, URL: t.URL, Title: t.Title, Typed: t.typed})
 	}
 	return st
 }
@@ -372,16 +386,23 @@ func (s *Section) flushSave(force bool) {
 	}
 	s.dirty = false
 	st := s.snapshotState()
-	write := func() {
-		s.saveMu.Lock()
-		defer s.saveMu.Unlock()
-		_ = browser.SaveState(st)
-	}
+	s.saveSeq++
+	seq := s.saveSeq
 	if force {
-		write()
+		s.writeState(st, seq)
 		return
 	}
-	go write()
+	go s.writeState(st, seq)
+}
+
+func (s *Section) writeState(st browser.State, seq uint64) {
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+	if seq < s.savedSeq {
+		return
+	}
+	s.savedSeq = seq
+	_ = browser.SaveState(st)
 }
 
 func (s *Section) profile(id string) *profileRow {
@@ -451,7 +472,7 @@ func (s *Section) startSession(rt *runtime, data browser.Profile, native browser
 	if sess := rt.session(); sess != nil && sess.Alive() {
 		return sess, nil
 	}
-	sess, err := browser.Start(context.Background(), data, rt.log, s.events(rt), native, browser.Options{Scheme: colorScheme()})
+	sess, err := startBrowser(context.Background(), data, rt.log, s.events(rt), native, browser.Options{Scheme: colorScheme()})
 	if err != nil {
 		return nil, err
 	}
@@ -534,13 +555,10 @@ func (s *Section) openTab(t *Tab) {
 	gen := t.gen
 	data := prof.Data
 	target := t.URL
+	typed := t.typed
 	native := s.host.Native
 	go func() {
-		sess, err := s.startSession(rt, data, native, epoch)
-		var page *browser.Page
-		if err == nil {
-			page, err = sess.Open(context.Background(), target)
-		}
+		sess, page, err := openTabPage(s, rt, data, native, epoch, target, typed)
 		s.post(func() {
 			browser.Logf("%s/%.6s: tab attempt finished: page=%v stale=%v closed=%v err=%v", data.Engine, data.ID, page != nil, t.gen != gen, t.closed, err)
 			if t.gen != gen || t.closed {
@@ -573,6 +591,7 @@ func (s *Section) openTab(t *Tab) {
 				if err != nil {
 					t.errText = capitalize(err.Error()) + "."
 				}
+				s.stopIfUnused(data.ID)
 				return
 			}
 			t.retries = 0
@@ -587,6 +606,38 @@ func (s *Section) openTab(t *Tab) {
 			rt.orphans = nil
 		})
 	}()
+}
+
+var openTabPage = func(s *Section, rt *runtime, data browser.Profile, native browser.NativeHost, epoch int64, target string, typed bool) (*browser.Session, *browser.Page, error) {
+	sess, err := s.startSession(rt, data, native, epoch)
+	if err != nil {
+		return nil, nil, err
+	}
+	open := sess.Reopen
+	if typed {
+		open = sess.Open
+	}
+	page, err := open(context.Background(), target)
+	return sess, page, err
+}
+
+func sameAddress(a, b string) bool {
+	if a == b {
+		return true
+	}
+	ua, errA := url.Parse(a)
+	ub, errB := url.Parse(b)
+	if errA != nil || errB != nil {
+		return false
+	}
+	path := func(u *url.URL) string {
+		if p := u.EscapedPath(); p != "" {
+			return p
+		}
+		return "/"
+	}
+	return ua.Host != "" && strings.EqualFold(ua.Scheme, ub.Scheme) && strings.EqualFold(ua.Host, ub.Host) &&
+		ua.User.String() == ub.User.String() && path(ua) == path(ub) && ua.RawQuery == ub.RawQuery && ua.Fragment == ub.Fragment
 }
 
 // dropPage disposes of a page no tab uses anymore. The last tab of a browser
@@ -644,6 +695,9 @@ func (s *Section) bindPage(t *Tab, sess *browser.Session, page *browser.Page) {
 func (s *Section) applyInfo(t *Tab, info browser.PageInfo) {
 	t.info = info
 	if !browser.IsBlank(info.URL) && info.URL != t.URL {
+		if !sameAddress(t.URL, info.URL) {
+			t.typed = false
+		}
 		t.URL = info.URL
 		s.markDirty()
 	}
@@ -687,6 +741,9 @@ func (s *Section) onPageOpened(rt *runtime, p *browser.Page) {
 	s.Tabs = append(s.Tabs, nil)
 	copy(s.Tabs[at+1:], s.Tabs[at:])
 	s.Tabs[at] = t
+	if s.ctxOpen && at <= s.ctxIdx {
+		s.ctxIdx++
+	}
 	s.bindPage(t, sess, p)
 	s.setActive(at)
 	s.markDirty()
@@ -796,16 +853,18 @@ func (s *Section) NewTab(target string) {
 	s.newTabFor(s.SelectedID, target)
 }
 
-func (s *Section) newTabFor(profileID, target string) {
+func (s *Section) newTabFor(profileID, target string) *Tab {
 	if target == "" {
 		target = browser.BlankURL
 	}
-	s.Tabs = append(s.Tabs, &Tab{ProfileID: profileID, URL: target})
+	t := &Tab{ProfileID: profileID, URL: target}
+	s.Tabs = append(s.Tabs, t)
 	s.setActive(len(s.Tabs) - 1)
 	s.markDirty()
 	if browser.IsBlank(target) {
 		s.urlFocused = true
 	}
+	return t
 }
 
 func (s *Section) closeTab(i int) {
@@ -821,6 +880,13 @@ func (s *Section) closeTab(i int) {
 		s.urlTab = nil
 	}
 	s.Tabs = append(s.Tabs[:i], s.Tabs[i+1:]...)
+	switch {
+	case !s.ctxOpen:
+	case i == s.ctxIdx:
+		s.ctxOpen = false
+	case i < s.ctxIdx:
+		s.ctxIdx--
+	}
 	switch {
 	case len(s.Tabs) == 0:
 		s.Active = 0

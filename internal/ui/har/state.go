@@ -1,6 +1,7 @@
 package har
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"sort"
@@ -122,6 +123,8 @@ type Section struct {
 	SelPageID string
 	pageCount map[string]int
 	docGen    int
+	liveBase  int
+	bodyStale bool
 	inspFor   string
 	visIdx    []int
 	visKey    string
@@ -196,6 +199,13 @@ func (st *Section) inspectorBody(key string, build func() []byte) []byte {
 	if st.bodyCacheKey != key {
 		st.bodyCacheKey = key
 		st.bodyCache = build()
+		st.bodyStale = false
+	} else if st.bodyStale {
+		st.bodyStale = false
+		if b := build(); !bytes.Equal(b, st.bodyCache) {
+			st.bodyCache = b
+			st.ReqViewerKey = ""
+		}
 	}
 	return st.bodyCache
 }
@@ -271,6 +281,8 @@ func (st *Section) pageRequestCount(id string) int {
 
 func (st *Section) resetDocumentView() {
 	st.docGen++
+	st.liveBase = 0
+	st.bodyStale = false
 	st.inspFor = ""
 	for _, l := range []*widget.List{&st.ReqList, &st.FileList, &st.PagesList, &st.InfoList, &st.ReqHdrList, &st.RespHdrList} {
 		l.Position = layout.Position{}
@@ -284,7 +296,7 @@ func (st *Section) resetDocumentView() {
 }
 
 func (st *Section) docKey(kind string, idx int) string {
-	return "g" + strconv.Itoa(st.docGen) + "/" + kind + "/" + strconv.Itoa(idx)
+	return "g" + strconv.Itoa(st.docGen) + "/" + kind + "/" + strconv.Itoa(idx+st.liveBase)
 }
 
 func (st *Section) selectPage(id string) {

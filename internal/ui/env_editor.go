@@ -64,6 +64,13 @@ func (ui *AppUI) ensureDefaultEnvironment() *model.ParsedEnvironment {
 	return env
 }
 
+func (ui *AppUI) commitVarPopup() {
+	if ui.VarPopup.Changed() {
+		ui.saveVarPopup()
+		ui.refreshActiveEnv()
+	}
+}
+
 func (ui *AppUI) saveVarPopup() {
 	if ui.VarPopup.Name == "" {
 		return

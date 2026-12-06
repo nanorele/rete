@@ -48,96 +48,103 @@ var PaletteColorTable = []PaletteColorEntry{
 
 func ApplyOverride(p Palette, ov model.ThemeColorOverride) Palette {
 	if c, ok := ParseHex(ov.Bg); ok {
-		p.Bg = c
+		p.Bg = withAlphaOf(c, p.Bg)
 	}
 	if c, ok := ParseHex(ov.BgDark); ok {
-		p.BgDark = c
+		p.BgDark = withAlphaOf(c, p.BgDark)
 	}
 	if c, ok := ParseHex(ov.BgField); ok {
-		p.BgField = c
+		p.BgField = withAlphaOf(c, p.BgField)
 	}
 	if c, ok := ParseHex(ov.BgMenu); ok {
-		p.BgMenu = c
+		p.BgMenu = withAlphaOf(c, p.BgMenu)
 	}
 	if c, ok := ParseHex(ov.BgPopup); ok {
-		p.BgPopup = c
+		p.BgPopup = withAlphaOf(c, p.BgPopup)
 	}
 	if c, ok := ParseHex(ov.BgHover); ok {
-		p.BgHover = c
+		p.BgHover = withAlphaOf(c, p.BgHover)
 	}
 	if c, ok := ParseHex(ov.BgSecondary); ok {
-		p.BgSecondary = c
+		p.BgSecondary = withAlphaOf(c, p.BgSecondary)
 	}
 	if c, ok := ParseHex(ov.BgLoadMore); ok {
-		p.BgLoadMore = c
+		p.BgLoadMore = withAlphaOf(c, p.BgLoadMore)
 	}
 	if c, ok := ParseHex(ov.BgDragHolder); ok {
-		p.BgDragHolder = c
+		p.BgDragHolder = withAlphaOf(c, p.BgDragHolder)
 	}
 	if c, ok := ParseHex(ov.BgDragGhost); ok {
-		p.BgDragGhost = c
+		p.BgDragGhost = withAlphaOf(c, p.BgDragGhost)
 	}
 	if c, ok := ParseHex(ov.Border); ok {
-		p.Border = c
+		p.Border = withAlphaOf(c, p.Border)
 	}
 	if c, ok := ParseHex(ov.BorderLight); ok {
-		p.BorderLight = c
+		p.BorderLight = withAlphaOf(c, p.BorderLight)
 	}
 	if c, ok := ParseHex(ov.Fg); ok {
-		p.Fg = c
+		p.Fg = withAlphaOf(c, p.Fg)
 	}
 	if c, ok := ParseHex(ov.FgMuted); ok {
-		p.FgMuted = c
+		p.FgMuted = withAlphaOf(c, p.FgMuted)
 	}
 	if c, ok := ParseHex(ov.FgDim); ok {
-		p.FgDim = c
+		p.FgDim = withAlphaOf(c, p.FgDim)
 	}
 	if c, ok := ParseHex(ov.FgHint); ok {
-		p.FgHint = c
+		p.FgHint = withAlphaOf(c, p.FgHint)
 	}
 	if c, ok := ParseHex(ov.FgDisabled); ok {
-		p.FgDisabled = c
+		p.FgDisabled = withAlphaOf(c, p.FgDisabled)
 	}
 	if c, ok := ParseHex(ov.White); ok {
-		p.White = c
+		p.White = withAlphaOf(c, p.White)
 	}
 	if c, ok := ParseHex(ov.Accent); ok {
-		p.Accent = c
+		p.Accent = withAlphaOf(c, p.Accent)
 	}
 	if c, ok := ParseHex(ov.AccentHover); ok {
-		p.AccentHover = c
+		p.AccentHover = withAlphaOf(c, p.AccentHover)
 	}
 	if c, ok := ParseHex(ov.AccentDim); ok {
-		p.AccentDim = c
+		p.AccentDim = withAlphaOf(c, p.AccentDim)
 	}
 	if c, ok := ParseHex(ov.AccentFg); ok {
-		p.AccentFg = c
+		p.AccentFg = withAlphaOf(c, p.AccentFg)
 	}
 	if c, ok := ParseHex(ov.Danger); ok {
-		p.Danger = c
+		p.Danger = withAlphaOf(c, p.Danger)
 	}
 	if c, ok := ParseHex(ov.DangerFg); ok {
-		p.DangerFg = c
+		p.DangerFg = withAlphaOf(c, p.DangerFg)
 	}
 	if c, ok := ParseHex(ov.Cancel); ok {
-		p.Cancel = c
+		p.Cancel = withAlphaOf(c, p.Cancel)
 	}
 	if c, ok := ParseHex(ov.CloseHover); ok {
-		p.CloseHover = c
+		p.CloseHover = withAlphaOf(c, p.CloseHover)
 	}
 	if c, ok := ParseHex(ov.ScrollThumb); ok {
-		p.ScrollThumb = c
+		p.ScrollThumb = withAlphaOf(c, p.ScrollThumb)
 	}
 	if c, ok := ParseHex(ov.VarFound); ok {
-		p.VarFound = c
+		p.VarFound = withAlphaOf(c, p.VarFound)
 	}
 	if c, ok := ParseHex(ov.VarMissing); ok {
-		p.VarMissing = c
+		p.VarMissing = withAlphaOf(c, p.VarMissing)
 	}
 	if c, ok := ParseHex(ov.DividerLight); ok {
-		p.DividerLight = c
+		p.DividerLight = withAlphaOf(c, p.DividerLight)
 	}
 	return p
+}
+
+func withAlphaOf(c, base color.NRGBA) color.NRGBA {
+	if base.A != 0 {
+		c.A = base.A
+	}
+	return c
 }
 
 type TokenColorEntry struct {

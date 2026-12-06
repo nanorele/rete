@@ -154,7 +154,7 @@ func segmented(gtx layout.Context, th *material.Theme, clicks []widget.Clickable
 			clk := &clicks[i]
 			draw := func(gtx layout.Context) layout.Dimensions {
 				gtx.Constraints.Min.X = gtx.Constraints.Max.X
-				h := gtx.Dp(unit.Dp(26))
+				h := widgets.KVRowHeight(gtx, th)
 				size := image.Pt(gtx.Constraints.Max.X, h)
 				fill := theme.BgField
 				col := mutedOn(fill)
@@ -312,9 +312,8 @@ func dropdown(gtx layout.Context, th *material.Theme, clk *widget.Clickable, ope
 			return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx, children...)
 		})
 		call := macro.Stop()
-		shape := clip.UniformRRect(image.Rectangle{Max: d.Size}, gtx.Dp(unit.Dp(4)))
-		paint.FillShape(gtx.Ops, bg, shape.Op(gtx.Ops))
-		paint.FillShape(gtx.Ops, outline, clip.Stroke{Path: shape.Path(gtx.Ops), Width: float32(max(gtx.Dp(unit.Dp(1)), 1))}.Op())
+		paint.FillShape(gtx.Ops, bg, clip.Rect{Max: d.Size}.Op())
+		widgets.PaintBorder1px(gtx, d.Size, outline)
 		call.Add(gtx.Ops)
 		pointer.CursorPointer.Add(gtx.Ops)
 		return d

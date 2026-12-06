@@ -295,16 +295,16 @@ func (s *UIState) filterBox(gtx layout.Context, fill bool) layout.Dimensions {
 	area := clip.Rect{Max: dims.Size}.Push(gtx.Ops)
 	pointer.CursorText.Add(gtx.Ops)
 	event.Op(gtx.Ops, &s.filterTag)
-	area.Pop()
 	call.Add(gtx.Ops)
-	if hasText {
-		s.filterClear(gtx, dims.Size)
-	}
 	border := theme.Border
 	if gtx.Focused(&s.Filter) {
 		border = theme.Accent
 	}
 	widgets.PaintBorder1px(gtx, dims.Size, border)
+	area.Pop()
+	if hasText {
+		s.filterClear(gtx, dims.Size)
+	}
 	return dims
 }
 

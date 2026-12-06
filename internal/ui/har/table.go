@@ -166,17 +166,17 @@ func columnsFor(kinds []int) []widgets.TableColumn {
 	return out
 }
 
-func fixedDp(kinds []int) int {
+func fixedPx(gtx layout.Context, kinds []int) int {
 	sum := 0
 	for _, c := range columnsFor(kinds) {
-		sum += int(c.Width)
+		sum += widgets.TableColPx(gtx, c.Width)
 	}
 	return sum
 }
 
 func (s *Section) tableFor(gtx layout.Context, contentW int) (*widgets.Table, []int) {
 	fits := func(kinds []int, flexDp int) bool {
-		return contentW >= gtx.Dp(unit.Dp(float32(fixedDp(kinds)+flexDp)))
+		return contentW >= fixedPx(gtx, kinds)+gtx.Dp(unit.Dp(float32(flexDp)))
 	}
 	slot, kinds := &s.tableTiny, tableKindsTiny
 	switch {
@@ -196,7 +196,7 @@ func (s *Section) tableFor(gtx layout.Context, contentW int) (*widgets.Table, []
 			flexIdx = i
 		}
 	}
-	if tableFlexWidth(gtx, *slot, contentW, flexIdx) < gtx.Dp(unit.Dp(tableFlexMin)) && contentW >= gtx.Dp(unit.Dp(float32(fixedDp(kinds)+tableFlexMin))) {
+	if tableFlexWidth(gtx, *slot, contentW, flexIdx) < gtx.Dp(unit.Dp(tableFlexMin)) && contentW >= fixedPx(gtx, kinds)+gtx.Dp(unit.Dp(tableFlexMin)) {
 		*slot = widgets.NewTable(columnsFor(kinds))
 	}
 	return *slot, kinds

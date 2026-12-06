@@ -53,6 +53,8 @@ var (
 	IconForward    *widget.Icon
 	IconNetLog     *widget.Icon
 	IconRecord     *widget.Icon
+	IconGallery    *widget.Icon
+	IconSeparator  *widget.Icon
 )
 
 func mustIcon(data []byte) *widget.Icon {
@@ -85,6 +87,22 @@ func labIcon() *widget.Icon {
 		}
 	}
 	return mustIcon(icons.ImageColorize)
+}
+
+func separatorIcon() *widget.Icon {
+	var e iconvg.Encoder
+	e.Reset(iconvg.Metadata{ViewBox: iconvg.DefaultViewBox, Palette: iconvg.DefaultPalette})
+	e.StartPath(0, -26, -3)
+	e.AbsLineTo(26, -3)
+	e.AbsLineTo(26, 3)
+	e.AbsLineTo(-26, 3)
+	e.ClosePathEndPath()
+	if data, err := e.Bytes(); err == nil {
+		if ic, err := widget.NewIcon(data); err == nil {
+			return ic
+		}
+	}
+	return mustIcon(icons.ContentRemove)
 }
 
 func init() {
@@ -134,4 +152,6 @@ func init() {
 	IconForward = mustIcon(icons.NavigationArrowForward)
 	IconNetLog = mustIcon(icons.ActionSwapVert)
 	IconRecord = mustIcon(icons.AVFiberManualRecord)
+	IconGallery = mustIcon(icons.ImagePhotoLibrary)
+	IconSeparator = separatorIcon()
 }

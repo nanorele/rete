@@ -46,7 +46,7 @@ func detectEngines() []Engine {
 
 func firstExisting(paths []string) string {
 	for _, p := range paths {
-		if p == "" {
+		if !filepath.IsAbs(p) {
 			continue
 		}
 		if fi, err := os.Stat(p); err == nil && !fi.IsDir() {

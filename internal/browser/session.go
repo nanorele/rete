@@ -209,7 +209,7 @@ func Start(ctx context.Context, profile Profile, log *NetLog, ev Events, host Na
 		pages:   make(map[string]*Page),
 	}
 	s.colors.Store(int32(opts.Scheme))
-	if err := os.MkdirAll(s.dir, 0o755); err != nil {
+	if err := os.MkdirAll(s.dir, privateDir); err != nil {
 		fwd.Close()
 		return nil, err
 	}
@@ -248,7 +248,7 @@ func Start(ctx context.Context, profile Profile, log *NetLog, ev Events, host Na
 		s.job.close()
 		return nil, fmt.Errorf("launch %s: %w", profile.Engine.Label(), err)
 	}
-	s.proc = proc
+	s.adopt(proc)
 	began := time.Now()
 	Logf("%s: launched, process %d, hosted=%v", s.tag(), proc.pid, s.view != nil)
 	exited := make(chan error, 1)
@@ -292,6 +292,18 @@ func Start(ctx context.Context, profile Profile, log *NetLog, ev Events, host Na
 	}()
 	go s.watchFront()
 	return s, nil
+}
+
+func (s *Session) adopt(proc *process) {
+	s.proc = proc
+	if s.job == nil {
+		return
+	}
+	if in, err := proc.confined(); !in {
+		Logf("%s: the browser could not be put in its job (%v): it is stopped by its process tree instead", s.tag(), err)
+		s.job.close()
+		s.job = nil
+	}
 }
 
 // View is where the browser window lives inside the application window, or
@@ -594,6 +606,14 @@ func (s *Session) pageOpened(p *Page) {
 
 // Open creates a tab, in front of the others, and points it at rawURL.
 func (s *Session) Open(ctx context.Context, rawURL string) (*Page, error) {
+	return s.open(ctx, rawURL, true)
+}
+
+func (s *Session) Reopen(ctx context.Context, rawURL string) (*Page, error) {
+	return s.open(ctx, rawURL, false)
+}
+
+func (s *Session) open(ctx context.Context, rawURL string, typed bool) (*Page, error) {
 	if !s.Alive() {
 		return nil, ErrSessionClosed
 	}
@@ -610,7 +630,9 @@ func (s *Session) Open(ctx context.Context, rawURL string) (*Page, error) {
 	s.setFront(p)
 	opened := time.Since(began).Round(time.Millisecond)
 	if !IsBlank(rawURL) {
-		s.fwd.Trust(octx, rawURL)
+		if typed {
+			s.fwd.Trust(octx, rawURL)
+		}
 		trusted := time.Since(began).Round(time.Millisecond)
 		err := s.drv.navigate(octx, p, rawURL)
 		Logf("%s: page opened after %v, address checked after %v, navigation asked for after %v: %v",

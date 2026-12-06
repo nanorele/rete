@@ -3544,10 +3544,17 @@ func TestUpdateSystemHeaders_FormDataNoStaleContentType(t *testing.T) {
 
 	tab.BodyType = model.BodyFormData
 	tab.UpdateSystemHeaders()
+	rows := 0
 	for _, h := range tab.Headers {
 		if h.IsGenerated && h.Key.Text() == "Content-Type" {
-			t.Errorf("form-data should not auto-set Content-Type (boundary added at send time), got %q", h.Value.Text())
+			rows++
+			if h.Value.Text() != multipartAutoContentType {
+				t.Errorf("form-data must not keep a stale auto Content-Type (boundary added at send time), got %q", h.Value.Text())
+			}
 		}
+	}
+	if rows != 1 {
+		t.Errorf("form-data shows %d auto Content-Type rows, want the one multipart placeholder", rows)
 	}
 }
 
@@ -8320,8 +8327,8 @@ func TestBuildRunSpec_NonRawBodyIsMaterialized(t *testing.T) {
 	if got := string(spec.bodyBytes); got != "a=1" {
 		t.Errorf("bodyBytes = %q, want a=1", got)
 	}
-	if spec.explicitCT != "application/x-www-form-urlencoded" {
-		t.Errorf("explicitCT = %q", spec.explicitCT)
+	if spec.explicitCT != "" {
+		t.Errorf("explicitCT = %q, the url-encoded type must come from the Headers list", spec.explicitCT)
 	}
 	req, body := drainSpecBody(t, spec, nil)
 	if body != "a=1" {
@@ -8349,8 +8356,12 @@ func TestBuildRunSpec_GraphQLAlwaysBuildsJSONBody(t *testing.T) {
 	if !strings.Contains(string(spec.bodyBytes), `"query"`) {
 		t.Errorf("bodyBytes = %q, want a GraphQL payload", spec.bodyBytes)
 	}
-	if spec.explicitCT != "application/json" {
-		t.Errorf("explicitCT = %q", spec.explicitCT)
+	req, err := spec.newRequest(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("newRequest: %v", err)
+	}
+	if got := req.Header.Values("Content-Type"); len(got) != 1 || got[0] != "application/json" {
+		t.Errorf("Content-Type = %v, want the auto application/json row of the Headers list", got)
 	}
 }
 
@@ -8455,6 +8466,9 @@ func TestNewRequest_RejectsBadMethod(t *testing.T) {
 }
 
 func TestNewRequest_DropsHeadersThatRenderEmpty(t *testing.T) {
+	prevAE, prevClose := settings.AcceptEncoding, settings.SendConnClose
+	settings.AcceptEncoding, settings.SendConnClose = "", false
+	defer func() { settings.AcceptEncoding, settings.SendConnClose = prevAE, prevClose }()
 	s := &runSpec{
 		method:  "GET",
 		urlTmpl: "http://x.test",

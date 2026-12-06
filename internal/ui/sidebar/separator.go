@@ -68,6 +68,66 @@ func separatorMenuItems(del *widget.Clickable) []widgets.MenuItem {
 	return []widgets.MenuItem{{Label: "Delete", Click: del, Icon: widgets.IconDel, Danger: true}}
 }
 
+func addSeparatorItem(click *widget.Clickable) widgets.MenuItem {
+	return widgets.MenuItem{Label: "Add separator", Click: click, Icon: widgets.IconSeparator}
+}
+
+func colsHeaderMenuItems(host *Host) []widgets.MenuItem {
+	return []widgets.MenuItem{
+		{Label: "Import", Click: host.ImportBtn, Icon: widgets.IconDownload},
+		{Label: "Expand all", Click: host.ColsExpandAll, Icon: widgets.IconExpandMore},
+		{Label: "Collapse all", Click: host.ColsCollapseAll, Icon: widgets.IconExpandLess},
+		{Separator: true},
+		addSeparatorItem(host.ColsAddSepBtn),
+	}
+}
+
+func envsHeaderMenuItems(host *Host) []widgets.MenuItem {
+	return []widgets.MenuItem{
+		{Label: "Import", Click: host.ImportEnvBtn, Icon: widgets.IconDownload},
+		{Separator: true},
+		addSeparatorItem(host.EnvsAddSepBtn),
+	}
+}
+
+func scriptsHeaderMenuItems(host *Host) []widgets.MenuItem {
+	return []widgets.MenuItem{
+		{Label: "Import", Click: host.ImportScriptBtn, Icon: widgets.IconDownload},
+		{Separator: true},
+		addSeparatorItem(host.ScriptsAddSepBtn),
+	}
+}
+
+func envRowMenuItems(env *environments.EnvironmentUI) []widgets.MenuItem {
+	if env.IsSeparator {
+		return separatorMenuItems(&env.DelBtn)
+	}
+	return []widgets.MenuItem{
+		{Label: "Edit", Click: &env.EditBtn, Icon: widgets.IconSettings},
+		{Label: "Rename", Click: &env.RenameBtn, Icon: widgets.IconRename},
+		{Label: "Duplicate", Click: &env.DupBtn, Icon: widgets.IconDup},
+		{Label: "Export", Click: &env.ExportBtn, Icon: widgets.IconUpload},
+		{Separator: true},
+		addSeparatorItem(&env.SepBtn),
+		{Separator: true},
+		{Label: "Delete", Click: &env.DelBtn, Icon: widgets.IconDel, Danger: true},
+	}
+}
+
+func scriptRowMenuItems(row *ScriptRow) []widgets.MenuItem {
+	if row.IsSeparator {
+		return separatorMenuItems(&row.DelBtn)
+	}
+	return []widgets.MenuItem{
+		{Label: "Rename", Click: &row.RenameBtn, Icon: widgets.IconRename},
+		{Label: "Duplicate", Click: &row.DupBtn, Icon: widgets.IconDup},
+		{Separator: true},
+		addSeparatorItem(&row.SepBtn),
+		{Separator: true},
+		{Label: "Delete", Click: &row.DelBtn, Icon: widgets.IconDel, Danger: true},
+	}
+}
+
 func countCollections(cols []*collections.CollectionUI) int {
 	n := 0
 	for _, c := range cols {

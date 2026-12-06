@@ -18,13 +18,17 @@ type menuOrigin struct {
 	ok bool
 }
 
-func (m *menuOrigin) capture(btn *widget.Clickable) {
+func (m *menuOrigin) capture(gtx layout.Context, btn *widget.Clickable) {
 	m.ok = false
 	h := btn.History()
 	if len(h) == 0 || widgets.GlobalWindowSize.X <= 0 || widgets.GlobalWindowSize.Y <= 0 {
 		return
 	}
-	p := h[len(h)-1].Position
+	last := h[len(h)-1]
+	if last.Cancelled || !last.End.Equal(gtx.Now) {
+		return
+	}
+	p := last.Position
 	m.pt = image.Pt(int(widgets.GlobalPointerPos.X)-p.X, int(widgets.GlobalPointerPos.Y)-p.Y)
 	m.ok = true
 }

@@ -86,7 +86,7 @@ func (s *UIState) secTLS() []layout.Widget {
 						return layout.Dimensions{}
 					}
 					lbl := material.Label(s.host.Theme, unit.Sp(10), s.DecryptHint)
-					lbl.Color = theme.Danger
+					lbl.Color = onGroup(theme.Danger)
 					return layout.Inset{Top: unit.Dp(4)}.Layout(gtx, lbl.Layout)
 				}),
 				layout.Rigid(vSpace(4)),
@@ -169,7 +169,7 @@ func (s *UIState) secTLS() []layout.Widget {
 						col = theme.Danger
 					}
 					lbl := material.Label(s.host.Theme, unit.Sp(10), s.CABanner)
-					lbl.Color = col
+					lbl.Color = onGroup(col)
 					lbl.MaxLines = 3
 					return layout.Inset{Top: unit.Dp(6)}.Layout(gtx, lbl.Layout)
 				}),
@@ -537,7 +537,7 @@ func (s *UIState) secScope() []layout.Widget {
 				layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					lbl := material.Label(s.host.Theme, unit.Sp(10), sc.Kind)
-					lbl.Color = col
+					lbl.Color = onBar(col)
 					return layout.Inset{Right: unit.Dp(6)}.Layout(gtx, lbl.Layout)
 				}),
 				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {

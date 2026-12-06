@@ -36,6 +36,10 @@ func fieldSurface(bg color.NRGBA, isLight bool) color.NRGBA {
 }
 
 func MakeTheme(bg, fg, accent, danger color.NRGBA, isLight bool) Palette {
+	return Harden(makeTheme(bg, fg, accent, danger, isLight))
+}
+
+func makeTheme(bg, fg, accent, danger color.NRGBA, isLight bool) Palette {
 	var (
 		bgDirDark, menuDir, popupDir, hoverDir, secDir float32
 		borderMix, borderLightMix                      float32
@@ -111,7 +115,7 @@ func MakeTheme(bg, fg, accent, danger color.NRGBA, isLight bool) Palette {
 	return p
 }
 
-var Dark = Palette{
+var darkBase = Palette{
 	Bg:           color.NRGBA{R: 31, G: 31, B: 31, A: 255},
 	BgDark:       color.NRGBA{R: 24, G: 24, B: 24, A: 255},
 	BgField:      color.NRGBA{R: 49, G: 49, B: 49, A: 255},
@@ -145,7 +149,7 @@ var Dark = Palette{
 	Syntax:       DarkPlusSyntax,
 }
 
-var Light = Palette{
+var lightBase = Palette{
 	Bg:           color.NRGBA{R: 245, G: 245, B: 245, A: 255},
 	BgDark:       color.NRGBA{R: 230, G: 230, B: 230, A: 255},
 	BgField:      color.NRGBA{R: 255, G: 255, B: 255, A: 255},
@@ -179,101 +183,106 @@ var Light = Palette{
 	Syntax:       LightPlusSyntax,
 }
 
-var Registry = []Def{
-	{ID: "dark", Name: "Dark+ (default dark)", Palette: Dark},
-	{ID: "light", Name: "Light+ (default light)", Palette: Light},
-	{ID: "monokai", Name: "Monokai", Palette: WithSyntax(MakeTheme(
+var (
+	Dark  = Harden(darkBase)
+	Light = Harden(lightBase)
+)
+
+var registryBase = []Def{
+	{ID: "dark", Name: "Dark+ (default dark)", Palette: darkBase},
+	{ID: "light", Name: "Light+ (default light)", Palette: lightBase},
+	{ID: "monokai", Name: "Monokai", Palette: WithSyntax(makeTheme(
 		color.NRGBA{R: 39, G: 40, B: 34, A: 255},
 		color.NRGBA{R: 248, G: 248, B: 242, A: 255},
 		color.NRGBA{R: 166, G: 226, B: 46, A: 255},
 		color.NRGBA{R: 249, G: 38, B: 114, A: 255},
 		false,
 	), MonokaiSyntax)},
-	{ID: "monokai-dimmed", Name: "Monokai Dimmed", Palette: WithSyntax(MakeTheme(
+	{ID: "monokai-dimmed", Name: "Monokai Dimmed", Palette: WithSyntax(makeTheme(
 		color.NRGBA{R: 30, G: 30, B: 30, A: 255},
 		color.NRGBA{R: 193, G: 193, B: 193, A: 255},
 		color.NRGBA{R: 155, G: 184, B: 75, A: 255},
 		color.NRGBA{R: 204, G: 102, B: 102, A: 255},
 		false,
 	), MonokaiDimmedSyntax)},
-	{ID: "solarized-dark", Name: "Solarized Dark", Palette: WithSyntax(MakeTheme(
+	{ID: "solarized-dark", Name: "Solarized Dark", Palette: WithSyntax(makeTheme(
 		color.NRGBA{R: 0, G: 43, B: 54, A: 255},
 		color.NRGBA{R: 147, G: 161, B: 161, A: 255},
 		color.NRGBA{R: 38, G: 139, B: 210, A: 255},
 		color.NRGBA{R: 220, G: 50, B: 47, A: 255},
 		false,
 	), SolarizedDarkSyntax)},
-	{ID: "solarized-light", Name: "Solarized Light", Palette: WithSyntax(MakeTheme(
+	{ID: "solarized-light", Name: "Solarized Light", Palette: WithSyntax(makeTheme(
 		color.NRGBA{R: 253, G: 246, B: 227, A: 255},
 		color.NRGBA{R: 88, G: 110, B: 117, A: 255},
 		color.NRGBA{R: 38, G: 139, B: 210, A: 255},
 		color.NRGBA{R: 220, G: 50, B: 47, A: 255},
 		true,
 	), SolarizedLightSyntax)},
-	{ID: "dracula", Name: "Dracula", Palette: WithSyntax(MakeTheme(
+	{ID: "dracula", Name: "Dracula", Palette: WithSyntax(makeTheme(
 		color.NRGBA{R: 40, G: 42, B: 54, A: 255},
 		color.NRGBA{R: 248, G: 248, B: 242, A: 255},
 		color.NRGBA{R: 189, G: 147, B: 249, A: 255},
 		color.NRGBA{R: 255, G: 85, B: 85, A: 255},
 		false,
 	), DraculaSyntax)},
-	{ID: "abyss", Name: "Abyss", Palette: WithSyntax(MakeTheme(
+	{ID: "abyss", Name: "Abyss", Palette: WithSyntax(makeTheme(
 		color.NRGBA{R: 0, G: 12, B: 24, A: 255},
 		color.NRGBA{R: 108, G: 149, B: 235, A: 255},
 		color.NRGBA{R: 0, G: 139, B: 139, A: 255},
 		color.NRGBA{R: 210, G: 50, B: 50, A: 255},
 		false,
 	), AbyssSyntax)},
-	{ID: "kimbie-dark", Name: "Kimbie Dark", Palette: WithSyntax(MakeTheme(
+	{ID: "kimbie-dark", Name: "Kimbie Dark", Palette: WithSyntax(makeTheme(
 		color.NRGBA{R: 34, G: 26, B: 15, A: 255},
 		color.NRGBA{R: 211, G: 175, B: 134, A: 255},
 		color.NRGBA{R: 136, G: 155, B: 74, A: 255},
 		color.NRGBA{R: 220, G: 62, B: 42, A: 255},
 		false,
 	), KimbieDarkSyntax)},
-	{ID: "tomorrow-night-blue", Name: "Tomorrow Night Blue", Palette: WithSyntax(MakeTheme(
+	{ID: "tomorrow-night-blue", Name: "Tomorrow Night Blue", Palette: WithSyntax(makeTheme(
 		color.NRGBA{R: 0, G: 36, B: 81, A: 255},
 		color.NRGBA{R: 255, G: 255, B: 255, A: 255},
 		color.NRGBA{R: 114, G: 133, B: 183, A: 255},
 		color.NRGBA{R: 255, G: 157, B: 132, A: 255},
 		false,
 	), TomorrowNightBlueSyntax)},
-	{ID: "red", Name: "Red", Palette: WithSyntax(MakeTheme(
+	{ID: "red", Name: "Red", Palette: WithSyntax(makeTheme(
 		color.NRGBA{R: 57, G: 10, B: 9, A: 255},
 		color.NRGBA{R: 243, G: 224, B: 224, A: 255},
 		color.NRGBA{R: 255, G: 104, B: 66, A: 255},
 		color.NRGBA{R: 215, G: 40, B: 40, A: 255},
 		false,
 	), RedSyntax)},
-	{ID: "quiet-light", Name: "Quiet Light", Palette: WithSyntax(MakeTheme(
+	{ID: "quiet-light", Name: "Quiet Light", Palette: WithSyntax(makeTheme(
 		color.NRGBA{R: 245, G: 245, B: 245, A: 255},
 		color.NRGBA{R: 51, G: 51, B: 51, A: 255},
 		color.NRGBA{R: 154, G: 103, B: 0, A: 255},
 		color.NRGBA{R: 210, G: 40, B: 50, A: 255},
 		true,
 	), QuietLightSyntax)},
-	{ID: "one-dark", Name: "One Dark Pro", Palette: WithSyntax(MakeTheme(
+	{ID: "one-dark", Name: "One Dark Pro", Palette: WithSyntax(makeTheme(
 		color.NRGBA{R: 40, G: 44, B: 52, A: 255},
 		color.NRGBA{R: 171, G: 178, B: 191, A: 255},
 		color.NRGBA{R: 97, G: 175, B: 239, A: 255},
 		color.NRGBA{R: 224, G: 108, B: 117, A: 255},
 		false,
 	), OneDarkSyntax)},
-	{ID: "github-dark", Name: "GitHub Dark", Palette: WithSyntax(MakeTheme(
+	{ID: "github-dark", Name: "GitHub Dark", Palette: WithSyntax(makeTheme(
 		color.NRGBA{R: 13, G: 17, B: 23, A: 255},
 		color.NRGBA{R: 201, G: 209, B: 217, A: 255},
 		color.NRGBA{R: 88, G: 166, B: 255, A: 255},
 		color.NRGBA{R: 248, G: 81, B: 73, A: 255},
 		false,
 	), GithubDarkSyntax)},
-	{ID: "github-light", Name: "GitHub Light", Palette: WithSyntax(MakeTheme(
+	{ID: "github-light", Name: "GitHub Light", Palette: WithSyntax(makeTheme(
 		color.NRGBA{R: 255, G: 255, B: 255, A: 255},
 		color.NRGBA{R: 36, G: 41, B: 47, A: 255},
 		color.NRGBA{R: 9, G: 105, B: 218, A: 255},
 		color.NRGBA{R: 207, G: 34, B: 46, A: 255},
 		true,
 	), GithubLightSyntax)},
-	{ID: "nord", Name: "Nord", Palette: WithSyntax(MakeTheme(
+	{ID: "nord", Name: "Nord", Palette: WithSyntax(makeTheme(
 		color.NRGBA{R: 46, G: 52, B: 64, A: 255},
 		color.NRGBA{R: 216, G: 222, B: 233, A: 255},
 		color.NRGBA{R: 136, G: 192, B: 208, A: 255},
@@ -281,3 +290,5 @@ var Registry = []Def{
 		false,
 	), NordSyntax)},
 }
+
+var Registry = hardened(registryBase)

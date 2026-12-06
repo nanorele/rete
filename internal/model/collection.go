@@ -75,18 +75,22 @@ type ParsedAuth struct {
 	Password string
 }
 
+const MethodGraphQL = "GRAPHQL"
+
 type ParsedRequest struct {
-	Name       string
-	Method     string
-	URL        string
-	Body       string
-	Headers    map[string]string
-	BodyType   BodyType
-	FormParts  []ParsedFormPart
-	URLEncoded []ParsedKV
-	BinaryPath string
-	Auth       ParsedAuth
-	Cookies    []ParsedKV
+	Name         string
+	Method       string
+	URL          string
+	Body         string
+	Headers      map[string]string
+	BodyType     BodyType
+	FormParts    []ParsedFormPart
+	URLEncoded   []ParsedKV
+	BinaryPath   string
+	Auth         ParsedAuth
+	Cookies      []ParsedKV
+	GQLQuery     string
+	GQLVariables string
 
 	RawURL json.RawMessage
 

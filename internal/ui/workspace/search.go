@@ -528,6 +528,9 @@ func (s *SearchBox) Process(gtx layout.Context, ed SearchableEditor) {
 }
 
 func (t *RequestTab) layoutSearchOverlay(gtx layout.Context, th *material.Theme, box *SearchBox) layout.Dimensions {
+	if box == &t.RespSearch && t.ImgPreview.Open {
+		return layout.Dimensions{}
+	}
 	return SearchOverlay(gtx, th, box)
 }
 

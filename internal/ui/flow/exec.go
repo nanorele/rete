@@ -194,6 +194,19 @@ func (r *Runner) Entries(rec *RunRecord) []*RunEntry {
 	return out
 }
 
+type runState struct {
+	done    bool
+	failed  bool
+	stopped bool
+	dur     time.Duration
+}
+
+func (r *Runner) runState(rec *RunRecord) runState {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return runState{done: rec.Done, failed: rec.Failed, stopped: rec.Stopped, dur: rec.Dur}
+}
+
 func (r *Runner) LatestRun() *RunRecord {
 	r.mu.Lock()
 	defer r.mu.Unlock()

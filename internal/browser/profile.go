@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"rete/internal/persist"
 )
@@ -147,6 +148,7 @@ type TabState struct {
 	ProfileID string `json:"profile"`
 	URL       string `json:"url"`
 	Title     string `json:"title,omitempty"`
+	Typed     bool   `json:"typed,omitempty"`
 }
 
 // State is everything the Explorer section keeps between runs.
@@ -163,7 +165,7 @@ type State struct {
 // Dir is the root of the Explorer data inside the app config directory.
 func Dir() string {
 	dir := filepath.Join(persist.ConfigDir(), "explorer")
-	_ = os.MkdirAll(dir, 0o755)
+	_ = os.MkdirAll(dir, privateDir)
 	return dir
 }
 
@@ -171,7 +173,14 @@ func statePath() string { return filepath.Join(Dir(), "explorer.json") }
 
 // ProfileDir is the directory holding everything that belongs to a profile.
 func ProfileDir(id string) string {
-	return filepath.Join(Dir(), "profiles", persist.SafeFileName(id, "profile"))
+	return filepath.Join(Dir(), "profiles", profileDirName(id))
+}
+
+func profileDirName(id string) string {
+	if name := strings.TrimRight(persist.SafeFileName(id, "profile"), ". "); name != "" {
+		return name
+	}
+	return "profile"
 }
 
 // DataDir is the browser data directory of a profile and engine. Engines
@@ -192,6 +201,17 @@ func JournalPath(id string) string {
 	return filepath.Join(ProfileDir(id), "requests.jsonl")
 }
 
+func keepCorruptState(cause error) {
+	path := statePath()
+	kept := path + ".corrupt"
+	_ = os.Remove(kept)
+	if err := os.Rename(path, kept); err != nil {
+		Logf("%s could not be read (%v) and could not be kept aside: %v", filepath.Base(path), cause, err)
+		return
+	}
+	Logf("%s could not be read (%v): it is kept as %s", filepath.Base(path), cause, filepath.Base(kept))
+}
+
 // LoadState reads the persisted Explorer state. A missing or broken file
 // yields an empty state.
 func LoadState() State {
@@ -201,6 +221,7 @@ func LoadState() State {
 		return st
 	}
 	if err := json.Unmarshal(data, &st); err != nil {
+		keepCorruptState(err)
 		return State{}
 	}
 	seen := make(map[string]bool, len(st.Profiles))
@@ -254,7 +275,20 @@ func RemoveProfileData(id string) error {
 	if id == "" {
 		return errors.New("empty profile id")
 	}
-	return os.RemoveAll(ProfileDir(id))
+	return removeAll(ProfileDir(id))
+}
+
+const removeRetryFor = 3 * time.Second
+
+func removeAll(path string) error {
+	deadline := time.Now().Add(removeRetryFor)
+	for {
+		err := os.RemoveAll(path)
+		if err == nil || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 // ClearBrowsingData deletes the browser data directories of a profile and
@@ -265,7 +299,7 @@ func ClearBrowsingData(id string) error {
 	}
 	var first error
 	for _, k := range AllEngines {
-		if err := os.RemoveAll(DataDir(id, k)); err != nil && first == nil {
+		if err := removeAll(DataDir(id, k)); err != nil && first == nil {
 			first = err
 		}
 	}

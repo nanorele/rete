@@ -3,6 +3,7 @@ package browser
 import (
 	"bufio"
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -19,7 +20,11 @@ const (
 	MaxBodyBytes = 2 << 20
 	// logBodyBudget caps the bodies all entries of one journal hold in memory.
 	logBodyBudget = 192 << 20
+)
+
+var (
 	journalMaxLen = 64 << 20
+	openJournal   = func(path string) (io.ReadCloser, error) { return os.Open(path) }
 )
 
 // NetLog is the request journal of one profile. Browser sessions append to it
@@ -42,6 +47,7 @@ type NetLog struct {
 	file     *os.File
 	paused   bool
 	loaded   bool
+	clears   uint64
 	onChange func()
 }
 
@@ -79,36 +85,28 @@ func (l *NetLog) Load() {
 	}
 	l.loaded = true
 	path := l.path
+	clears := l.clears
+	var size int64
+	if st, err := os.Stat(path); err == nil {
+		size = st.Size()
+	}
 	l.mu.Unlock()
+	if size == 0 {
+		return
+	}
 
-	data, err := os.ReadFile(path)
+	f, err := openJournal(path)
 	if err != nil {
 		return
 	}
-	var loaded []har.Entry
-	total := 0
-	sc := bufio.NewScanner(bytes.NewReader(data))
-	sc.Buffer(make([]byte, 0, 64<<10), journalMaxLen)
-	for sc.Scan() {
-		line := bytes.TrimSpace(sc.Bytes())
-		if len(line) == 0 {
-			continue
-		}
-		e, err := har.ParseEntry(line)
-		if err != nil {
-			continue
-		}
-		total++
-		loaded = append(loaded, e)
-		if len(loaded) > MaxLogEntries+logTrimChunk {
-			loaded = append(loaded[:0:0], loaded[logTrimChunk:]...)
-		}
-	}
-	if len(loaded) > MaxLogEntries {
-		loaded = loaded[len(loaded)-MaxLogEntries:]
-	}
+	loaded, total := loadJournal(io.LimitReader(f, size), journalMaxLen, logBodyBudget)
+	_ = f.Close()
 
 	l.mu.Lock()
+	cleared := l.clears != clears
+	if cleared {
+		loaded, total = nil, 0
+	}
 	live := l.entries
 	liveIDs := l.ids
 	liveSaved := l.saved
@@ -135,7 +133,7 @@ func (l *NetLog) Load() {
 	}
 	l.enforceBudgetLocked()
 	compact := total > len(loaded)
-	if compact {
+	if compact || cleared {
 		l.rewriteLocked()
 	}
 	l.mu.Unlock()
@@ -161,12 +159,7 @@ func entryBodySize(e *har.Entry) int64 {
 // holds more body bytes than its budget.
 func (l *NetLog) enforceBudgetLocked() {
 	for l.bodySize > logBodyBudget && l.stripAt < len(l.entries)-1 {
-		e := &l.entries[l.stripAt]
-		if n := entryBodySize(e); n > 0 {
-			e.Response.Content.Text = ""
-			e.Response.Content.Encoding = ""
-			e.Request.PostData.Text = ""
-			e.WebSocketMessages = nil
+		if n := stripBodies(&l.entries[l.stripAt]); n > 0 {
 			l.bodySize -= n
 			l.changed[l.stripAt] = struct{}{}
 		}
@@ -174,15 +167,92 @@ func (l *NetLog) enforceBudgetLocked() {
 	}
 }
 
+func stripBodies(e *har.Entry) int64 {
+	n := entryBodySize(e)
+	if n > 0 {
+		e.Response.Content.Text = ""
+		e.Response.Content.Encoding = ""
+		e.Request.PostData.Text = ""
+		e.WebSocketMessages = nil
+	}
+	return n
+}
+
+func readJournal(r io.Reader, maxLine int, each func(line []byte)) {
+	br := bufio.NewReaderSize(r, 64<<10)
+	var line []byte
+	overlong := false
+	for {
+		chunk, err := br.ReadSlice('\n')
+		if !overlong {
+			line = append(line, chunk...)
+			if len(line) > maxLine {
+				overlong, line = true, nil
+			}
+		}
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		if !overlong {
+			if rec := bytes.TrimSpace(line); len(rec) > 0 {
+				each(rec)
+			}
+		}
+		overlong = false
+		if cap(line) > 1<<20 {
+			line = nil
+		}
+		line = line[:0]
+		if err != nil {
+			return
+		}
+	}
+}
+
+func loadJournal(r io.Reader, maxLine int, budget int64) (loaded []har.Entry, total int) {
+	var bodies int64
+	strip := 0
+	readJournal(r, maxLine, func(line []byte) {
+		e, err := har.ParseEntry(line)
+		if err != nil {
+			return
+		}
+		total++
+		loaded = append(loaded, e)
+		bodies += entryBodySize(&e)
+		if len(loaded) > MaxLogEntries+logTrimChunk {
+			for i := 0; i < logTrimChunk; i++ {
+				bodies -= entryBodySize(&loaded[i])
+			}
+			loaded = append(loaded[:0:0], loaded[logTrimChunk:]...)
+			strip = max(strip-logTrimChunk, 0)
+		}
+		for bodies > budget && strip < len(loaded)-1 {
+			bodies -= stripBodies(&loaded[strip])
+			strip++
+		}
+	})
+	if len(loaded) > MaxLogEntries {
+		loaded = loaded[len(loaded)-MaxLogEntries:]
+	}
+	return loaded, total
+}
+
 func (l *NetLog) openFileLocked() *os.File {
 	if l.path == "" {
 		return nil
 	}
 	if l.file == nil {
-		_ = os.MkdirAll(filepath.Dir(l.path), 0o755)
-		f, err := os.OpenFile(l.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+		_ = os.MkdirAll(filepath.Dir(l.path), privateDir)
+		f, err := os.OpenFile(l.path, os.O_APPEND|os.O_CREATE|os.O_RDWR, privateFile)
 		if err != nil {
 			return nil
+		}
+		if st, err := f.Stat(); err == nil && st.Size() > 0 {
+			var last [1]byte
+			if _, err := f.ReadAt(last[:], st.Size()-1); err == nil && last[0] != '\n' {
+				_, _ = f.Write([]byte{'\n'})
+			}
 		}
 		l.file = f
 	}
@@ -207,8 +277,8 @@ func (l *NetLog) rewriteLocked() {
 			buf.WriteByte('\n')
 		}
 	}
-	_ = os.MkdirAll(filepath.Dir(l.path), 0o755)
-	_ = os.WriteFile(l.path, buf.Bytes(), 0o644)
+	_ = os.MkdirAll(filepath.Dir(l.path), privateDir)
+	_ = os.WriteFile(l.path, buf.Bytes(), privateFile)
 }
 
 // Recording reports whether new requests are being journaled.
@@ -350,6 +420,7 @@ func (l *NetLog) Clear() {
 	clear(l.index)
 	clear(l.changed)
 	l.epoch++
+	l.clears++
 	l.shift = 0
 	l.bodySize = 0
 	l.stripAt = 0
@@ -378,8 +449,23 @@ func (l *NetLog) Snapshot() *har.HAR {
 	return &har.HAR{
 		Version: "1.2",
 		Creator: har.Creator{Name: "Rete Explorer", Version: "1"},
+		Pages:   pagesOf(l.entries),
 		Entries: append([]har.Entry(nil), l.entries...),
 	}
+}
+
+func pagesOf(entries []har.Entry) []har.Page {
+	var pages []har.Page
+	seen := make(map[string]bool)
+	for i := range entries {
+		e := &entries[i]
+		if e.PageRef == "" || seen[e.PageRef] {
+			continue
+		}
+		seen[e.PageRef] = true
+		pages = append(pages, har.Page{ID: e.PageRef, Title: e.Request.URL, StartedDateTime: e.StartedDateTime})
+	}
+	return pages
 }
 
 // LogView is the UI-side mirror of a journal. Sync brings it up to date and

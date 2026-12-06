@@ -74,7 +74,7 @@ func pageRow(gtx layout.Context, th *material.Theme, clk *widget.Clickable, titl
 						lbl.MaxLines = 1
 						lbl.Truncator = "…"
 						if selected {
-							lbl.Color = theme.Accent
+							lbl.Color = selectedPageTitle()
 							lbl.Font.Weight = font.Bold
 						}
 						return lbl.Layout(gtx)

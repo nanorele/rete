@@ -29,5 +29,15 @@ func onRows(c color.NRGBA) color.NRGBA {
 // onBar makes a colour readable on a toolbar strip.
 func onBar(c color.NRGBA) color.NRGBA { return readable(c, theme.BgDark) }
 
+func selectedPageTitle() color.NRGBA {
+	return readable(theme.Accent, theme.Composite(theme.AccentDim, theme.Bg))
+}
+
+func infoHeading() color.NRGBA { return readable(theme.Accent, theme.Bg) }
+
+func toolbarMark() color.NRGBA { return theme.Legible(theme.Accent, 3, theme.BgDark) }
+
+func toolbarErrorText() color.NRGBA { return onBar(theme.Danger) }
+
 // onPane makes a colour readable inside a headers pane.
 func onPane(c color.NRGBA) color.NRGBA { return readable(c, widgets.KVSurface()) }

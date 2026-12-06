@@ -102,6 +102,7 @@ type WSSession struct {
 	OfferDeflate       bool
 	OfferDeflateBtn    widget.Clickable
 	UseMsgpackProto    bool
+	msgpackLive        atomic.Bool
 	MsgpackProtoBtn    widget.Clickable
 	ProtoCmdEditor     widget.Editor
 	ProtoSeqEditor     widget.Editor

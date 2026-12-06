@@ -225,6 +225,8 @@ type AppUI struct {
 
 	closeConfirm closeConfirm
 	confirm      actionConfirm
+	refocusFlow  bool
+	menuTab      *workspace.RequestTab
 
 	PopupCloseTag   struct{}
 	popupCloseTitle bool
@@ -457,13 +459,13 @@ func NewAppUI() *AppUI {
 	win := new(app.Window)
 	winWDp, winHDp := 1280, 720
 	saved := persist.Load()
-	if saved.WindowWidthDp >= 480 && saved.WindowHeightDp >= 360 {
-		winWDp = saved.WindowWidthDp
-		winHDp = saved.WindowHeightDp
-	}
 	startScale := float32(1)
 	if saved.Settings != nil {
 		startScale = settings.Sanitize(*saved.Settings).UIScale
+	}
+	if savedWindowSizeUsable(saved.WindowWidthDp, saved.WindowHeightDp, startScale) {
+		winWDp = saved.WindowWidthDp
+		winHDp = saved.WindowHeightDp
 	}
 	winOpts := []app.Option{
 		app.Title("Rete"),
@@ -689,27 +691,8 @@ func (ui *AppUI) Run() error {
 			if ui.rootCancel != nil {
 				ui.rootCancel()
 			}
-			ui.closeNetlimit()
+			ui.persistForExit()
 			ui.Web.Close()
-			for _, tab := range ui.Tabs {
-				tab.CancelRequest()
-				tab.MarkClosed()
-			}
-			if ui.EditingEnv != nil {
-				ui.commitEditingEnv()
-			}
-			if ui.Flow != nil {
-				ui.Flow.FlushView()
-			}
-			if ui.envColorSaveDirty != nil {
-				ui.saveEnvironmentAsync(ui.envColorSaveDirty)
-				ui.envColorSaveDirty = nil
-			}
-			ui.stateSaveWG.Wait()
-			ui.collectionSaveWG.Wait()
-			ui.envSaveWG.Wait()
-			ui.flushCollectionSavesSync()
-			ui.saveStateSync()
 			return e.Err
 		case app.ConfigEvent:
 			if ui.windowShown() {
@@ -788,6 +771,48 @@ func (ui *AppUI) Run() error {
 	}
 }
 
+func closeTabMenus(t *workspace.RequestTab) {
+	if t == nil {
+		return
+	}
+	t.SendMenuOpen = false
+	t.MethodListOpen = false
+	t.ProtocolListOpen = false
+	t.BodyTypeOpen = false
+	t.ExampleListOpen = false
+	t.AuthTypeOpen = false
+	t.RespCtxOpen = false
+	t.CloseWSMenus()
+}
+
+func (ui *AppUI) persistForExit() {
+	ui.closeNetlimit()
+	for _, tab := range ui.Tabs {
+		tab.CancelRequest()
+		tab.MarkClosed()
+	}
+	ui.persistNow()
+}
+
+func (ui *AppUI) persistNow() {
+	ui.commitVarPopup()
+	if ui.EditingEnv != nil {
+		ui.commitEditingEnv()
+	}
+	if ui.Flow != nil {
+		ui.Flow.FlushView()
+	}
+	if ui.envColorSaveDirty != nil {
+		ui.saveEnvironmentAsync(ui.envColorSaveDirty)
+		ui.envColorSaveDirty = nil
+	}
+	ui.stateSaveWG.Wait()
+	ui.collectionSaveWG.Wait()
+	ui.envSaveWG.Wait()
+	ui.flushCollectionSavesSync()
+	ui.saveStateSync()
+}
+
 func (ui *AppUI) loadState() {
 	state, raw := persist.LoadWithRaw()
 
@@ -823,7 +848,7 @@ func (ui *AppUI) loadState() {
 	if state.SidebarEnvHeightPx > 0 {
 		ui.SidebarEnvHeight = state.SidebarEnvHeightPx
 	}
-	if state.SidebarSection == "flows" || state.SidebarSection == "requests" || state.SidebarSection == "har" || state.SidebarSection == explorerui.ID {
+	if restorableSection(state.SidebarSection) {
 		ui.SidebarSection = state.SidebarSection
 	}
 	if state.SidebarScriptsHeightPx > 0 {
@@ -1214,6 +1239,7 @@ func (ui *AppUI) openRequestInTab(node *collections.CollectionNode) {
 
 	widgets.GlobalVarHover = nil
 	widgets.GlobalVarClick = nil
+	ui.commitVarPopup()
 	ui.VarPopup.Close()
 
 	for i, t := range ui.Tabs {
@@ -1447,7 +1473,11 @@ func (ui *AppUI) layoutApp(gtx layout.Context) layout.Dimensions {
 	if ui.ActiveIdx >= 0 && ui.ActiveIdx < len(ui.Tabs) {
 		activeTab = ui.Tabs[ui.ActiveIdx]
 	}
-	tabMenuOpen := activeTab != nil && (activeTab.SendMenuOpen || activeTab.MethodListOpen || activeTab.ProtocolListOpen || activeTab.BodyTypeOpen || activeTab.ExampleListOpen || activeTab.AuthTypeOpen || activeTab.WSMenuOpen())
+	if ui.menuTab != activeTab {
+		closeTabMenus(ui.menuTab)
+		ui.menuTab = activeTab
+	}
+	tabMenuOpen := activeTab != nil && (activeTab.SendMenuOpen || activeTab.MethodListOpen || activeTab.ProtocolListOpen || activeTab.BodyTypeOpen || activeTab.ExampleListOpen || activeTab.AuthTypeOpen || activeTab.RespCtxOpen || activeTab.WSMenuOpen())
 
 	closeAllPopups := func() {
 		ui.TabBar.TabCtxMenuOpen = false
@@ -1456,15 +1486,7 @@ func (ui *AppUI) layoutApp(gtx layout.Context) layout.Dimensions {
 		if ui.Flow != nil {
 			ui.Flow.CloseEnvDrop()
 		}
-		if activeTab != nil {
-			activeTab.SendMenuOpen = false
-			activeTab.MethodListOpen = false
-			activeTab.ProtocolListOpen = false
-			activeTab.BodyTypeOpen = false
-			activeTab.ExampleListOpen = false
-			activeTab.AuthTypeOpen = false
-			activeTab.CloseWSMenus()
-		}
+		closeTabMenus(activeTab)
 	}
 
 	ui.popupOpen = ui.TabBar.TabCtxMenuOpen || anySidebarMenuOpen || tabMenuOpen || flowDropOpen || ui.explorerMenuOpen()
@@ -1573,6 +1595,7 @@ func (ui *AppUI) layoutApp(gtx layout.Context) layout.Dimensions {
 
 	ui.rebuildDropZones(gtx)
 	ui.layoutDropOverlay(gtx)
+	ui.restoreModalFocus(gtx)
 	ui.layoutCloseConfirm(gtx)
 	ui.layoutConfirm(gtx)
 
@@ -1706,6 +1729,19 @@ func (ui *AppUI) statSizeAsync(path string, apply func(size int64)) {
 	}()
 }
 
+func savedWindowSizeUsable(wDp, hDp int, uiScale float32) bool {
+	minW, minH := minWindowSize(uiScale)
+	return wDp >= int(minW) && hDp >= int(minH)
+}
+
+func restorableSection(id string) bool {
+	switch id {
+	case "requests", "flows", "har", "mitm", "netlimit", explorerui.ID:
+		return true
+	}
+	return false
+}
+
 func minWindowSize(uiScale float32) (unit.Dp, unit.Dp) {
 	if uiScale <= 0 {
 		uiScale = 1
@@ -1732,6 +1768,7 @@ func (ui *AppUI) requestsVisible() bool {
 }
 
 func (ui *AppUI) dispatchSend(rt *workspace.RequestTab) {
+	ui.commitVarPopup()
 	rt.SendMenuOpen = false
 	if rt.Method == workspace.MethodWS {
 		ui.triggerWSAction(rt)
@@ -2083,7 +2120,7 @@ func (ui *AppUI) layoutContent(gtx layout.Context) layout.Dimensions {
 
 					lineCol := theme.BorderSubtle
 					if !gutterOnly && ui.SidebarDrag.Dragging() {
-						lineCol = theme.Accent
+						lineCol = theme.AccentMark
 					} else if !gutterOnly && ui.sidebarDividerHover && !ui.popupOpen {
 						lineCol = theme.BorderLight
 					}
@@ -2366,7 +2403,7 @@ func (ui *AppUI) layoutSidebarSectionBtn(gtx layout.Context, clk *widget.Clickab
 		}
 		if active {
 			indW := gtx.Dp(unit.Dp(2))
-			paint.FillShape(gtx.Ops, theme.Accent, clip.Rect{Max: image.Pt(indW, size.Y)}.Op())
+			paint.FillShape(gtx.Ops, theme.AccentMark, clip.Rect{Max: image.Pt(indW, size.Y)}.Op())
 		}
 		col := theme.FgMuted
 		if active {

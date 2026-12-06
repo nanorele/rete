@@ -19,7 +19,7 @@ func BuildCurlCommand(t *RequestTab, env map[string]string) string {
 		rawURL = "http://" + rawURL
 	}
 
-	method := strings.ToUpper(strings.TrimSpace(t.Method))
+	method := strings.ToUpper(strings.TrimSpace(t.httpMethod()))
 	if method == "" {
 		method = "GET"
 	}
@@ -35,9 +35,10 @@ func BuildCurlCommand(t *RequestTab, env map[string]string) string {
 
 	headerSet := map[string]bool{}
 	t.UpdateSystemHeaders()
+	forcedCT := t.contentTypeForced()
 	for _, h := range t.Headers {
 		k := strings.TrimSpace(processTemplate(h.Key.Text(), env))
-		if k == "" {
+		if k == "" || (forcedCT && strings.EqualFold(k, "Content-Type")) {
 			continue
 		}
 		v := strings.TrimSpace(processTemplate(h.Value.Text(), env))
@@ -57,12 +58,17 @@ func BuildCurlCommand(t *RequestTab, env map[string]string) string {
 	}
 	for _, dh := range settings.DefaultHeaders {
 		k := strings.TrimSpace(dh.Key)
-		if k == "" || headerSet[strings.ToLower(k)] {
+		if k == "" || headerSet[strings.ToLower(k)] || (forcedCT && strings.EqualFold(k, "Content-Type")) {
 			continue
 		}
 		v := processTemplate(dh.Value, env)
 		sb.WriteString(" \\\n  -H ")
 		sb.WriteString(shellQuote(k + ": " + v))
+		headerSet[strings.ToLower(k)] = true
+	}
+	if t.suppressedAuto["user-agent"] && !headerSet["user-agent"] {
+		sb.WriteString(" \\\n  -H ")
+		sb.WriteString(shellQuote("User-Agent:"))
 	}
 	if ae := strings.TrimSpace(settings.AcceptEncoding); ae != "" && !headerSet["accept-encoding"] {
 		sb.WriteString(" \\\n  -H ")
@@ -74,6 +80,13 @@ func BuildCurlCommand(t *RequestTab, env map[string]string) string {
 }
 
 func appendBody(sb *strings.Builder, t *RequestTab, env map[string]string) {
+	if t.Method == MethodGraphQL {
+		if payload, err := t.graphQLPayload(env); err == nil {
+			sb.WriteString(" \\\n  --data-raw ")
+			sb.WriteString(shellQuote(string(payload)))
+		}
+		return
+	}
 	switch t.BodyType {
 	case model.BodyNone:
 		return
@@ -125,8 +138,7 @@ func appendBody(sb *strings.Builder, t *RequestTab, env map[string]string) {
 		return
 	}
 
-	body := bodyReplacer.Replace(t.ReqEditor.Text())
-	body = processTemplate(body, env)
+	body := renderRawBody(t.ReqEditor.Text(), env, currentRawBodyOpts())
 	if body == "" {
 		return
 	}

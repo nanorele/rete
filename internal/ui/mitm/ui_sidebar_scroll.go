@@ -37,6 +37,7 @@ func (s *UIState) sidebarList(gtx layout.Context, rows []layout.Widget) layout.D
 	}
 
 	minW := min(gtx.Constraints.Min.X, rowW)
+	listMacro := op.Record(gtx.Ops)
 	dims := s.SidebarList.List.Layout(gtx, len(rows), func(gtx layout.Context, i int) layout.Dimensions {
 		gtx.Constraints.Min.X = minW
 		gtx.Constraints.Max.X = rowW
@@ -45,6 +46,11 @@ func (s *UIState) sidebarList(gtx layout.Context, rows []layout.Widget) layout.D
 		d.Size.X = fullW
 		return d
 	})
+	listCall := listMacro.Stop()
+	hoverArea := clip.Rect{Max: dims.Size}.Push(gtx.Ops)
+	s.sbHover.Add(gtx.Ops)
+	listCall.Add(gtx.Ops)
+	hoverArea.Pop()
 
 	pos := s.SidebarList.Position
 	scrollable := pos.First > 0 || pos.Offset > 0 || pos.BeforeEnd
@@ -70,11 +76,6 @@ func (s *UIState) sidebarList(gtx layout.Context, rows []layout.Widget) layout.D
 		s.sidebarThumb(gtx, bar, dims.Size, gutter, fade)
 	}
 
-	pass := pointer.PassOp{}.Push(gtx.Ops)
-	area := clip.Rect{Max: dims.Size}.Push(gtx.Ops)
-	s.sbHover.Add(gtx.Ops)
-	area.Pop()
-	pass.Pop()
 	return dims
 }
 

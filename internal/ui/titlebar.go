@@ -1,9 +1,6 @@
 package ui
 
 import (
-	"strings"
-
-	"rete/internal/ui/mitm"
 	"rete/internal/ui/settings"
 	"rete/internal/ui/widgets"
 
@@ -29,23 +26,27 @@ func (ui *AppUI) toggleSettings() {
 		ui.SettingsState = nil
 	}
 
+	ui.commitVarPopup()
 	ui.VarPopup.Close()
 	ui.EnvColorPicker.Close()
 	widgets.GlobalVarHover = nil
 	widgets.GlobalVarClick = nil
 }
 
-// wireMITMTitlebar feeds the centered proxy-status block, shown only when the
-// Proxy module is active. Clicking it toggles Start/Stop.
+func (ui *AppUI) mitmSectionShown() bool {
+	return ui.SidebarSection == "mitm" && !ui.SettingsOpen
+}
+
 func (ui *AppUI) wireMITMTitlebar() {
-	ui.MITM.SetSectionVisible(ui.SidebarSection == "mitm" && !ui.SettingsOpen)
-	if ui.SidebarSection != "mitm" || ui.SettingsOpen {
-		ui.TitleBar.MITMShow = false
-		return
-	}
+	shown := ui.mitmSectionShown()
 	st := &ui.MITM
-	st.Ensure()
-	if !st.Proxy.Running() {
+	st.SetSectionVisible(shown)
+	if shown {
+		st.Ensure()
+	}
+	running := st.Proxy != nil && st.Proxy.Running()
+	st.SetStatusVisible(running)
+	if !running {
 		ui.TitleBar.MITMShow = false
 		return
 	}
@@ -56,21 +57,13 @@ func (ui *AppUI) wireMITMTitlebar() {
 		ui.TitleBar.MITMAddr = st.BindAddr.Text()
 	}
 	ui.TitleBar.MITMFlows = st.Store.Len()
-	ui.TitleBar.OnMITMToggle = func() {
-		switch {
-		case st.Proxy.Running():
-			st.Proxy.Stop()
-			st.StatusBanner = "Proxy stopped"
-		case !mitm.IsAdmin():
-			ui.elevateAndRelaunch(&st.StatusBanner, "--mitm-start")
-		default:
-			addr := strings.TrimSpace(st.BindAddr.Text())
-			if err := st.Proxy.Start(addr); err != nil {
-				st.StatusBanner = "Start failed: " + err.Error()
-			} else {
-				st.StatusBanner = "Proxy listening on " + st.Proxy.Addr()
-			}
+	ui.TitleBar.MITMLink = !shown
+	ui.TitleBar.OnMITMOpen = func() {
+		if ui.SettingsOpen {
+			ui.toggleSettings()
 		}
+		ui.SetSidebarSection("mitm")
+		ui.saveState()
 		ui.Window.Invalidate()
 	}
 }

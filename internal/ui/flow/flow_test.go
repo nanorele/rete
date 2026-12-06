@@ -1908,8 +1908,9 @@ func TestStatusCodeColor(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := statusCodeColor(tt.code, tt.ok); got != tt.want {
-				t.Errorf("statusCodeColor(%d,%v) = %v, want %v", tt.code, tt.ok, got, tt.want)
+			want := theme.Legible(tt.want, theme.TextContrast, entryFills()...)
+			if got := statusCodeColor(tt.code, tt.ok); got != want {
+				t.Errorf("statusCodeColor(%d,%v) = %v, want %v (%v made readable on the history entry)", tt.code, tt.ok, got, want, tt.want)
 			}
 		})
 	}

@@ -80,7 +80,7 @@ func firefoxGuards(p Profile, isolated bool) []struct {
 	}
 	if isolated {
 		downloads := DownloadDir(p.ID)
-		_ = os.MkdirAll(downloads, 0o755)
+		_ = os.MkdirAll(downloads, privateDir)
 		out = append(out,
 			pref{"browser.download.dir", downloads},
 			pref{"browser.download.folderList", 2},
@@ -105,6 +105,8 @@ const (
 // elsewhere.
 var blockerSource = blockerURL
 
+var blockerFetchTimeout = 6 * time.Second
+
 // blockerCache is where the downloaded package is kept for all profiles.
 func blockerCache() string { return filepath.Join(Dir(), "addons", blockerID+".xpi") }
 
@@ -127,18 +129,18 @@ func seedBlocker(s *Session) {
 	}
 	data, err := os.ReadFile(blockerCache())
 	if err != nil || !isPackage(data) {
-		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), blockerFetchTimeout)
 		data, err = fetchBlocker(ctx, s.fwd.Addr())
 		cancel()
 		if err != nil {
 			return
 		}
-		if os.MkdirAll(filepath.Dir(blockerCache()), 0o755) == nil {
-			_ = os.WriteFile(blockerCache(), data, 0o644)
+		if os.MkdirAll(filepath.Dir(blockerCache()), privateDir) == nil {
+			_ = os.WriteFile(blockerCache(), data, privateFile)
 		}
 	}
-	if os.MkdirAll(filepath.Dir(target), 0o755) == nil {
-		_ = os.WriteFile(target, data, 0o644)
+	if os.MkdirAll(filepath.Dir(target), privateDir) == nil {
+		_ = os.WriteFile(target, data, privateFile)
 	}
 }
 

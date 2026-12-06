@@ -230,6 +230,9 @@ func cloneNode(node *CollectionNode, parent *CollectionNode, addSuffix bool) *Co
 			BodyType:   node.Request.BodyType,
 			BinaryPath: node.Request.BinaryPath,
 			Auth:       node.Request.Auth,
+
+			GQLQuery:     node.Request.GQLQuery,
+			GQLVariables: node.Request.GQLVariables,
 		}
 		if len(node.Request.Cookies) > 0 {
 			dup.Request.Cookies = append([]model.ParsedKV(nil), node.Request.Cookies...)
@@ -553,7 +556,7 @@ func parseRequestRaw(raw json.RawMessage, name string) *model.ParsedRequest {
 		case "method":
 			var s string
 			_ = json.Unmarshal(v, &s)
-			if s != "" {
+			if s != "" && req.Method != model.MethodGraphQL {
 				req.Method = utils.SanitizeText(s)
 			}
 		case "url":
@@ -684,8 +687,11 @@ func parseBodyInto(raw json.RawMessage, req *model.ParsedRequest) {
 	req.BodyExtras = map[string]json.RawMessage{}
 	var modeStr string
 	hasMode := false
+	var graphql json.RawMessage
 	for k, v := range fields {
 		switch k {
+		case "graphql":
+			graphql = v
 		case "mode":
 			_ = json.Unmarshal(v, &modeStr)
 			hasMode = true
@@ -741,7 +747,30 @@ func parseBodyInto(raw json.RawMessage, req *model.ParsedRequest) {
 			modeStr = "file"
 		}
 	}
+	if modeStr == "graphql" {
+		req.Method = model.MethodGraphQL
+		req.GQLQuery, req.GQLVariables = parseGraphQLBody(graphql)
+		req.BodyType = model.BodyRaw
+		return
+	}
+	if graphql != nil {
+		req.BodyExtras["graphql"] = graphql
+	}
 	req.BodyType = model.BodyTypeFromMode(modeStr)
+}
+
+func parseGraphQLBody(raw json.RawMessage) (query, variables string) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return "", ""
+	}
+	_ = json.Unmarshal(fields["query"], &query)
+	if v := fields["variables"]; len(v) > 0 {
+		if err := json.Unmarshal(v, &variables); err != nil {
+			variables = string(v)
+		}
+	}
+	return utils.SanitizeText(query), utils.SanitizeText(variables)
 }
 
 func (c *ParsedCollection) IsSeparator() bool {

@@ -30,6 +30,7 @@ func (ui *AppUI) elevateAndRelaunch(banner *string, extraArg string) {
 		*banner = "Administrator privileges required (no UAC available on this platform)"
 		return
 	}
+	ui.persistNow()
 	err := mitm.RelaunchAsAdmin(extraArg)
 	switch {
 	case err == nil:
@@ -48,9 +49,7 @@ func (ui *AppUI) shutdownAndExit() {
 	if ui.rootCancel != nil {
 		ui.rootCancel()
 	}
+	ui.persistForExit()
 	ui.Web.Close()
-	ui.stateSaveWG.Wait()
-	ui.flushCollectionSavesSync()
-	ui.saveStateSync()
 	os.Exit(0)
 }

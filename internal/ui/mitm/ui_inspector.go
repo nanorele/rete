@@ -49,9 +49,11 @@ func (s *UIState) inspectedFlow() *Flow {
 	}
 	id := s.inspectedID()
 	if id == 0 {
+		s.inspFlow = nil
 		return nil
 	}
-	return s.Store.FindByID(id)
+	s.inspFlow = s.Store.Refresh(s.inspFlow, id)
+	return s.inspFlow
 }
 
 func (s *UIState) inspectorHint() string {
@@ -273,7 +275,7 @@ func modeChip(gtx layout.Context, th *material.Theme, clk *widget.Clickable, lab
 		dims := layout.Inset{Top: unit.Dp(3), Bottom: unit.Dp(3), Left: unit.Dp(8), Right: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			lbl := material.Label(th, unit.Sp(11), label)
 			if active {
-				lbl.Color = theme.Accent
+				lbl.Color = chipAccent()
 				lbl.Font.Weight = font.Bold
 			} else {
 				lbl.Color = theme.FgMuted
@@ -283,7 +285,7 @@ func modeChip(gtx layout.Context, th *material.Theme, clk *widget.Clickable, lab
 		call := macro.Stop()
 		switch {
 		case active:
-			paint.FillShape(gtx.Ops, theme.AccentDim, clip.UniformRRect(image.Rectangle{Max: dims.Size}, gtx.Dp(unit.Dp(3))).Op(gtx.Ops))
+			paint.FillShape(gtx.Ops, selectedFill(), clip.UniformRRect(image.Rectangle{Max: dims.Size}, gtx.Dp(unit.Dp(3))).Op(gtx.Ops))
 		case clk.Hovered():
 			paint.FillShape(gtx.Ops, theme.BgHover, clip.UniformRRect(image.Rectangle{Max: dims.Size}, gtx.Dp(unit.Dp(3))).Op(gtx.Ops))
 		}
@@ -452,7 +454,7 @@ func headerRow(gtx layout.Context, th *material.Theme, h [2]string) layout.Dimen
 				gtx.Constraints.Min.X = gtx.Dp(unit.Dp(150))
 				gtx.Constraints.Max.X = gtx.Constraints.Min.X
 				lbl := material.Label(th, unit.Sp(11), h[0])
-				lbl.Color = theme.Accent
+				lbl.Color = onPane(theme.Accent)
 				lbl.Font.Typeface = widgets.MonoTypeface
 				lbl.WrapPolicy = text.WrapGraphemes
 				return lbl.Layout(gtx)
@@ -477,7 +479,7 @@ func (s *UIState) bodyPane(gtx layout.Context, key paneTextKey, body []byte, mim
 				}
 				return layout.UniformInset(unit.Dp(8)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 					lbl := material.Label(s.host.Theme, unit.Sp(11), "Error: "+errMsg)
-					lbl.Color = theme.Danger
+					lbl.Color = onField(theme.Danger)
 					lbl.Font.Typeface = widgets.MonoTypeface
 					return lbl.Layout(gtx)
 				})

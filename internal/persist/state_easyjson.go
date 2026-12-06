@@ -171,6 +171,24 @@ func easyjsonBd887cf1DecodeReteInternalPersist(in *jlexer.Lexer, out *WSTabState
 			} else {
 				out.MessagesCollapsed = bool(in.Bool())
 			}
+		case "headers_abs_height":
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.HeadersAbsHeight = int(in.Int())
+			}
+		case "composer":
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.Composer = string(in.String())
+			}
+		case "composer_binary":
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.ComposerBinary = bool(in.Bool())
+			}
 		case "compose_saved_ratio":
 			if in.IsNull() {
 				in.Skip()
@@ -322,6 +340,24 @@ func easyjsonBd887cf1DecodeReteInternalPersist(in *jlexer.Lexer, out *WSTabState
 					in.Skip()
 				} else {
 					out.MessagesCollapsed = bool(in.Bool())
+				}
+			case "headers_abs_height":
+				if in.IsNull() {
+					in.Skip()
+				} else {
+					out.HeadersAbsHeight = int(in.Int())
+				}
+			case "composer":
+				if in.IsNull() {
+					in.Skip()
+				} else {
+					out.Composer = string(in.String())
+				}
+			case "composer_binary":
+				if in.IsNull() {
+					in.Skip()
+				} else {
+					out.ComposerBinary = bool(in.Bool())
 				}
 			case "compose_saved_ratio":
 				if in.IsNull() {
@@ -523,6 +559,36 @@ func easyjsonBd887cf1EncodeReteInternalPersist(out *jwriter.Writer, in WSTabStat
 			out.RawString(prefix)
 		}
 		out.Bool(bool(in.MessagesCollapsed))
+	}
+	if in.HeadersAbsHeight != 0 {
+		const prefix string = ",\"headers_abs_height\":"
+		if first {
+			first = false
+			out.RawString(prefix[1:])
+		} else {
+			out.RawString(prefix)
+		}
+		out.Int(int(in.HeadersAbsHeight))
+	}
+	if in.Composer != "" {
+		const prefix string = ",\"composer\":"
+		if first {
+			first = false
+			out.RawString(prefix[1:])
+		} else {
+			out.RawString(prefix)
+		}
+		out.String(string(in.Composer))
+	}
+	if in.ComposerBinary {
+		const prefix string = ",\"composer_binary\":"
+		if first {
+			first = false
+			out.RawString(prefix[1:])
+		} else {
+			out.RawString(prefix)
+		}
+		out.Bool(bool(in.ComposerBinary))
 	}
 	if in.ComposeSavedRatio != 0 {
 		const prefix string = ",\"compose_saved_ratio\":"

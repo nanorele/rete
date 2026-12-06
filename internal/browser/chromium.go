@@ -666,6 +666,8 @@ func (d *chromiumDriver) dispatch(ev rpcEvent) {
 		d.onResponse(ev)
 	case "Network.responseReceivedExtraInfo":
 		d.onResponseExtra(ev)
+	case "Network.dataReceived":
+		d.onData(ev)
 	case "Network.loadingFinished":
 		d.onFinished(ev)
 	case "Network.loadingFailed":
@@ -945,6 +947,17 @@ func (d *chromiumDriver) onResponseExtra(ev rpcEvent) {
 	d.mu.Unlock()
 }
 
+func (d *chromiumDriver) onData(ev rpcEvent) {
+	var p struct {
+		RequestID  string  `json:"requestId"`
+		DataLength float64 `json:"dataLength"`
+	}
+	if json.Unmarshal(ev.Params, &p) != nil || p.DataLength <= 0 {
+		return
+	}
+	d.rec.grow(reqKey(ev.Session, p.RequestID), int64(p.DataLength))
+}
+
 func (d *chromiumDriver) onFinished(ev rpcEvent) {
 	var p struct {
 		RequestID         string  `json:"requestId"`
@@ -958,13 +971,14 @@ func (d *chromiumDriver) onFinished(ev rpcEvent) {
 		return
 	}
 	session, id, size := ev.Session, p.RequestID, int64(p.EncodedDataLength)
+	unpacked := d.rec.received(key)
 	go func() {
 		var res struct {
 			Body          string `json:"body"`
 			Base64Encoded bool   `json:"base64Encoded"`
 		}
 		got := false
-		if size <= MaxBodyBytes {
+		if size <= MaxBodyBytes && unpacked <= MaxBodyBytes {
 			d.sem <- struct{}{}
 			ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
 			got = d.rpc.Call(ctx, session, "Network.getResponseBody", map[string]any{"requestId": id}, &res) == nil
@@ -976,7 +990,7 @@ func (d *chromiumDriver) onFinished(ev rpcEvent) {
 			if got {
 				setBodyEncoded(e, res.Body, res.Base64Encoded)
 			} else if e.Response.Content.Size == 0 {
-				e.Response.Content.Size = size
+				e.Response.Content.Size = max(size, unpacked)
 			}
 		})
 	}()

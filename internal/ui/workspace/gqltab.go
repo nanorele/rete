@@ -7,11 +7,13 @@ import (
 	"io"
 	"strings"
 
+	"rete/internal/model"
+
 	"github.com/nanorele/gio/gesture"
 	"github.com/nanorele/gio/widget"
 )
 
-const MethodGraphQL = "GRAPHQL"
+const MethodGraphQL = model.MethodGraphQL
 
 type GQLSession struct {
 	Query     widget.Editor
@@ -44,8 +46,17 @@ func newGQLSession() *GQLSession {
 func (t *RequestTab) EnsureGQL() *GQLSession {
 	if t.GQL == nil {
 		t.GQL = newGQLSession()
+		if t.LinkedNode != nil && t.LinkedNode.Request != nil && t.LinkedNode.Request.Method == MethodGraphQL {
+			t.GQL.Query.SetText(t.LinkedNode.Request.GQLQuery)
+			t.GQL.Variables.SetText(t.LinkedNode.Request.GQLVariables)
+		}
 	}
 	return t.GQL
+}
+
+func (t *RequestTab) gqlDirty(req *model.ParsedRequest) bool {
+	g := t.EnsureGQL()
+	return g.Query.Text() != req.GQLQuery || g.Variables.Text() != req.GQLVariables
 }
 
 func (t *RequestTab) httpMethod() string {

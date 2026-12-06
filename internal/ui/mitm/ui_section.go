@@ -46,14 +46,16 @@ func (s *UIState) Layout(gtx layout.Context, host *Host) layout.Dimensions {
 
 	paint.FillShape(gtx.Ops, s.host.Theme.Bg, clip.Rect{Max: gtx.Constraints.Max}.Op())
 
+	track := clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops)
+	event.Op(gtx.Ops, &s.PtrTag)
 	body := layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions { return s.subHeader(gtx) }),
 		layout.Rigid(widgets.HLine),
 		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions { return s.body(gtx) }),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions { return s.statusBar(gtx) }),
 	)
-
-	s.trackPointer(gtx)
+	track.Pop()
+	s.pollPointer(gtx)
 
 	// Overlays.
 	if s.ClearConfirmOpen {
@@ -84,14 +86,6 @@ func (s *UIState) pollPointer(gtx layout.Context) {
 			s.LocalPtr.Y = int(pe.Position.Y)
 		}
 	}
-}
-
-func (s *UIState) trackPointer(gtx layout.Context) {
-	s.pollPointer(gtx)
-	pass := pointer.PassOp{}.Push(gtx.Ops)
-	defer pass.Pop()
-	defer clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops).Pop()
-	event.Op(gtx.Ops, &s.PtrTag)
 }
 
 func (s *UIState) wireNotify() {
@@ -297,12 +291,14 @@ func (s *UIState) startBtn(gtx layout.Context, iconOnly bool) layout.Dimensions 
 	return layout.Inset{Top: unit.Dp(2), Bottom: unit.Dp(2)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return s.StartBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			macro := record(gtx)
+			fill := btnFillColor(&s.StartBtn, bg, true)
+			fg := readable(fg, fill)
 			dims := layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(6), Left: unit.Dp(10), Right: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 				return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 						s := gtx.Dp(unit.Dp(14))
 						if useUAC {
-							return paintUACShield(gtx, s)
+							return paintUACShield(gtx, s, fg)
 						}
 						gtx.Constraints.Min = image.Pt(s, s)
 						gtx.Constraints.Max = gtx.Constraints.Min
@@ -324,7 +320,7 @@ func (s *UIState) startBtn(gtx layout.Context, iconOnly bool) layout.Dimensions 
 			})
 			call := macro.Stop()
 			sz := dims.Size
-			paint.FillShape(gtx.Ops, btnFillColor(&s.StartBtn, bg, true), clip.UniformRRect(image.Rectangle{Max: sz}, gtx.Dp(unit.Dp(3))).Op(gtx.Ops))
+			paint.FillShape(gtx.Ops, fill, clip.UniformRRect(image.Rectangle{Max: sz}, gtx.Dp(unit.Dp(3))).Op(gtx.Ops))
 			call.Add(gtx.Ops)
 			pointer.CursorPointer.Add(gtx.Ops)
 			return dims
@@ -461,9 +457,10 @@ func btn(gtx layout.Context, th *material.Theme, clk *widget.Clickable, label st
 	return layout.Inset{Top: unit.Dp(2), Bottom: unit.Dp(2)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return clickableIf(gtx, clk, enabled, func(gtx layout.Context) layout.Dimensions {
 			macro := record(gtx)
+			fill := btnFillColor(clk, bg, enabled)
 			dims := layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(6), Left: unit.Dp(10), Right: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 				children := []layout.FlexChild{}
-				col := fg
+				col := readable(fg, fill)
 				if !enabled {
 					col = theme.FgDim
 				}
@@ -486,7 +483,7 @@ func btn(gtx layout.Context, th *material.Theme, clk *widget.Clickable, label st
 			})
 			call := macro.Stop()
 			sz := dims.Size
-			paint.FillShape(gtx.Ops, btnFillColor(clk, bg, enabled), clip.UniformRRect(image.Rectangle{Max: sz}, gtx.Dp(unit.Dp(3))).Op(gtx.Ops))
+			paint.FillShape(gtx.Ops, fill, clip.UniformRRect(image.Rectangle{Max: sz}, gtx.Dp(unit.Dp(3))).Op(gtx.Ops))
 			call.Add(gtx.Ops)
 			if enabled {
 				pointer.CursorPointer.Add(gtx.Ops)
@@ -509,7 +506,7 @@ func adminBtn(gtx layout.Context, th *material.Theme, clk *widget.Clickable, lab
 				if useUAC && enabled {
 					children = append(children,
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return paintUACShield(gtx, gtx.Dp(unit.Dp(14)))
+							return paintUACShield(gtx, gtx.Dp(unit.Dp(14)), fg)
 						}),
 						layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
 					)
@@ -540,7 +537,7 @@ func tab(gtx layout.Context, th *material.Theme, clk *widget.Clickable, label st
 			lbl := material.Label(th, unit.Sp(12), label)
 			switch {
 			case active:
-				lbl.Color = theme.Accent
+				lbl.Color = tabAccent()
 				lbl.Font.Weight = font.Bold
 			case clk.Hovered():
 				lbl.Color = th.Fg
@@ -550,7 +547,7 @@ func tab(gtx layout.Context, th *material.Theme, clk *widget.Clickable, label st
 			dims := lbl.Layout(gtx)
 			if active {
 				h := gtx.Dp(unit.Dp(2))
-				paint.FillShape(gtx.Ops, theme.Accent, clip.Rect{Min: image.Pt(0, dims.Size.Y+gtx.Dp(unit.Dp(4))), Max: image.Pt(dims.Size.X, dims.Size.Y+gtx.Dp(unit.Dp(4))+h)}.Op())
+				paint.FillShape(gtx.Ops, tabAccent(), clip.Rect{Min: image.Pt(0, dims.Size.Y+gtx.Dp(unit.Dp(4))), Max: image.Pt(dims.Size.X, dims.Size.Y+gtx.Dp(unit.Dp(4))+h)}.Op())
 			}
 			pointer.CursorPointer.Add(gtx.Ops)
 			return dims

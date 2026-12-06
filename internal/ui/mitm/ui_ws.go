@@ -3,6 +3,7 @@ package mitm
 import (
 	"fmt"
 	"image"
+	"image/color"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -34,7 +35,7 @@ func wsVisibleCols(gtx layout.Context, avail int) (vis [len(wsColWidths)]bool) {
 		n := 0
 		for i, v := range vis {
 			if v {
-				n += gtx.Dp(wsColWidths[i])
+				n += colPx(gtx, wsColWidths[i])
 			}
 		}
 		return n
@@ -109,7 +110,7 @@ func (s *UIState) wsHeader(gtx layout.Context) layout.Dimensions {
 				return layout.Flexed(1, cell)
 			}
 			return layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				px := gtx.Dp(w)
+				px := colPx(gtx, w)
 				gtx.Constraints.Min.X = px
 				gtx.Constraints.Max.X = px
 				return cell(gtx)
@@ -130,21 +131,11 @@ func (s *UIState) wsRow(gtx layout.Context, m *WSMessage, w *rowWidgets, selecte
 	clk := &w.Click
 	gutter := listGutter(gtx, s.host.Theme, &s.WSList)
 	return clk.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		bg := theme.Bg
-		if selected {
-			bg = theme.AccentDim
-		} else if clk.Hovered() {
-			bg = theme.BgHover
-		}
+		bg := rowFill("", selected, clk.Hovered())
 		contentW := max(gtx.Constraints.Max.X-gutter, 0)
 		pointer.CursorPointer.Add(gtx.Ops)
 		event.Op(gtx.Ops, &w.ctx)
-		dir := "◀ s→c"
-		dcol := theme.MethodGet
-		if m.ToServer {
-			dir = "▶ c→s"
-			dcol = theme.Accent
-		}
+		dir, dcol := wsDirTone(m.ToServer)
 		return rowBand(gtx, bg, unit.Dp(listRowDp), func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints.Max.X = contentW
 			gtx.Constraints.Min.X = min(gtx.Constraints.Min.X, contentW)
@@ -154,9 +145,9 @@ func (s *UIState) wsRow(gtx layout.Context, m *WSMessage, w *rowWidgets, selecte
 					if !s.wsVis[idx] {
 						return layout.Rigid(func(layout.Context) layout.Dimensions { return layout.Dimensions{} })
 					}
-					c := theme.FgMuted
+					c := readable(theme.FgMuted, bg)
 					if accent {
-						c = dcol
+						c = readable(dcol, bg)
 					}
 					w2 := func(gtx layout.Context) layout.Dimensions {
 						lbl := material.Label(s.host.Theme, unit.Sp(11), txt)
@@ -171,7 +162,7 @@ func (s *UIState) wsRow(gtx layout.Context, m *WSMessage, w *rowWidgets, selecte
 						return layout.Flexed(1, w2)
 					}
 					return layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						px := gtx.Dp(w)
+						px := colPx(gtx, w)
 						gtx.Constraints.Min.X = px
 						gtx.Constraints.Max.X = px
 						return w2(gtx)
@@ -188,6 +179,13 @@ func (s *UIState) wsRow(gtx layout.Context, m *WSMessage, w *rowWidgets, selecte
 			})
 		})
 	})
+}
+
+func wsDirTone(toServer bool) (string, color.NRGBA) {
+	if toServer {
+		return "▶ c→s", theme.Accent
+	}
+	return "◀ s→c", theme.MethodGet
 }
 
 func (s *UIState) wsContextMenu(gtx layout.Context) {

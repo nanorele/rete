@@ -186,12 +186,12 @@ func (c *rpcConn) eventLoop(onEvent func(rpcEvent)) {
 	}
 }
 
-func (c *rpcConn) send(session, method string, params any) (chan rpcReply, error) {
+func (c *rpcConn) send(session, method string, params any) (int64, chan rpcReply, error) {
 	var raw json.RawMessage
 	if params != nil {
 		b, err := json.Marshal(params)
 		if err != nil {
-			return nil, err
+			return 0, nil, err
 		}
 		raw = b
 	} else {
@@ -200,7 +200,7 @@ func (c *rpcConn) send(session, method string, params any) (chan rpcReply, error
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
-		return nil, errRPCClosed
+		return 0, nil, errRPCClosed
 	}
 	c.nextID++
 	id := c.nextID
@@ -212,18 +212,22 @@ func (c *rpcConn) send(session, method string, params any) (chan rpcReply, error
 		err = c.conn.WriteMessage(ws.OpText, data)
 	}
 	if err != nil {
-		c.mu.Lock()
-		delete(c.pending, id)
-		c.mu.Unlock()
-		return nil, err
+		c.forget(id)
+		return 0, nil, err
 	}
-	return ch, nil
+	return id, ch, nil
+}
+
+func (c *rpcConn) forget(id int64) {
+	c.mu.Lock()
+	delete(c.pending, id)
+	c.mu.Unlock()
 }
 
 // Call sends a command and waits for its reply, decoding the result into out
 // when out is not nil.
 func (c *rpcConn) Call(ctx context.Context, session, method string, params, out any) error {
-	ch, err := c.send(session, method, params)
+	id, ch, err := c.send(session, method, params)
 	if err != nil {
 		return err
 	}
@@ -240,11 +244,12 @@ func (c *rpcConn) Call(ctx context.Context, session, method string, params, out 
 		}
 		return nil
 	case <-ctx.Done():
+		c.forget(id)
 		return ctx.Err()
 	}
 }
 
 // Post sends a command without waiting for the reply.
 func (c *rpcConn) Post(session, method string, params any) {
-	_, _ = c.send(session, method, params)
+	_, _, _ = c.send(session, method, params)
 }

@@ -321,6 +321,7 @@ func (env *EnvironmentUI) LayoutEditor(gtx layout.Context, host *EditorHost) lay
 								fg = theme.BtnPrimaryFg
 								if env.SaveBtn.Hovered() {
 									bg = theme.Shade(theme.BtnPrimary, 0.12)
+									fg = theme.Legible(fg, theme.TextContrast, theme.Composite(bg, theme.Bg))
 								}
 								pointer.CursorPointer.Add(gtx.Ops)
 							}

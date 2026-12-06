@@ -296,7 +296,7 @@ func sectionDividerLine(gtx layout.Context, drag *gesture.Drag) layout.Dimension
 	w := gtx.Constraints.Max.X
 	lineCol := theme.BorderSubtle
 	if drag.Dragging() {
-		lineCol = theme.Accent
+		lineCol = dropLineColor()
 	}
 	paint.FillShape(gtx.Ops, lineCol, clip.Rect{Max: image.Pt(w, vis)}.Op())
 	return layout.Dimensions{Size: image.Pt(w, vis)}
@@ -320,8 +320,8 @@ func nodeMenuItems(node *collections.CollectionNode) []widgets.MenuNode {
 	items := make([]widgets.MenuNode, 0, 10)
 	if node.IsFolder || node.Depth == 0 {
 		items = append(items,
-			leaf(widgets.MenuItem{Label: "Add Request", Click: &node.AddReqBtn, Icon: widgets.IconAddReq}),
-			leaf(widgets.MenuItem{Label: "Add Folder", Click: &node.AddFldBtn, Icon: widgets.IconAddFld}),
+			leaf(widgets.MenuItem{Label: "Add request", Click: &node.AddReqBtn, Icon: widgets.IconAddReq}),
+			leaf(widgets.MenuItem{Label: "Add folder", Click: &node.AddFldBtn, Icon: widgets.IconAddFld}),
 		)
 	}
 	items = append(items,
@@ -342,7 +342,7 @@ func nodeMenuItems(node *collections.CollectionNode) []widgets.MenuNode {
 				}},
 			},
 			leaf(widgets.MenuItem{Separator: true}),
-			leaf(widgets.MenuItem{Label: "Add Separator", Click: &node.SepBtn}),
+			leaf(addSeparatorItem(&node.SepBtn)),
 		)
 	}
 	items = append(items,
@@ -350,6 +350,35 @@ func nodeMenuItems(node *collections.CollectionNode) []widgets.MenuNode {
 		leaf(widgets.MenuItem{Label: "Delete", Click: &node.DelBtn, Icon: widgets.IconDel, Danger: true}),
 	)
 	return items
+}
+
+func dropLineColor() color.NRGBA {
+	return theme.AccentMark
+}
+
+func rowStateFills(base color.NRGBA) []color.NRGBA {
+	out := []color.NRGBA{base}
+	for _, st := range [][3]bool{{true, true, false}, {true, false, false}, {false, true, false}, {false, false, true}} {
+		if fill, ok := rowFill(st[0], st[1], st[2]); ok {
+			out = append(out, theme.Composite(fill, base))
+		}
+	}
+	return out
+}
+
+var activeRowIconMemo struct {
+	in  [4]color.NRGBA
+	out color.NRGBA
+}
+
+func activeRowIconColor() color.NRGBA {
+	in := [4]color.NRGBA{theme.AccentMark, theme.AccentDim, theme.BgDark, theme.BgHover}
+	if activeRowIconMemo.in != in || in[2].A == 0 {
+		activeRowIconMemo.in = in
+		activeRowIconMemo.out = theme.Legible(theme.AccentMark, theme.IconContrast,
+			theme.Composite(theme.AccentDim, theme.BgDark), theme.Composite(theme.AccentDim, theme.BgHover), theme.BgDark)
+	}
+	return activeRowIconMemo.out
 }
 
 func menuRowBg(base color.NRGBA) color.NRGBA {
@@ -626,13 +655,7 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 
 		if *host.ColsMenuOpen {
 			anchor := image.Pt(headerDims.Size.X, headerDims.Size.Y+gtx.Dp(unit.Dp(2)))
-			widgets.DeferMenu(gtx, host.Theme, host.ColsMenuOpen, anchor, widgets.MenuMinWidthDp, []widgets.MenuItem{
-				{Label: "Import", Click: host.ImportBtn, Icon: widgets.IconDownload},
-				{Label: "Expand all", Click: host.ColsExpandAll, Icon: widgets.IconExpandMore},
-				{Label: "Collapse all", Click: host.ColsCollapseAll, Icon: widgets.IconExpandLess},
-				{Separator: true},
-				{Label: "Add separator", Click: host.ColsAddSepBtn},
-			})
+			widgets.DeferMenu(gtx, host.Theme, host.ColsMenuOpen, anchor, widgets.MenuMinWidthDp, colsHeaderMenuItems(host))
 		}
 
 		return headerDims
@@ -842,7 +865,7 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 		}
 
 		colMethodW := methodColumnWidths(gtx, host, func(method string) int {
-			return measureLabelWidth(gtx, host.Theme, method, false, unit.Sp(10))
+			return measureLabelWidth(gtx, host.Theme, method, true, unit.Sp(10))
 		})
 
 		renameFieldSized := func(gtx layout.Context, th *material.Theme, ed *widget.Editor, bold bool, sz unit.Sp) layout.Dimensions {
@@ -1372,7 +1395,7 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 											}
 										}
 										if methodColW <= 0 {
-											methodColW = measureLabelWidth(gtx, host.Theme, abbrevMethod(node.Request.Method), false, unit.Sp(10))
+											methodColW = measureLabelWidth(gtx, host.Theme, abbrevMethod(node.Request.Method), true, unit.Sp(10))
 										}
 										node.NameLeftPx = gtx.Dp(unit.Dp(leftDp)) + methodColW + gtx.Dp(unit.Dp(6))
 										node.NameWidthPx = measureLabelWidth(gtx, host.Theme, node.Name, false, unit.Sp(12))
@@ -1413,6 +1436,7 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 										children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 											lbl := material.Label(host.Theme, unit.Sp(10), abbrevMethod(node.Request.Method))
 											lbl.Color = theme.MethodColor(node.Request.Method)
+											lbl.Font.Weight = font.Bold
 											lbl.Alignment = text.Start
 											lbl.MaxLines = 1
 											lbl.LineHeightScale = 1.0
@@ -1594,7 +1618,7 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 					}
 					lineMacro := op.Record(gtx.Ops)
 					lineOff := op.Offset(image.Pt(lineLeft, lineTop)).Push(gtx.Ops)
-					paint.FillShape(gtx.Ops, theme.Accent, clip.Rect{Max: image.Pt(rowW-lineLeft, lineH)}.Op())
+					paint.FillShape(gtx.Ops, dropLineColor(), clip.Rect{Max: image.Pt(rowW-lineLeft, lineH)}.Op())
 					lineOff.Pop()
 					op.Defer(gtx.Ops, lineMacro.Stop())
 					debugOverlay("node-line", image.Rect(lineLeft, lineTop, rowW, lineTop+lineH))
@@ -2233,11 +2257,7 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 
 		if *host.EnvsMenuOpen {
 			headerTop := *host.EnvDividerY + gtx.Dp(unit.Dp(1))
-			deferHeaderMenu(gtx, host, host.EnvsMenuOpen, headerDims.Size, headerTop, size.Y, []widgets.MenuItem{
-				{Label: "Import", Click: host.ImportEnvBtn, Icon: widgets.IconDownload},
-				{Separator: true},
-				{Label: "Add separator", Click: host.EnvsAddSepBtn},
-			})
+			deferHeaderMenu(gtx, host, host.EnvsMenuOpen, headerDims.Size, headerTop, size.Y, envsHeaderMenuItems(host))
 		}
 
 		return headerDims
@@ -2691,19 +2711,7 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 						if !env.MenuOpen {
 							return layout.Dimensions{}
 						}
-						items := []widgets.MenuItem{
-							{Label: "Edit", Click: &env.EditBtn, Icon: widgets.IconSettings},
-							{Label: "Rename", Click: &env.RenameBtn, Icon: widgets.IconRename},
-							{Label: "Duplicate", Click: &env.DupBtn, Icon: widgets.IconDup},
-							{Label: "Export", Click: &env.ExportBtn, Icon: widgets.IconUpload},
-							{Separator: true},
-							{Label: "Add Separator", Click: &env.SepBtn},
-							{Separator: true},
-							{Label: "Delete", Click: &env.DelBtn, Icon: widgets.IconDel, Danger: true},
-						}
-						if env.IsSeparator {
-							items = separatorMenuItems(&env.DelBtn)
-						}
+						items := envRowMenuItems(env)
 						deferRowMenu(gtx, host, &env.MenuOpen, env.CtxMenu.AtPointer, env.CtxMenu.Pos, env.MenuClickY, items)
 						return layout.Dimensions{}
 					}),
@@ -2767,7 +2775,7 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 				}
 				lineMacro := op.Record(gtx.Ops)
 				lineOff := op.Offset(image.Pt(0, lineTop)).Push(gtx.Ops)
-				paint.FillShape(gtx.Ops, theme.Accent, clip.Rect{Max: image.Pt(rowW, lineH)}.Op())
+				paint.FillShape(gtx.Ops, dropLineColor(), clip.Rect{Max: image.Pt(rowW, lineH)}.Op())
 				lineOff.Pop()
 				op.Defer(gtx.Ops, lineMacro.Stop())
 				debugOverlay("env-line", image.Rect(0, lineTop, rowW, lineTop+lineH))
@@ -3259,7 +3267,7 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 
 func ghostSurface(gtx layout.Context, size image.Point) {
 	paint.FillShape(gtx.Ops, ghostFill(), clip.Rect{Max: size}.Op())
-	widgets.PaintBorder1px(gtx, size, theme.Accent)
+	widgets.PaintBorder1px(gtx, size, dropLineColor())
 }
 
 func ghostMoreIcon(gtx layout.Context, h int) layout.Dimensions {
@@ -3328,6 +3336,7 @@ func renderNodeGhost(gtx layout.Context, th *material.Theme, node *collections.C
 				children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					lbl := material.Label(th, unit.Sp(10), abbrevMethod(node.Request.Method))
 					lbl.Color = theme.MethodColor(node.Request.Method)
+					lbl.Font.Weight = font.Bold
 					lbl.Alignment = text.Start
 					lbl.MaxLines = 1
 					lbl.LineHeightScale = 1.0

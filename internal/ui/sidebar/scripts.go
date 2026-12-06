@@ -180,11 +180,7 @@ func scriptsHeader(gtx layout.Context, host *Host, sidebarH int) layout.Dimensio
 
 	if *host.ScriptsMenuOpen {
 		headerTop := *host.ScriptsDividerY + gtx.Dp(unit.Dp(1))
-		deferHeaderMenu(gtx, host, host.ScriptsMenuOpen, headerDims.Size, headerTop, sidebarH, []widgets.MenuItem{
-			{Label: "Import", Click: host.ImportScriptBtn, Icon: widgets.IconDownload},
-			{Separator: true},
-			{Label: "Add separator", Click: host.ScriptsAddSepBtn},
-		})
+		deferHeaderMenu(gtx, host, host.ScriptsMenuOpen, headerDims.Size, headerTop, sidebarH, scriptsHeaderMenuItems(host))
 	}
 
 	return headerDims
@@ -404,7 +400,7 @@ func scriptsBody(gtx layout.Context, host *Host) layout.Dimensions {
 											gtx.Constraints.Max = gtx.Constraints.Min
 											col := theme.FgMuted
 											if isActive {
-												col = theme.Accent
+												col = activeRowIconColor()
 											}
 											return widgets.IconLab.Layout(gtx, col)
 										}),
@@ -440,17 +436,7 @@ func scriptsBody(gtx layout.Context, host *Host) layout.Dimensions {
 					if !row.MenuOpen {
 						return layout.Dimensions{}
 					}
-					items := []widgets.MenuItem{
-						{Label: "Rename", Click: &row.RenameBtn, Icon: widgets.IconRename},
-						{Label: "Duplicate", Click: &row.DupBtn, Icon: widgets.IconDup},
-						{Separator: true},
-						{Label: "Add Separator", Click: &row.SepBtn},
-						{Separator: true},
-						{Label: "Delete", Click: &row.DelBtn, Icon: widgets.IconDel, Danger: true},
-					}
-					if row.IsSeparator {
-						items = separatorMenuItems(&row.DelBtn)
-					}
+					items := scriptRowMenuItems(row)
 					deferRowMenu(gtx, host, &row.MenuOpen, row.CtxMenu.AtPointer, row.CtxMenu.Pos, row.MenuClickY, items)
 					return layout.Dimensions{}
 				}),
@@ -517,7 +503,7 @@ func layoutScriptDragOverlay(gtx layout.Context, host *Host, dim layout.Dimensio
 	}
 	lineMacro := op.Record(gtx.Ops)
 	lineOff := op.Offset(image.Pt(0, lineTop)).Push(gtx.Ops)
-	paint.FillShape(gtx.Ops, theme.Accent, clip.Rect{Max: image.Pt(rowW, lineH)}.Op())
+	paint.FillShape(gtx.Ops, dropLineColor(), clip.Rect{Max: image.Pt(rowW, lineH)}.Op())
 	lineOff.Pop()
 	op.Defer(gtx.Ops, lineMacro.Stop())
 	debugOverlay("script-line", image.Rect(0, lineTop, rowW, lineTop+lineH))

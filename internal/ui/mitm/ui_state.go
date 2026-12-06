@@ -135,6 +135,7 @@ type UIState struct {
 
 	menuView      string
 	inspectedFor  uint64
+	inspFlow      *Flow
 	annotateFocus bool
 	filterTag     int
 	WSSelected    uint64

@@ -114,11 +114,16 @@ func deleteEnvironment(host *Host, env *environments.EnvironmentUI) {
 	if env == nil || env.Data == nil {
 		return
 	}
+	listed := false
 	for i, e := range *host.Environments {
 		if e == env {
 			*host.Environments = append((*host.Environments)[:i], (*host.Environments)[i+1:]...)
+			listed = true
 			break
 		}
+	}
+	if !listed {
+		return
 	}
 	widgets.ResetEditorHScroll(&env.NameEditor)
 	widgets.ResetEditorHScroll(&env.ColorEditor)
@@ -426,7 +431,36 @@ func envDeletePrompt(env *environments.EnvironmentUI) (title, detail string, ask
 	return "Delete environment \"" + env.Data.Name + "\"?", detail, n > 0
 }
 
+func nodeAttached(host *Host, node *collections.CollectionNode) bool {
+	n := node
+	for n != nil && n.Parent != nil {
+		held := false
+		for _, c := range n.Parent.Children {
+			if c == n {
+				held = true
+				break
+			}
+		}
+		if !held {
+			return false
+		}
+		n = n.Parent
+	}
+	if n == nil || n.Collection == nil {
+		return false
+	}
+	for _, c := range *host.Collections {
+		if c != nil && c.Data == n.Collection {
+			return c.Data.Root == n
+		}
+	}
+	return false
+}
+
 func deleteNode(host *Host, node *collections.CollectionNode) {
+	if node == nil || !nodeAttached(host, node) {
+		return
+	}
 	removed := collections.CollectSubtree(node)
 	if *host.RenamingNode != nil {
 		if _, isRemoved := removed[*host.RenamingNode]; isRemoved {

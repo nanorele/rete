@@ -246,6 +246,38 @@ type Editor struct {
 
 	panelList widget.List
 	histList  widget.List
+
+	redraw  bool
+	saveDue bool
+}
+
+type viewSig struct {
+	scenario  *Scenario
+	node      string
+	edge      string
+	count     int
+	mode      panelMode
+	note      string
+	envDrop   bool
+	focusName string
+}
+
+func (ed *Editor) viewSig() viewSig {
+	return viewSig{
+		scenario:  ed.Scenario,
+		node:      ed.selNodeID,
+		edge:      ed.selEdgeID,
+		count:     len(ed.selected),
+		mode:      ed.mode,
+		note:      ed.note,
+		envDrop:   ed.envDropOpen,
+		focusName: ed.focusNameID,
+	}
+}
+
+func (ed *Editor) touch() {
+	ed.redraw = true
+	ed.saveDue = true
 }
 
 type blockRow struct {
@@ -422,6 +454,7 @@ func (ed *Editor) viewDirty() bool {
 }
 
 func (ed *Editor) SaveScenario() {
+	ed.touch()
 	ed.syncView()
 	if err := ed.Scenario.Save(); err != nil {
 		ed.note = "Save failed: " + err.Error()
@@ -482,6 +515,7 @@ func (ed *Editor) leaveScenario(next *Scenario, keepRecent bool) {
 			ed.recent = ed.recent[len(ed.recent)-32:]
 		}
 	}
+	ed.touch()
 	ed.Scenario = next
 	ed.undoStack = nil
 	ed.redoStack = nil
@@ -620,6 +654,7 @@ func (ed *Editor) CreateNew() {
 	ed.lastSaved = ed.encode()
 	if err := ed.Scenario.Save(); err == nil {
 		ed.diskID = ed.Scenario.ID
+		ed.rememberOpen()
 	}
 }
 
@@ -641,6 +676,7 @@ func (ed *Editor) autosave() {
 		return
 	}
 	ed.nextAutosave = now.Add(autosaveEvery)
+	ed.saveDue = false
 	if ed.saveFailed.Swap(false) {
 		ed.retrySave = true
 	}
@@ -660,6 +696,7 @@ func (ed *Editor) autosave() {
 	if win := ed.win; win != nil {
 		ed.lastSaved = enc
 		ed.retrySave = false
+		ed.rememberOpen()
 		saveScenarioAsync(ed.Scenario.toDTO(), func(err error) {
 			if err != nil {
 				ed.saveFailed.Store(true)
@@ -770,6 +807,7 @@ func (ed *Editor) validateScenario() []string {
 }
 
 func (ed *Editor) ToggleRun(host *Host) {
+	ed.redraw = true
 	if ed.Runner.Running() {
 		ed.Runner.Stop()
 		return
@@ -822,11 +860,13 @@ func (ed *Editor) pushSnapshot(snap string) {
 }
 
 func (ed *Editor) pushHistory() {
+	ed.touch()
 	ed.pushSnapshot(ed.encode())
 }
 
 func (ed *Editor) commitPending() {
 	if ed.pendingSnap != "" {
+		ed.touch()
 		ed.pushSnapshot(ed.pendingSnap)
 		ed.pendingSnap = ""
 	}
@@ -837,8 +877,25 @@ func (ed *Editor) restore(data string) {
 	if err != nil {
 		return
 	}
+	ed.touch()
 	ed.Scenario = s
 	ed.pruneSelection()
+	ed.dropGesture()
+}
+
+func (ed *Editor) dropGesture() {
+	ed.connectFromID = ""
+	ed.connectFromSide = ""
+	ed.connectToID = ""
+	ed.connectToSide = ""
+	ed.reconnectEdge = nil
+	ed.grabPending = nil
+	ed.dragNodeID = ""
+	ed.dragMembers = ed.dragMembers[:0]
+	ed.dragMoved = false
+	ed.resizeNodeID = ""
+	ed.resizeMoved = false
+	ed.pendingSnap = ""
 }
 
 func (ed *Editor) pruneSelection() {
@@ -1208,7 +1265,8 @@ func (ed *Editor) Layout(gtx layout.Context, th *material.Theme, host *Host) lay
 		ed.panelShown = ed.panelW
 	}
 
-	return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
+	shown := ed.viewSig()
+	dims := layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
 		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 			d := ed.layoutCanvas(gtx, th, host)
 			ed.canvasDrawn = d.Size.X
@@ -1249,18 +1307,14 @@ func (ed *Editor) Layout(gtx layout.Context, th *material.Theme, host *Host) lay
 			return ed.layoutPanel(gtx, th, host)
 		}),
 	)
-}
-
-func stateColor(st int, idle color.NRGBA) color.NRGBA {
-	switch st {
-	case StRunning:
-		return color.NRGBA{R: 235, G: 180, B: 60, A: 255}
-	case StOK:
-		return color.NRGBA{R: 70, G: 190, B: 100, A: 255}
-	case StFail:
-		return theme.Danger
+	if ed.redraw || ed.viewSig() != shown {
+		ed.redraw = false
+		gtx.Execute(op.InvalidateCmd{})
 	}
-	return idle
+	if ed.saveDue || ed.saveFailed.Load() {
+		gtx.Execute(op.InvalidateCmd{At: ed.nextAutosave})
+	}
+	return dims
 }
 
 func kindColor(k NodeKind) color.NRGBA {
@@ -1822,11 +1876,11 @@ func (ed *Editor) layoutCanvasPalette(gtx layout.Context, th *material.Theme, si
 			ed.paletteBar = ed.paletteBar.Union(rect)
 			if i == len(items) {
 				ed.customRect = rect
-				button(rect, &ed.customBtn, nil, widgets.IconFlow, theme.Accent, customLabel, ed.customMenuOpen)
+				button(rect, &ed.customBtn, nil, widgets.IconFlow, accentMark(), customLabel, ed.customMenuOpen)
 			} else {
 				it := items[i]
 				ed.paletteRects[i] = rect
-				button(rect, &ed.addBtns[i], &ed.palDragTags[i], it.icon, kindColor(it.kind), it.title, false)
+				button(rect, &ed.addBtns[i], &ed.palDragTags[i], it.icon, kindIcon(it.kind), it.title, false)
 			}
 			x += w + gap
 		}
@@ -1882,8 +1936,8 @@ func (ed *Editor) layoutCustomMenu(gtx layout.Context, th *material.Theme, size 
 						s := gtx.Dp(unit.Dp(14))
 						col := theme.FgDim
 						if row.del.Hovered() {
-							col = theme.Danger
-							paint.FillShape(gtx.Ops, theme.Mix(theme.BgHover, theme.Danger, 0.25), clip.UniformRRect(image.Rectangle{Max: image.Pt(box, box)}, gtx.Dp(unit.Dp(4))).Op(gtx.Ops))
+							col = blockDeleteIcon()
+							paint.FillShape(gtx.Ops, blockDeleteFill(), clip.UniformRRect(image.Rectangle{Max: image.Pt(box, box)}, gtx.Dp(unit.Dp(4))).Op(gtx.Ops))
 						}
 						pointer.CursorPointer.Add(gtx.Ops)
 						off := op.Offset(image.Pt((box-s)/2, (box-s)/2)).Push(gtx.Ops)
@@ -1963,9 +2017,9 @@ func (ed *Editor) drawConnectPreview(gtx layout.Context) {
 	if ed.connectToID != "" {
 		end = ed.arrowBase(gtx, p1, o1)
 	}
-	ed.strokeBezier(gtx, p0, c0, c1, end, theme.Accent, float32(gtx.Dp(unit.Dp(2)))*ed.zoom)
+	ed.strokeBezier(gtx, p0, c0, c1, end, accentMark(), float32(gtx.Dp(unit.Dp(2)))*ed.zoom)
 	if ed.connectToID != "" {
-		ed.drawArrowHead(gtx, p1, o1, theme.Accent)
+		ed.drawArrowHead(gtx, p1, o1, accentMark())
 	}
 }
 
@@ -2454,7 +2508,7 @@ func (ed *Editor) drawEdgeHandle(gtx layout.Context) {
 	if min := gtx.Dp(unit.Dp(4)); r < min {
 		r = min
 	}
-	drawPort(gtx, p, r, theme.Accent, true)
+	drawPort(gtx, p, r, accentMark(), true)
 	ed.endHandle = image.Rect(int(p.X)-r, int(p.Y)-r, int(p.X)+r, int(p.Y)+r)
 }
 
@@ -3330,7 +3384,7 @@ func (ed *Editor) drawMarquee(gtx layout.Context) {
 	fill := theme.Accent
 	fill.A = 30
 	paint.FillShape(gtx.Ops, fill, clip.Rect(rect).Op())
-	paint.FillShape(gtx.Ops, theme.Accent, clip.Stroke{Path: clip.Rect(rect).Path(), Width: 1}.Op())
+	paint.FillShape(gtx.Ops, accentMark(), clip.Stroke{Path: clip.Rect(rect).Path(), Width: 1}.Op())
 }
 
 func (ed *Editor) drawViewBadges(gtx layout.Context, th *material.Theme, size image.Point) {
@@ -3448,10 +3502,7 @@ func (ed *Editor) drawEdge(gtx layout.Context, th *material.Theme, e *Edge) {
 	c0, c1 := ed.edgeControlsDir(p0, p1, o0, o1)
 
 	st := ed.Runner.EdgeState(e.ID)
-	col := stateColor(st, theme.BorderLight)
-	if e.ID == ed.selEdgeID && st == StIdle {
-		col = theme.Accent
-	}
+	col := edgeStroke(st, e.ID == ed.selEdgeID)
 	width := float32(gtx.Dp(unit.Dp(2))) * ed.zoom
 	if e.ID == ed.selEdgeID {
 		width = float32(gtx.Dp(unit.Dp(3))) * ed.zoom
@@ -3576,8 +3627,11 @@ func (ed *Editor) drawBodyBox(gtx layout.Context, th *material.Theme, n *Node, b
 		if !ok {
 			break
 		}
-		if _, ok := ev.(widget.SubmitEvent); ok {
+		switch ev.(type) {
+		case widget.SubmitEvent:
 			gtx.Execute(key.FocusCmd{Tag: ed})
+		case widget.ChangeEvent:
+			ed.touch()
 		}
 	}
 	if ed.bodyPressID == n.ID {
@@ -3686,21 +3740,18 @@ func (ed *Editor) drawNode(gtx layout.Context, th *material.Theme, n *Node) {
 		stripeW = 1
 	}
 	stripeClip := clip.UniformRRect(rect, r).Push(gtx.Ops)
-	paint.FillShape(gtx.Ops, kindColor(n.Kind), clip.Rect(image.Rect(x, y, x+stripeW, y+headerH)).Op())
+	paint.FillShape(gtx.Ops, kindStripe(n.Kind), clip.Rect(image.Rect(x, y, x+stripeW, y+headerH)).Op())
 	stripeClip.Pop()
 	ed.nodeHitArea(gtx, n, rect)
 
 	st := ed.Runner.NodeState(n.ID)
-	border := stateColor(st, theme.BorderLight)
 	bw := float32(gtx.Dp(unit.Dp(1))) * ed.zoom
 	if st != StIdle {
 		bw = float32(gtx.Dp(unit.Dp(2))) * ed.zoom
 	}
 	sel := ed.selected[n.ID] || n.ID == ed.selNodeID
+	border := nodeOutline(st, sel)
 	if sel {
-		if st == StIdle {
-			border = theme.Accent
-		}
 		bw = float32(gtx.Dp(unit.Dp(2))) * ed.zoom
 	}
 	if bw < 1 {
@@ -3717,7 +3768,7 @@ func (ed *Editor) drawNode(gtx layout.Context, th *material.Theme, n *Node) {
 		ws := float32(gtx.Dp(unit.Dp(12))) * ed.zoom
 		wx := float32(x+w-edge) - ed.zdp(5) - ws
 		wy := float32(y+edge) + ed.zdp(5)
-		drawWarnIcon(gtx, f32.Pt(wx, wy), ws, warnColor)
+		drawWarnIcon(gtx, f32.Pt(wx, wy), ws, warnMark(cardFill()), cardFill())
 		wm := gtx.Dp(unit.Dp(2))
 		n.warnRect = image.Rect(int(wx)-wm, int(wy)-wm, int(wx+ws)+wm, int(wy+ws)+wm).Intersect(rect)
 		titleW = int(wx-ed.zdp(4)) - (x + padX)
@@ -3737,14 +3788,14 @@ func (ed *Editor) drawNode(gtx layout.Context, th *material.Theme, n *Node) {
 		} else {
 			endLbl += "1"
 		}
-		loopCol := kindColor(KindLoop)
-		lblSp := ed.csp(9)
+		loopCol := loopText()
+		lblSp := ed.csp(10)
 		_, lblD := ed.recordText(gtx, th, lblSp, "iteration start", loopCol)
 		footH := lblD.Y + int(ed.zdp(4))
 		footTop := y + h - footH
 		if footTop > y+headerH+footH {
 			cl := clip.UniformRRect(rect, r).Push(gtx.Ops)
-			footBg := loopCol
+			footBg := kindColor(KindLoop)
 			footBg.A = 22
 			paint.FillShape(gtx.Ops, footBg, clip.Rect(image.Rect(x, footTop, x+w, y+h)).Op())
 			paint.FillShape(gtx.Ops, theme.BorderSubtle, clip.Rect(image.Rect(x+edge, footTop, x+w-edge, footTop+1)).Op())
@@ -3787,7 +3838,7 @@ func (ed *Editor) drawNode(gtx layout.Context, th *material.Theme, n *Node) {
 	n.chipTxt = image.Rectangle{}
 	if n.Kind.IsRequest() && n.EnvID != "" {
 		c0, c1 := ed.envChipRect(n)
-		txt, td := ed.recordText(gtx, th, ed.csp(9), "env: "+ed.envName(n.EnvID), theme.FgMuted)
+		txt, td := ed.recordText(gtx, th, ed.csp(10), "env: "+ed.envName(n.EnvID), theme.FgMuted)
 		chipPad := int(ed.zdp(4))
 		padY := int(ed.zdp(1))
 		chipH := int(c1.Y) - int(c0.Y)
@@ -3809,7 +3860,7 @@ func (ed *Editor) drawNode(gtx layout.Context, th *material.Theme, n *Node) {
 	}
 
 	if info := ed.Runner.NodeInfo(n.ID); info != "" {
-		infoCol := stateColor(st, theme.FgMuted)
+		infoCol := infoText(st)
 		infoSp := ed.csp(10)
 		_, infoD := ed.recordText(gtx, th, infoSp, info, infoCol)
 		infoY := y - infoD.Y - int(ed.zdp(4))
@@ -3838,7 +3889,7 @@ func (ed *Editor) drawNode(gtx layout.Context, th *material.Theme, n *Node) {
 	hl := int(float32(gtx.Dp(unit.Dp(10))) * ed.zoom)
 	cornerCol := theme.FgMuted
 	if n.ID == ed.resizeNodeID || n.ID == ed.selNodeID {
-		cornerCol = theme.Accent
+		cornerCol = accentMark()
 	}
 	for i := 0; i < 2; i++ {
 		off := i * hl / 2
@@ -3871,11 +3922,11 @@ func (ed *Editor) drawNode(gtx layout.Context, th *material.Theme, n *Node) {
 			}
 			col := theme.FgMuted
 			if side == anchorSide {
-				col = theme.Accent
+				col = accentMark()
 			}
 			pc := ed.toScreen(ed.portPos(n, side))
 			if n.ID == ed.dropNodeID && side == ed.dropSide {
-				col = theme.Accent
+				col = accentMark()
 				occupied = true
 				drawPortHalo(gtx, pc, portR+gtx.Dp(unit.Dp(4)))
 			}
@@ -3897,10 +3948,10 @@ func (ed *Editor) drawNode(gtx layout.Context, th *material.Theme, n *Node) {
 			for s := 0; s < total; s++ {
 				p := ed.toScreen(ed.outPortAt(n, s))
 				if s == total-1 {
-					col := kindColor(n.Kind)
+					col := kindSlot(n.Kind)
 					target := n.ID == ed.dropNodeID && ed.dropSide == SideRight
 					if ed.connectFromID == n.ID || target {
-						col = theme.Accent
+						col = accentMark()
 					}
 					if target {
 						drawPortHalo(gtx, p, slotR+gtx.Dp(unit.Dp(4)))
@@ -3937,8 +3988,6 @@ func drawPortHalo(gtx layout.Context, c f32.Point, r int) {
 	halo.A = 70
 	paint.FillShape(gtx.Ops, halo, clip.Ellipse(image.Rect(int(c.X)-r, int(c.Y)-r, int(c.X)+r, int(c.Y)+r)).Op(gtx.Ops))
 }
-
-var warnColor = color.NRGBA{R: 235, G: 180, B: 60, A: 255}
 
 func (ed *Editor) warnNodeAt(pt f32.Point) *Node {
 	pp := image.Pt(int(pt.X), int(pt.Y))
@@ -3979,7 +4028,7 @@ func (ed *Editor) drawWarnTooltip(gtx layout.Context, th *material.Theme, size i
 	content := func(gtx layout.Context) layout.Dimensions {
 		return layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(6), Left: unit.Dp(10), Right: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			lbl := material.Label(th, unit.Sp(11), txt)
-			lbl.Color = warnColor
+			lbl.Color = warnText(theme.BgMenu)
 			return lbl.Layout(gtx)
 		})
 	}
@@ -3991,7 +4040,7 @@ func (ed *Editor) drawWarnTooltip(gtx layout.Context, th *material.Theme, size i
 	widgets.DeferMenuSurfaceAt(mg, nil, anchor, 0, content)
 }
 
-func drawWarnIcon(gtx layout.Context, tl f32.Point, size float32, col color.NRGBA) {
+func drawWarnIcon(gtx layout.Context, tl f32.Point, size float32, col, mark color.NRGBA) {
 	if size < 4 {
 		size = 4
 	}
@@ -4008,7 +4057,6 @@ func drawWarnIcon(gtx layout.Context, tl f32.Point, size float32, col color.NRGB
 		bar = 1
 	}
 	cx := tl.X + size/2
-	mark := theme.BgPopup
 	paint.FillShape(gtx.Ops, mark, clip.Rect(image.Rect(
 		int(cx-bar/2), int(tl.Y+size*0.35), int(cx+bar/2+0.5), int(tl.Y+size*0.68),
 	)).Op())

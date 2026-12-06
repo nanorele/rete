@@ -545,6 +545,9 @@ func TextFieldOverlayBg(gtx layout.Context, th *material.Theme, ed *widget.Edito
 	call := macro.Stop()
 
 	contentW := dims.Size.X
+	if ed.Len() == 0 {
+		contentW = min(contentW, viewW)
+	}
 	scrollX, _, addGesture := UpdateHScroll(gtx, ed, viewW, contentW)
 
 	finalWidth := availWidth
@@ -565,10 +568,8 @@ func TextFieldOverlayBg(gtx layout.Context, th *material.Theme, ed *widget.Edito
 	rect := clip.UniformRRect(image.Rectangle{Max: finalSize}, 2)
 	paint.FillShape(gtx.Ops, bg, rect.Op(gtx.Ops))
 
-	if gtx.Focused(ed) {
-		PaintBorder1px(gtx, finalSize, theme.Accent)
-	} else if drawBorder {
-		PaintBorder1px(gtx, finalSize, theme.Border)
+	if focused := gtx.Focused(ed); focused || drawBorder {
+		PaintBorder1px(gtx, finalSize, fieldBorderColor(focused))
 	}
 
 	gestureClip := clip.Rect{Max: finalSize}.Push(gtx.Ops)
@@ -756,6 +757,9 @@ func TextField(gtx layout.Context, th *material.Theme, ed *widget.Editor, hint s
 	call := macro.Stop()
 
 	contentW := dims.Size.X
+	if ed.Len() == 0 {
+		contentW = min(contentW, viewW)
+	}
 	scrollX, _, addGesture := UpdateHScroll(gtx, ed, viewW, contentW)
 
 	finalWidth := availWidth
@@ -772,11 +776,7 @@ func TextField(gtx layout.Context, th *material.Theme, ed *widget.Editor, hint s
 	paint.FillShape(gtx.Ops, theme.BgField, rect.Op(gtx.Ops))
 
 	if drawBorder {
-		borderColor := theme.Border
-		if gtx.Focused(ed) {
-			borderColor = theme.Accent
-		}
-		PaintBorder1px(gtx, finalSize, borderColor)
+		PaintBorder1px(gtx, finalSize, fieldBorderColor(gtx.Focused(ed)))
 	}
 
 	gestureClip := clip.Rect{Max: finalSize}.Push(gtx.Ops)
@@ -951,16 +951,15 @@ func InlineRenameFieldPadded(gtx layout.Context, th *material.Theme, ed *widget.
 	call := macro.Stop()
 
 	contentW := dims.Size.X
+	if ed.Len() == 0 {
+		contentW = min(contentW, viewW)
+	}
 	scrollX, _, addGesture := UpdateHScroll(gtx, ed, viewW, contentW)
 
 	finalSize := image.Pt(availWidth, dims.Size.Y+2*padYPx)
 	rect := image.Rectangle{Max: finalSize}
 	paint.FillShape(gtx.Ops, theme.BgField, clip.UniformRRect(rect, 2).Op(gtx.Ops))
-	borderC := theme.Border
-	if gtx.Focused(ed) {
-		borderC = theme.Accent
-	}
-	PaintBorder1px(gtx, finalSize, borderC)
+	PaintBorder1px(gtx, finalSize, fieldBorderColor(gtx.Focused(ed)))
 
 	gestureClip := clip.Rect{Max: finalSize}.Push(gtx.Ops)
 	addGesture()
@@ -1032,17 +1031,8 @@ func DrawHScrollbar(gtx layout.Context, ed *widget.Editor, contentW, scrollX int
 		posOffset = max
 	}
 
-	hitH := h + gtx.Dp(unit.Dp(4))
-	if hitH < h {
-		hitH = h
-	}
-	hitY := trackY + h/2 - hitH/2
-	if hitY < 0 {
-		hitY = 0
-	}
-	if hitY+hitH > boxSize.Y {
-		hitY = boxSize.Y - hitH
-	}
+	hitY := trackY
+	hitH := boxSize.Y - trackY
 	state := GetHScroll(ed)
 	fade := state.fade.Value()
 	if fade <= 0 && !state.thumbDrag.Dragging() {
@@ -1050,10 +1040,12 @@ func DrawHScrollbar(gtx layout.Context, ed *widget.Editor, contentW, scrollX int
 	}
 	state.barHitRect = image.Rect(padX+posOffset, hitY, padX+posOffset+thumbW, hitY+hitH)
 	state.barHitOK = true
+	hitPass := pointer.PassOp{}.Push(gtx.Ops)
 	hitClip := clip.Rect(state.barHitRect).Push(gtx.Ops)
 	pointer.CursorPointer.Add(gtx.Ops)
 	state.thumbDrag.Add(gtx.Ops)
 	hitClip.Pop()
+	hitPass.Pop()
 	if fade <= 0 {
 		return
 	}
@@ -1066,6 +1058,13 @@ func DrawHScrollbar(gtx layout.Context, ed *widget.Editor, contentW, scrollX int
 	)
 	r := h / 2
 	paint.FillShape(gtx.Ops, col, clip.UniformRRect(thumb, r).Op(gtx.Ops))
+}
+
+func fieldBorderColor(focused bool) color.NRGBA {
+	if focused {
+		return theme.FocusRing
+	}
+	return theme.Border
 }
 
 func PaintBorder1px(gtx layout.Context, sz image.Point, color color.NRGBA) {
@@ -1116,8 +1115,8 @@ func PaintFocusRing(gtx layout.Context, sz image.Point) {
 		paint.FillShape(gtx.Ops, col, clip.Rect{Min: r.Min, Max: image.Pt(r.Min.X+w, r.Max.Y)}.Op())
 		paint.FillShape(gtx.Ops, col, clip.Rect{Min: image.Pt(r.Max.X-w, r.Min.Y), Max: r.Max}.Op())
 	}
-	ring(0, theme.Accent)
-	ring(w, theme.Bg)
+	ring(0, theme.FocusRing)
+	ring(w, theme.FocusRingInner)
 }
 
 const wordSeparators = "`~!@#$%^&*()-=+[{]}\\|;:'\",.<>/?"

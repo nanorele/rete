@@ -119,7 +119,7 @@ func writeChromiumPrefs(dir string, p Profile) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), privateDir); err != nil {
 		return err
 	}
 	return os.WriteFile(path, out, 0o600)
@@ -156,7 +156,7 @@ func applyChromiumPrefs(prefs prefTree, p Profile) {
 		}
 		prefs.set(contentSettings+".geolocation_with_options", map[string]any{"approximate": blocked, "precise": blocked})
 		downloads := DownloadDir(p.ID)
-		_ = os.MkdirAll(downloads, 0o755)
+		_ = os.MkdirAll(downloads, privateDir)
 		prefs.set("download.default_directory", downloads)
 		prefs.set("download.prompt_for_download", false)
 		prefs.set("savefile.default_directory", downloads)

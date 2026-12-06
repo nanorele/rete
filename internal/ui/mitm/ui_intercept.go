@@ -133,7 +133,7 @@ func (s *UIState) heldEditorView(gtx layout.Context, head *Held) layout.Dimensio
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(6), Left: unit.Dp(10), Right: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 				lbl := material.Label(s.host.Theme, unit.Sp(11), fmt.Sprintf("%s  ·  %s  %s", kind, head.Method, head.URL))
-				lbl.Color = theme.Accent
+				lbl.Color = onPane(theme.Accent)
 				lbl.Font.Typeface = widgets.MonoTypeface
 				lbl.MaxLines = 1
 				lbl.Truncator = "…"

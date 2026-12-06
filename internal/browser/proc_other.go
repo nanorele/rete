@@ -25,3 +25,5 @@ func startProcess(path string, args, env []string, _ *killJob) (*process, error)
 }
 
 func (p *process) wait() error { return p.cmd.Wait() }
+
+func (p *process) confined() (bool, error) { return false, nil }

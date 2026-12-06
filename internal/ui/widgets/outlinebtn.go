@@ -18,10 +18,7 @@ func OutlineButton(gtx layout.Context, th *material.Theme, btn *widget.Clickable
 		pointer.CursorPointer.Add(gtx.Ops)
 		return layout.Stack{}.Layout(gtx,
 			layout.Expanded(func(gtx layout.Context) layout.Dimensions {
-				bg := surface
-				if btn.Hovered() {
-					bg = theme.Mix(surface, outline, 0.18)
-				}
+				bg, _ := outlineButtonColors(outline, surface, btn.Hovered())
 				PaintPopupSurface(gtx, gtx.Constraints.Min, 4, bg, outline)
 				return layout.Dimensions{Size: gtx.Constraints.Min}
 			}),
@@ -29,11 +26,19 @@ func OutlineButton(gtx layout.Context, th *material.Theme, btn *widget.Clickable
 				return inset.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 					gtx.Constraints.Min = image.Point{}
 					lbl := material.Label(th, unit.Sp(12), txt)
-					lbl.Color = outline
+					_, lbl.Color = outlineButtonColors(outline, surface, btn.Hovered())
 					lbl.MaxLines = 1
 					return lbl.Layout(gtx)
 				})
 			}),
 		)
 	})
+}
+
+func outlineButtonColors(outline, surface color.NRGBA, hovered bool) (fill, text color.NRGBA) {
+	fill = surface
+	if hovered {
+		fill = theme.Mix(surface, outline, 0.18)
+	}
+	return fill, theme.Legible(outline, theme.TextContrast, surface, theme.Mix(surface, outline, 0.18))
 }

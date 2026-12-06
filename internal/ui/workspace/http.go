@@ -266,14 +266,38 @@ func (t *RequestTab) buildBody(ctx context.Context, env map[string]string) (io.R
 		if err != nil {
 			return nil, "", err
 		}
-		ct := mime.TypeByExtension(filepath.Ext(t.BinaryFilePath))
-		if ct == "" {
-			ct = "application/octet-stream"
-		}
-		return f, ct, nil
+		return f, binaryContentType(t.BinaryFilePath), nil
 	}
 
 	return strings.NewReader(renderRawBody(t.ReqEditor.Text(), env, currentRawBodyOpts())), "", nil
+}
+
+func binaryContentType(path string) string {
+	if ct := mime.TypeByExtension(filepath.Ext(path)); ct != "" {
+		return ct
+	}
+	return "application/octet-stream"
+}
+
+const multipartAutoContentType = "multipart/form-data; boundary=<generated>"
+
+func (t *RequestTab) contentTypeForced() bool {
+	return t.Method != MethodGraphQL && t.BodyType == model.BodyFormData
+}
+
+func (t *RequestTab) forcedContentType(ct string) string {
+	if t.contentTypeForced() {
+		return ct
+	}
+	return ""
+}
+
+func (t *RequestTab) headerOverridden(h *HeaderItem) bool {
+	return t.contentTypeForced() && !h.IsGenerated && strings.EqualFold(strings.TrimSpace(h.Key.Text()), "Content-Type")
+}
+
+func (t *RequestTab) pinnedAutoHeader(h *HeaderItem) bool {
+	return t.contentTypeForced() && strings.EqualFold(h.LastAutoKey, "Content-Type")
 }
 
 type rawBodyOpts struct {
@@ -429,12 +453,17 @@ func (t *RequestTab) planRequest(parent context.Context, env map[string]string) 
 		}
 		req.Header.Set(k, processTemplate(dh.Value, env))
 	}
-	if explicitContentType != "" {
-		req.Header.Set("Content-Type", explicitContentType)
+	if ct := t.forcedContentType(explicitContentType); ct != "" {
+		req.Header.Set("Content-Type", ct)
 	}
 	if t.suppressedAuto["user-agent"] && req.Header.Get("User-Agent") == "" {
 		req.Header.Set("User-Agent", "")
 	}
+	applyTransportSettings(req)
+	return plan, nil
+}
+
+func applyTransportSettings(req *http.Request) {
 	if ae := strings.TrimSpace(settings.AcceptEncoding); ae != "" && req.Header.Get("Accept-Encoding") == "" {
 		req.Header.Set("Accept-Encoding", ae)
 	}
@@ -444,7 +473,6 @@ func (t *RequestTab) planRequest(parent context.Context, env map[string]string) 
 			req.Header.Set("Connection", "close")
 		}
 	}
-	return plan, nil
 }
 
 func (t *RequestTab) drainAppendChan() {

@@ -38,6 +38,12 @@ var (
 	BtnPrimary     = color.NRGBA{R: 40, G: 110, B: 160, A: 100}
 	BtnPrimaryFg   = color.NRGBA{R: 204, G: 204, B: 204, A: 255}
 	DividerLight   = color.NRGBA{R: 255, G: 255, B: 255, A: 60}
+	AccentText     = Accent
+	DangerText     = Danger
+	CloseHoverFg   = color.NRGBA{R: 255, G: 255, B: 255, A: 255}
+	AccentMark     = Accent
+	FocusRing      = Accent
+	FocusRingInner = Bg
 	Transparent    = color.NRGBA{}
 	Syntax         SyntaxPalette
 	MethodGet      = MethodDark.Get
@@ -118,6 +124,7 @@ func MethodColor(method string) color.NRGBA {
 }
 
 func Apply(p Palette) {
+	p = Guard(p)
 	Bg = p.Bg
 	BgDark = p.BgDark
 	BgField = p.BgField
@@ -154,12 +161,95 @@ func Apply(p Palette) {
 	ScrollThumb = p.ScrollThumb
 	VarFound = p.VarFound
 	VarMissing = p.VarMissing
-	BtnPrimaryFg = p.Fg
-	BtnPrimary = ContrastBgFor(Composite(p.VarFound, p.Bg), p.Fg, 4.0)
 	DividerLight = p.DividerLight
 	Syntax = p.Syntax
 	if (Syntax.Plain == color.NRGBA{}) {
-		Syntax = DeriveSyntax(p)
+		Syntax = Guard(WithSyntax(p, DeriveSyntax(p))).Syntax
 	}
-	ApplyMethod(MethodFor(p.Bg))
+	applyDerived(p)
+}
+
+var (
+	editorScrollBase = color.NRGBA{R: 170, G: 170, B: 170, A: 255}
+	closeHoverFgBase = color.NRGBA{R: 255, G: 255, B: 255, A: 255}
+)
+
+func applyDerived(p Palette) {
+	BtnPrimaryFg = p.Fg
+	BtnPrimary = ContrastBgFor(Composite(p.VarFound, p.Bg), BtnPrimaryFg, TextContrast)
+	if ContrastRatio(BtnPrimaryFg, BtnPrimary) < TextContrast {
+		BtnPrimaryFg = Starkest(BtnPrimary)
+		BtnPrimary = ContrastBgFor(BtnPrimary, BtnPrimaryFg, TextContrast)
+	}
+
+	CloseHoverFg = closeHoverFgBase
+	if CloseHover.A != 0 && ContrastRatio(CloseHoverFg, CloseHover) < TextContrast {
+		CloseHoverFg = Starkest(CloseHover)
+		CloseHover = ContrastBgFor(CloseHover, CloseHoverFg, TextContrast)
+	}
+
+	chipSurfaces := append(p.EditorSurfaces(), Mix(p.Bg, p.BgField, 0.4))
+	VarFound = chipFill(p.VarFound, p.Fg, chipSurfaces)
+	VarMissing = chipFill(p.VarMissing, p.Fg, chipSurfaces)
+
+	links := p.LinkSurfaces()
+	AccentText = legibleOn(Accent, TextContrast, links)
+	DangerText = legibleOn(Danger, TextContrast, links)
+
+	rows := append(p.LinkSurfaces(), p.SelectedRowFills()...)
+	m := MethodFor(p.Bg)
+	for _, c := range []*color.NRGBA{&m.Get, &m.Post, &m.Put, &m.Delete, &m.Head, &m.Patch, &m.Options, &m.Query, &m.Fallback} {
+		*c = legibleOn(*c, TextContrast, rows)
+	}
+	ApplyMethod(m)
+
+	editors := p.EditorSurfaces()
+	EditorScroll = legibleOn(editorScrollBase, ThumbContrast, editors)
+
+	AccentMark = legibleOn(Accent, IconContrast, append(p.LinkSurfaces(), BtnPrimary))
+	FocusRing = AccentMark
+	FocusRingInner = Bg
+	if Accent.A != 0 && ContrastRatio(FocusRing, Accent) < IconContrast {
+		FocusRingInner = ContrastBgFor(Bg, Accent, IconContrast)
+	}
+}
+
+func legibleOn(c color.NRGBA, ratio float32, bgs []color.NRGBA) color.NRGBA {
+	if c.A == 0 || len(bgs) == 0 {
+		return c
+	}
+	return Legible(c, ratio, bgs...)
+}
+
+func chipFill(fill, text color.NRGBA, surfaces []color.NRGBA) color.NRGBA {
+	if fill.A == 0 || text.A == 0 {
+		return fill
+	}
+	readable := func(a uint8) bool {
+		c := fill
+		c.A = a
+		for _, bg := range surfaces {
+			if bg.A == 0 {
+				continue
+			}
+			if ContrastRatio(text, Composite(c, bg)) < TextContrast {
+				return false
+			}
+		}
+		return true
+	}
+	if readable(fill.A) || !readable(0) {
+		return fill
+	}
+	lo, hi := 0, int(fill.A)
+	for lo+1 < hi {
+		mid := (lo + hi) / 2
+		if readable(uint8(mid)) {
+			lo = mid
+		} else {
+			hi = mid
+		}
+	}
+	fill.A = uint8(lo)
+	return fill
 }

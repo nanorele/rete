@@ -827,7 +827,7 @@ func TestP4N5GraphQLAutoContentTypeMatchesWhatIsSent(t *testing.T) {
 
 func TestP4N6GraphQLAddHeaderFitsTheRows(t *testing.T) {
 	rig := newGQLRig(image.Pt(1000, 900))
-	rig.tab.ReqSubTab = reqSubAuth
+	rig.tab.ReqSubTab = reqSubParams
 	rig.tab.Headers = rig.tab.Headers[:0]
 	for i := 0; i < 6; i++ {
 		rig.tab.AddHeader("X-H"+itoa(i), "v")
@@ -838,7 +838,7 @@ func TestP4N6GraphQLAddHeaderFitsTheRows(t *testing.T) {
 	rig.frames(3)
 	rows := len(rig.tab.Headers)
 	if want := rows*28 + 4; rig.tab.HeadersAbsHeight < want {
-		t.Errorf("after + in the GraphQL Headers list the pane is %ddp for %d rows, want %ddp (it was sized for the HTTP Auth sub-tab)", rig.tab.HeadersAbsHeight, rows, want)
+		t.Errorf("after + in the GraphQL Headers list the pane is %ddp for %d rows, want %ddp (it was sized for the HTTP Params sub-tab)", rig.tab.HeadersAbsHeight, rows, want)
 	}
 }
 
@@ -1164,7 +1164,7 @@ func TestP4X5TextColoursAreOpaque(t *testing.T) {
 	if wsOpColor(ws.OpBinary) == wsOpColor(ws.OpText) {
 		t.Errorf("BIN and TEXT opcode labels share one colour")
 	}
-	if runStatusColor(200) != theme.MethodGet || runStatusColor(404) != theme.MethodPost || runStatusColor(500) != theme.Danger || runStatusColor(302) != theme.Accent {
+	if runStatusColor(200) != onPane(theme.MethodGet) || runStatusColor(404) != onPane(theme.MethodPost) || runStatusColor(500) != onPane(theme.Danger) || runStatusColor(302) != onPane(theme.Accent) {
 		t.Errorf("runner status colours differ from the MITM history list (2xx MethodGet, 3xx Accent, 4xx MethodPost, 5xx Danger)")
 	}
 }

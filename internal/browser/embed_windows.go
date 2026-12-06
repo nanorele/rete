@@ -58,6 +58,8 @@ var (
 	procDeleteObject        = gdi32.NewProc("DeleteObject")
 	procDeleteDC            = gdi32.NewProc("DeleteDC")
 	procGetStockObject      = gdi32.NewProc("GetStockObject")
+	procGetDeviceCaps       = gdi32.NewProc("GetDeviceCaps")
+	procGetAncestor         = user32.NewProc("GetAncestor")
 	procGetModuleHandleW    = windows.NewLazySystemDLL("kernel32.dll").NewProc("GetModuleHandleW")
 	hostClassOnce           sync.Once
 	hostClassName, _        = windows.UTF16PtrFromString("ReteWebHost")
@@ -235,11 +237,27 @@ func frameWidth(h uintptr) int {
 	if !ok {
 		return 0
 	}
-	dpi, _, _ := procGetDpiForWindow.Call(h)
-	if dpi == 0 {
-		dpi = 96
-	}
+	dpi := windowDPI(h)
 	return int((int64(r.Right-r.Left)*96 + int64(dpi)/2) / int64(dpi))
+}
+
+var dpiProc = procGetDpiForWindow
+
+func windowDPI(h uintptr) uintptr {
+	if dpiProc.Find() == nil {
+		if dpi, _, _ := dpiProc.Call(h); dpi != 0 {
+			return dpi
+		}
+	}
+	const logPixelsX = 88
+	if dc, _, _ := procGetDC.Call(h); dc != 0 {
+		dpi, _, _ := procGetDeviceCaps.Call(dc, logPixelsX)
+		_, _, _ = procReleaseDC.Call(h, dc)
+		if dpi != 0 {
+			return dpi
+		}
+	}
+	return 96
 }
 
 // frameTopInset is how far below the top of a Chromium frame the page starts,
@@ -250,10 +268,7 @@ func frameTopInset(h uintptr) (int, bool) {
 	if !ok {
 		return 0, false
 	}
-	dpi, _, _ := procGetDpiForWindow.Call(h)
-	if dpi == 0 {
-		dpi = 96
-	}
+	dpi := windowDPI(h)
 	return int(int64(in.Top) * 96 / int64(dpi)), true
 }
 
@@ -557,6 +572,10 @@ func (v *View) adopt(child, parent uintptr, hide bool) (unseen bool) {
 		// The container is hidden, or the window is: from here on nothing of
 		// it can be displayed, whatever the browser does to it next.
 		_, _, _ = procSetParent.Call(child, parent)
+		const gaParent = 1
+		if now, _, _ := procGetAncestor.Call(child, gaParent); now != parent {
+			Logf("a browser window (%#x) could not be moved into the application window", child)
+		}
 		style, _, _ = procGetWindowLongPtrW.Call(child, gwlStyle)
 		style &^= wsPopup | wsCaption | wsThickFrame | wsSysMenu | wsMinimizeBox | wsMaximizeBox
 		style |= wsChild | wsClipChildren | wsClipSiblings
@@ -715,10 +734,7 @@ func (v *View) popupOrigin() (left, top int) {
 	if !ok {
 		return 120, 120
 	}
-	scale := 1.0
-	if dpi, _, _ := procGetDpiForWindow.Call(v.host.Handle); dpi > 0 {
-		scale = float64(dpi) / 96
-	}
+	scale := float64(windowDPI(v.host.Handle)) / 96
 	return int(float64(r.Left)/scale) + 80, int(float64(r.Top)/scale) + 80
 }
 
@@ -1063,21 +1079,26 @@ func (v *View) SetBackground(c color.NRGBA) {
 	if released || container == 0 {
 		return
 	}
-	v.host.Run(func() {
-		backdropMu.Lock()
-		defer backdropMu.Unlock()
-		brush, _, _ := procCreateSolidBrush.Call(uintptr(c.R) | uintptr(c.G)<<8 | uintptr(c.B)<<16)
-		if brush == 0 {
-			return
-		}
-		// The brush belongs to the window class, so every view follows.
-		_, _, _ = procSetClassLongPtrW.Call(container, gclpHbrBackground, brush)
-		if backdropBrush != 0 {
-			_, _, _ = procDeleteObject.Call(backdropBrush)
-		}
-		backdropBrush, backdropColor = brush, c
-		_, _, _ = procInvalidateRect.Call(container, 0, 1)
-	})
+	v.host.Run(func() { applyBackdrop(container, c) })
+}
+
+func applyBackdrop(container uintptr, c color.NRGBA) {
+	backdropMu.Lock()
+	defer backdropMu.Unlock()
+	brush, _, _ := procCreateSolidBrush.Call(uintptr(c.R) | uintptr(c.G)<<8 | uintptr(c.B)<<16)
+	if brush == 0 {
+		return
+	}
+	// The brush belongs to the window class, so every view follows.
+	if prev, _, _ := procSetClassLongPtrW.Call(container, gclpHbrBackground, brush); prev == 0 {
+		_, _, _ = procDeleteObject.Call(brush)
+		return
+	}
+	if backdropBrush != 0 {
+		_, _, _ = procDeleteObject.Call(backdropBrush)
+	}
+	backdropBrush, backdropColor = brush, c
+	_, _, _ = procInvalidateRect.Call(container, 0, 1)
 }
 
 // Focus gives the keyboard to the page.

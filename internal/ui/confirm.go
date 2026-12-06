@@ -153,6 +153,23 @@ func layoutModal(gtx layout.Context, tag event.Tag, panel layout.Widget) {
 	op.Defer(gtx.Ops, macro.Stop())
 }
 
+func (ui *AppUI) takeModalFocus(gtx layout.Context) {
+	if ui.Flow != nil && gtx.Focused(ui.Flow) {
+		ui.refocusFlow = true
+	}
+	gtx.Execute(key.FocusCmd{})
+}
+
+func (ui *AppUI) restoreModalFocus(gtx layout.Context) {
+	if !ui.refocusFlow || ui.modalOpen() {
+		return
+	}
+	ui.refocusFlow = false
+	if ui.Flow != nil && ui.SidebarSection == "flows" && !ui.SettingsOpen && ui.EditingEnv == nil {
+		gtx.Execute(key.FocusCmd{Tag: ui.Flow})
+	}
+}
+
 func (ui *AppUI) layoutConfirm(gtx layout.Context) {
 	c := &ui.confirm
 	if !c.Open {
@@ -171,7 +188,7 @@ func (ui *AppUI) layoutConfirm(gtx layout.Context) {
 	}
 	if !c.focused {
 		c.focused = true
-		gtx.Execute(key.FocusCmd{})
+		ui.takeModalFocus(gtx)
 	}
 	layoutModal(gtx, &c.tag, ui.layoutConfirmPanel)
 }
