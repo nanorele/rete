@@ -56,7 +56,8 @@ func condHint(field string) string {
 
 func (s *UIState) secTLS() []layout.Widget {
 	ca := s.Proxy.CA()
-	installed := TrustInstalled()
+	installed := trustInstalledForFn(ca)
+	foreign := !installed && trustInstalledFn()
 
 	caState := "not installed"
 	if installed {
@@ -79,6 +80,15 @@ func (s *UIState) secTLS() []layout.Widget {
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					return switchRow(gtx, s.host.Theme, &s.DecryptSwitch, "Decrypt HTTPS (forward)")
 				}),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					if s.DecryptHint == "" || s.Proxy.CA() != nil {
+						s.DecryptHint = ""
+						return layout.Dimensions{}
+					}
+					lbl := material.Label(s.host.Theme, unit.Sp(10), s.DecryptHint)
+					lbl.Color = theme.Danger
+					return layout.Inset{Top: unit.Dp(4)}.Layout(gtx, lbl.Layout)
+				}),
 				layout.Rigid(vSpace(4)),
 				layout.Rigid(s.smallLabel("Terminate forward-mode TLS with the local CA to see request/response bodies. Reverse targets set TLS per-domain.")),
 			)
@@ -95,6 +105,9 @@ func (s *UIState) secTLS() []layout.Widget {
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
 						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+							if s.caBusy {
+								return btnFill(gtx, s.host.Theme, &s.GenCABtn, genLabel(ca), theme.Border, s.host.Theme.Fg, false)
+							}
 							return btnWide(gtx, s.host.Theme, &s.GenCABtn, genLabel(ca), widgets.IconShield, theme.Border, s.host.Theme.Fg)
 						}),
 						layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
@@ -105,6 +118,9 @@ func (s *UIState) secTLS() []layout.Widget {
 								bg = theme.Border
 								fg = theme.FgDim
 							}
+							if s.caBusy {
+								return btnFill(gtx, s.host.Theme, &s.InstallCABtn, "Install", theme.Border, s.host.Theme.Fg, false)
+							}
 							return btnWide(gtx, s.host.Theme, &s.InstallCABtn, "Install", nil, bg, fg)
 						}),
 					)
@@ -113,17 +129,25 @@ func (s *UIState) secTLS() []layout.Widget {
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
 						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-							return btn(gtx, s.host.Theme, &s.ExportPEMBtn, "Export PEM", nil, theme.Border, s.host.Theme.Fg, ca != nil)
+							return btnFill(gtx, s.host.Theme, &s.ExportPEMBtn, "Export PEM", theme.Border, s.host.Theme.Fg, ca != nil && !s.caBusy)
 						}),
 						layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
 						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-							return btn(gtx, s.host.Theme, &s.ExportDERBtn, "Export DER", nil, theme.Border, s.host.Theme.Fg, ca != nil)
-						}),
-						layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return btn(gtx, s.host.Theme, &s.RemoveCABtn, "Remove", nil, theme.Border, theme.Danger, installed)
+							return btnFill(gtx, s.host.Theme, &s.ExportDERBtn, "Export DER", theme.Border, s.host.Theme.Fg, ca != nil && !s.caBusy)
 						}),
 					)
+				}),
+				layout.Rigid(vSpace(6)),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return btnFill(gtx, s.host.Theme, &s.RemoveCABtn, "Remove", theme.Border, theme.Danger, (installed || foreign) && !s.caBusy)
+				}),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					if !foreign {
+						return layout.Dimensions{}
+					}
+					lbl := material.Label(s.host.Theme, unit.Sp(10), "A Rete CA that does not belong to this profile is in the Windows trust store. Remove deletes it.")
+					lbl.Color = theme.FgMuted
+					return layout.Inset{Top: unit.Dp(6)}.Layout(gtx, lbl.Layout)
 				}),
 				layout.Rigid(vSpace(6)),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -180,7 +204,6 @@ func (s *UIState) caStatusLine(gtx layout.Context, ca *CA, installed bool) layou
 		layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
 		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 			lbl := material.Label(s.host.Theme, unit.Sp(11), txt)
-			lbl.MaxLines = 1
 			return lbl.Layout(gtx)
 		}),
 	)
@@ -240,8 +263,8 @@ func (s *UIState) secIRules() []layout.Widget {
 							return cycleBtn(gtx, s.host.Theme, &s.IRuleOrBtn, opLabel)
 						}),
 						layout.Rigid(layout.Spacer{Width: unit.Dp(4)}.Layout),
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return cycleBtn(gtx, s.host.Theme, &s.IRuleFieldBtn, condFields[s.IRuleFieldSel])
+						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+							return btnFill(gtx, s.host.Theme, &s.IRuleFieldBtn, condFields[s.IRuleFieldSel], theme.Border, s.host.Theme.Fg, true)
 						}),
 					)
 				}),
@@ -290,10 +313,15 @@ func (s *UIState) secIRules() []layout.Widget {
 			}
 			return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return material.CheckBox(s.host.Theme, &r.Enable, "").Layout(gtx)
+					return checkBox(gtx, s.host.Theme, &r.Enable)
 				}),
+				layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
 				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-					lbl := material.Label(s.host.Theme, unit.Sp(11), strings.TrimSpace(op+" "+c.Field+" = "+c.Value))
+					rel := " = "
+					if c.Not {
+						rel = " ≠ "
+					}
+					lbl := material.Label(s.host.Theme, unit.Sp(11), strings.TrimSpace(op+" "+c.Field+rel+c.Value))
 					lbl.Font.Typeface = widgets.MonoTypeface
 					lbl.MaxLines = 1
 					lbl.Truncator = "…"
@@ -328,21 +356,18 @@ func (s *UIState) secMR() []layout.Widget {
 				layout.Rigid(s.fieldLabel("Add rule")),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-						layout.Rigid(s.inlineLabel("In", unit.Dp(58))),
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return cycleBtn(gtx, s.host.Theme, &s.MRTypeBtn, mrTypeVals[s.MRTypeSel])
+						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+							return btnFill(gtx, s.host.Theme, &s.MRTypeBtn, mrTypeVals[s.MRTypeSel], theme.Border, s.host.Theme.Fg, true)
 						}),
 						layout.Rigid(layout.Spacer{Width: unit.Dp(4)}.Layout),
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return cycleBtn(gtx, s.host.Theme, &s.MRAreaBtn, mrAreaVals[s.MRAreaSel])
-						}),
 						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-							return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, 0)}
-						}),
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return switchRow(gtx, s.host.Theme, &s.MRRegexSw, "regex")
+							return btnFill(gtx, s.host.Theme, &s.MRAreaBtn, mrAreaVals[s.MRAreaSel], theme.Border, s.host.Theme.Fg, true)
 						}),
 					)
+				}),
+				layout.Rigid(vSpace(6)),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return switchRow(gtx, s.host.Theme, &s.MRRegexSw, "regex")
 				}),
 				layout.Rigid(vSpace(6)),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -408,8 +433,9 @@ func (s *UIState) secMR() []layout.Widget {
 			}
 			return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return material.CheckBox(s.host.Theme, &r.Enable, "").Layout(gtx)
+					return checkBox(gtx, s.host.Theme, &r.Enable)
 				}),
+				layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
 				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -427,10 +453,10 @@ func (s *UIState) secMR() []layout.Widget {
 					)
 				}),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return iconBtn(gtx, s.host.Theme, &r.Up, widgets.IconExpandLess)
+					return iconBtnEnabled(gtx, s.host.Theme, &r.Up, widgets.IconExpandLess, i > 0)
 				}),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return iconBtn(gtx, s.host.Theme, &r.Down, widgets.IconExpandMore)
+					return iconBtnEnabled(gtx, s.host.Theme, &r.Down, widgets.IconExpandMore, i < len(mrs)-1)
 				}),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					return iconBtn(gtx, s.host.Theme, &r.Remove, widgets.IconDel)
@@ -462,13 +488,12 @@ func (s *UIState) secScope() []layout.Widget {
 				layout.Rigid(s.fieldLabel("Add scope rule")),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-						layout.Rigid(s.inlineLabel("Rule", unit.Dp(48))),
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return cycleBtn(gtx, s.host.Theme, &s.ScopeKindBtn, scopeKinds[s.ScopeKindSel])
+						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+							return btnFill(gtx, s.host.Theme, &s.ScopeKindBtn, scopeKinds[s.ScopeKindSel], theme.Border, s.host.Theme.Fg, true)
 						}),
 						layout.Rigid(layout.Spacer{Width: unit.Dp(4)}.Layout),
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return cycleBtn(gtx, s.host.Theme, &s.ScopeFieldBtn, scopeFields[s.ScopeFieldSel])
+						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+							return btnFill(gtx, s.host.Theme, &s.ScopeFieldBtn, scopeFields[s.ScopeFieldSel], theme.Border, s.host.Theme.Fg, true)
 						}),
 					)
 				}),
@@ -507,8 +532,9 @@ func (s *UIState) secScope() []layout.Widget {
 			}
 			return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return material.CheckBox(s.host.Theme, &r.Enable, "").Layout(gtx)
+					return checkBox(gtx, s.host.Theme, &r.Enable)
 				}),
+				layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					lbl := material.Label(s.host.Theme, unit.Sp(10), sc.Kind)
 					lbl.Color = col
@@ -537,7 +563,7 @@ func (s *UIState) secScope() []layout.Widget {
 func (s *UIState) importGuide(gtx layout.Context) layout.Dimensions {
 	path := CACertPath(MITMDir())
 	ffEnabled := FirefoxEnterpriseRootsEnabled()
-	winInstalled := TrustInstalled()
+	winInstalled := trustInstalledForFn(s.Proxy.CA())
 
 	return layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(6), Left: unit.Dp(10), Right: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return boxed(gtx, func(gtx layout.Context) layout.Dimensions {

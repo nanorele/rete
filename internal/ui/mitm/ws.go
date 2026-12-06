@@ -17,20 +17,22 @@ import (
 func (p *Proxy) interceptWebSocket(client *tls.Conn, br *bufio.Reader, host, port string, req *http.Request, flow *Flow) {
 	defer p.markEnded(flow)
 
-	dialCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	dialCtx, cancel := context.WithTimeout(p.ctx(), 15*time.Second)
 	raw, err := p.dialUpstream(dialCtx, "tcp", host, port)
 	cancel()
 	if err != nil {
 		p.Store.Update(flow, func() { flow.Error = "ws dial: " + err.Error(); flow.StatusCode = 502 })
 		return
 	}
+	p.trackConn(raw)
+	defer p.untrackConn(raw)
 	upstream := tls.Client(raw, &tls.Config{
 		ServerName: host,
 		RootCAs:    interceptDialRoots,
 		MinVersion: tls.VersionTLS12,
 		NextProtos: []string{"http/1.1"},
 	})
-	if err := upstream.HandshakeContext(context.Background()); err != nil {
+	if err := upstream.HandshakeContext(p.ctx()); err != nil {
 		_ = raw.Close()
 		p.Store.Update(flow, func() { flow.Error = "ws tls: " + err.Error(); flow.StatusCode = 502 })
 		return

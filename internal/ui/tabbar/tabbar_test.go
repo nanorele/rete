@@ -1360,3 +1360,22 @@ func TestOverflowMaxRows1_PlusButtonWithinFrame(t *testing.T) {
 		t.Errorf("visible row width %d exceeds maxWidth %d — the + button overflows the frame", got, maxWidth)
 	}
 }
+
+func TestLayout_WidthCacheFollowsTextScale(t *testing.T) {
+	th := newTestTheme()
+	s := NewStrip()
+	tab := workspace.NewRequestTab("text scale")
+	tabs := []*workspace.RequestTab{tab}
+	active := 0
+
+	gtx1 := makeGtx(2000, 200)
+	s.Layout(gtx1, th, &tabs, &active, false, 0, nil, nil)
+	w1 := s.widthCache[tab].width
+
+	gtx2 := makeGtx(2000, 200)
+	gtx2.Metric.PxPerSp = 1.5
+	s.Layout(gtx2, th, &tabs, &active, false, 0, nil, nil)
+	if w2 := s.widthCache[tab].width; w2 <= w1 {
+		t.Fatalf("tab width must be re-measured when the UI text size changes: %d -> %d", w1, w2)
+	}
+}

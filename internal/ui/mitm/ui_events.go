@@ -7,12 +7,19 @@ import (
 	"strings"
 	"time"
 
+	"rete/internal/ui/binview"
+
+	"github.com/nanorele/gio/io/event"
+	"github.com/nanorele/gio/io/key"
+	"github.com/nanorele/gio/io/pointer"
 	"github.com/nanorele/gio/layout"
+	"github.com/nanorele/gio/op"
 	"github.com/nanorele/gio/widget"
 )
 
 // handleEvents processes all module-level widget events once per frame.
 func (s *UIState) handleEvents(gtx layout.Context) {
+	s.pollPointer(gtx)
 	// Start / Stop.
 	for s.StartBtn.Clicked(gtx) {
 		switch {
@@ -40,14 +47,21 @@ func (s *UIState) handleEvents(gtx layout.Context) {
 		}
 	}
 	for s.ClearYesBtn.Clicked(gtx) {
-		s.Store.Clear()
-		s.Proxy.WS.Clear()
-		s.Selected = 0
-		s.WSSelected = 0
-		s.ClearConfirmOpen = false
+		s.clearAll()
 	}
 	for s.ClearNoBtn.Clicked(gtx) {
 		s.ClearConfirmOpen = false
+	}
+	if s.ClearConfirmOpen {
+		for {
+			ev, ok := gtx.Event(key.Filter{Name: key.NameReturn}, key.Filter{Name: key.NameEnter})
+			if !ok {
+				break
+			}
+			if ke, ok := ev.(key.Event); ok && ke.State == key.Press {
+				s.clearAll()
+			}
+		}
 	}
 
 	// View switcher.
@@ -65,6 +79,14 @@ func (s *UIState) handleEvents(gtx layout.Context) {
 	}
 	for s.FilterClr.Clicked(gtx) {
 		s.Filter.SetText("")
+	}
+	if s.menuView == "" {
+		s.menuView = s.View
+	}
+	if s.menuView != s.View {
+		s.menuView = s.View
+		s.CtxOpen = false
+		s.WSCtxOpen = false
 	}
 
 	// Inspector tabs / render modes / sections.
@@ -101,17 +123,25 @@ func (s *UIState) handleEvents(gtx layout.Context) {
 		s.SecTab = 3
 	}
 	for s.InspectorToggle.Clicked(gtx) {
-		s.InspectorCollapsed = !s.InspectorCollapsed
-		s.MarkDirty()
+		switch {
+		case s.narrow && s.InspectorCollapsed:
+			s.InspectorCollapsed = false
+			s.narrowInspector = true
+			s.MarkDirty()
+		case s.narrow:
+			s.narrowInspector = !s.narrowInspector
+		default:
+			s.InspectorCollapsed = !s.InspectorCollapsed
+			s.MarkDirty()
+		}
 	}
 	// Inspector action row (bus stubs) + copy.
 	for s.InspCopy.Clicked(gtx) {
-		if f := s.Store.FindByID(s.Selected); f != nil {
+		if f := s.inspectedFlow(); f != nil {
 			copyText(gtx, flowAsText(f, s.ActTab == 1))
 			s.StatusBanner = "Copied to clipboard"
 		}
 	}
-	s.handleSendBus(gtx)
 
 	// Manual interception.
 	if s.InterceptSwitch.Update(gtx) {
@@ -130,6 +160,28 @@ func (s *UIState) handleEvents(gtx layout.Context) {
 
 	// Row context menu + annotate.
 	s.handleContextEvents(gtx)
+}
+
+func (s *UIState) clearAll() {
+	s.Store.Clear()
+	s.Proxy.WS.Clear()
+	s.Selected = 0
+	s.WSSelected = 0
+	s.ClearConfirmOpen = false
+}
+
+func secondaryPress(gtx layout.Context, tag event.Tag) bool {
+	hit := false
+	for {
+		ev, ok := gtx.Event(pointer.Filter{Target: tag, Kinds: pointer.Press})
+		if !ok {
+			break
+		}
+		if pe, ok := ev.(pointer.Event); ok && pe.Kind == pointer.Press && pe.Buttons.Contain(pointer.ButtonSecondary) {
+			hit = true
+		}
+	}
+	return hit
 }
 
 // viewRowEvents polls the central-view list rows. Like the sidebar, these
@@ -152,34 +204,77 @@ func (s *UIState) viewRowEvents(gtx layout.Context) {
 		if s.HideNoiseSw.Update(gtx) {
 			// filter refresh only
 		}
-		flows := s.filteredFlows()
-		for len(s.RowClicks) < len(flows) {
-			s.RowClicks = append(s.RowClicks, &widget.Clickable{})
-		}
-		for len(s.RowMore) < len(flows) {
-			s.RowMore = append(s.RowMore, &widget.Clickable{})
-		}
-		for i := range flows {
-			for s.RowClicks[i].Clicked(gtx) {
-				s.Selected = flows[i].ID
+		clear(s.wsRowLive)
+		for id, w := range s.rowLive {
+			for w.Click.Clicked(gtx) {
+				s.Selected = id
 			}
-			for s.RowMore[i].Clicked(gtx) {
+			for w.More.Clicked(gtx) {
 				s.CtxOpen = true
-				s.CtxFlowID = flows[i].ID
+				s.CtxFlowID = id
+				s.CtxPos = s.LocalPtr
+			}
+			if secondaryPress(gtx, &w.ctx) {
+				s.CtxOpen = true
+				s.CtxFlowID = id
 				s.CtxPos = s.LocalPtr
 			}
 		}
 	case ViewWebSockets:
-		msgs := s.filteredWS()
-		for len(s.WSRowClk) < len(msgs) {
-			s.WSRowClk = append(s.WSRowClk, &widget.Clickable{})
-		}
-		for i := range msgs {
-			for s.WSRowClk[i].Clicked(gtx) {
-				s.WSSelected = msgs[i].ID
+		clear(s.rowLive)
+		for id, w := range s.wsRowLive {
+			for w.Click.Clicked(gtx) {
+				s.WSSelected = id
+			}
+			if secondaryPress(gtx, &w.ctx) {
+				s.WSCtxOpen = true
+				s.WSCtxID = id
+				s.CtxPos = s.LocalPtr
 			}
 		}
+	default:
+		clear(s.rowLive)
+		clear(s.wsRowLive)
 	}
+}
+
+func (s *UIState) flowRowWidgets(id uint64) *rowWidgets {
+	if s.rowNext == nil {
+		s.rowNext = make(map[uint64]*rowWidgets)
+	}
+	if w := s.rowNext[id]; w != nil {
+		return w
+	}
+	w := s.rowLive[id]
+	if w == nil {
+		w = &rowWidgets{}
+	}
+	s.rowNext[id] = w
+	return w
+}
+
+func (s *UIState) wsRowWidget(id uint64) *rowWidgets {
+	if s.wsRowNext == nil {
+		s.wsRowNext = make(map[uint64]*rowWidgets)
+	}
+	if w := s.wsRowNext[id]; w != nil {
+		return w
+	}
+	w := s.wsRowLive[id]
+	if w == nil {
+		w = &rowWidgets{}
+	}
+	s.wsRowNext[id] = w
+	return w
+}
+
+func resetRowSlots(slots []*widget.Clickable, n int) []*widget.Clickable {
+	if cap(slots) < n {
+		return make([]*widget.Clickable, n)
+	}
+	slots = slots[:n]
+	clear(slots)
+	return slots
 }
 
 // sidebarEvents processes zone-B (accordion) widget events. It MUST run
@@ -215,12 +310,14 @@ func (s *UIState) sidebarEvents(gtx layout.Context) {
 		if s.DecryptSwitch.Value {
 			if s.Proxy.CA() == nil {
 				s.DecryptSwitch.Value = false
-				s.CABanner = "Generate and install a CA before enabling HTTPS decryption"
+				s.DecryptHint = "Generate a CA below first: HTTPS decryption needs a root certificate."
 			} else {
+				s.DecryptHint = ""
 				s.Proxy.SetIntercept(true)
 				s.MarkDirty()
 			}
 		} else {
+			s.DecryptHint = ""
 			s.Proxy.SetIntercept(false)
 			s.MarkDirty()
 		}
@@ -234,6 +331,9 @@ func (s *UIState) sidebarEvents(gtx layout.Context) {
 
 func (s *UIState) targetsEvents(gtx layout.Context) {
 	for s.TargetAddBtn.Clicked(gtx) {
+		s.addTarget()
+	}
+	if editorSubmitted(gtx, &s.TargetInput) {
 		s.addTarget()
 	}
 	for _, t := range s.Proxy.Targets.Snapshot() {
@@ -281,8 +381,13 @@ func (s *UIState) targetsEvents(gtx layout.Context) {
 			s.Proxy.Targets.Update(t.Domain, func(tg *Target) { tg.UpstreamAddr = addr })
 			s.MarkDirty()
 		}
-		if ds := strings.TrimSpace(row.DelayInput.Text()); row.Expanded && ds != "" {
-			if ms, err := strconv.Atoi(ds); err == nil && time.Duration(ms)*time.Millisecond != t.Delay {
+		if row.Expanded && row.delaySeeded {
+			ds := strings.TrimSpace(row.DelayInput.Text())
+			ms, err := 0, error(nil)
+			if ds != "" {
+				ms, err = strconv.Atoi(ds)
+			}
+			if err == nil && ms >= 0 && time.Duration(ms)*time.Millisecond != t.Delay {
 				s.Proxy.Targets.Update(t.Domain, func(tg *Target) { tg.Delay = time.Duration(ms) * time.Millisecond })
 				s.MarkDirty()
 			}
@@ -302,8 +407,21 @@ func (s *UIState) iRulesEvents(gtx layout.Context) {
 		s.MarkDirty()
 	}
 	for s.IRulePresetImg.Clicked(gtx) {
-		s.Proxy.IRules.Add(s.IRulesActive, InterceptCond{Enabled: true, Field: CondFileType, Value: "js"})
-		s.Proxy.IRules.Add(s.IRulesActive, InterceptCond{Enabled: true, Or: true, Field: CondFileType, Value: "css"})
+		_, have := s.Proxy.IRules.Snapshot(s.IRulesActive)
+		for _, ext := range noiseExts {
+			ext = strings.TrimPrefix(ext, ".")
+			dup := false
+			for _, c := range have {
+				if c.Not && c.Field == CondFileType && strings.EqualFold(strings.TrimPrefix(c.Value, "."), ext) {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				s.Proxy.IRules.Add(s.IRulesActive, InterceptCond{Enabled: true, Not: true, Field: CondFileType, Value: ext})
+			}
+		}
+		s.Proxy.IRules.SetEnabled(s.IRulesActive, true)
 		s.MarkDirty()
 	}
 	for s.IRuleFieldBtn.Clicked(gtx) {
@@ -313,11 +431,10 @@ func (s *UIState) iRulesEvents(gtx layout.Context) {
 		s.IRuleOr = !s.IRuleOr
 	}
 	for s.IRuleAddBtn.Clicked(gtx) {
-		s.Proxy.IRules.Add(s.IRulesActive, InterceptCond{
-			Enabled: true, Or: s.IRuleOr, Field: condFields[s.IRuleFieldSel], Value: strings.TrimSpace(s.IRuleValInput.Text()),
-		})
-		s.IRuleValInput.SetText("")
-		s.MarkDirty()
+		s.addIRule()
+	}
+	if editorSubmitted(gtx, &s.IRuleValInput) {
+		s.addIRule()
 	}
 	_, conds := s.Proxy.IRules.Snapshot(s.IRulesActive)
 	for i := range conds {
@@ -337,6 +454,60 @@ func (s *UIState) iRulesEvents(gtx layout.Context) {
 	}
 }
 
+func (s *UIState) addIRule() {
+	field := condFields[s.IRuleFieldSel]
+	value := strings.TrimSpace(s.IRuleValInput.Text())
+	if value == "" && field != CondScope {
+		return
+	}
+	s.Proxy.IRules.Add(s.IRulesActive, InterceptCond{Enabled: true, Or: s.IRuleOr, Field: field, Value: value})
+	s.IRuleValInput.SetText("")
+	s.MarkDirty()
+}
+
+func editorSubmitted(gtx layout.Context, ed *widget.Editor) bool {
+	submitted := false
+	for {
+		ev, ok := ed.Update(gtx)
+		if !ok {
+			break
+		}
+		if _, ok := ev.(widget.SubmitEvent); ok {
+			submitted = true
+		}
+	}
+	return submitted
+}
+
+func (s *UIState) addMR() {
+	pattern := strings.TrimSpace(s.MRPatInput.Text())
+	if pattern == "" {
+		return
+	}
+	s.Proxy.MR.Add(MatchReplaceRule{
+		Enabled: true, Type: mrTypeVals[s.MRTypeSel], Area: mrAreaVals[s.MRAreaSel],
+		Pattern: pattern, Replacement: s.MRReplInput.Text(),
+		IsRegex: s.MRRegexSw.Value, Comment: s.MRCommInput.Text(),
+	})
+	s.MRPatInput.SetText("")
+	s.MRReplInput.SetText("")
+	s.MRCommInput.SetText("")
+	s.MarkDirty()
+}
+
+func (s *UIState) addScope() {
+	pattern := strings.TrimSpace(s.ScopePatInput.Text())
+	if pattern == "" {
+		return
+	}
+	s.Proxy.ScopeR.Add(ScopeRule{
+		Enabled: true, Kind: scopeKinds[s.ScopeKindSel], Field: scopeFields[s.ScopeFieldSel],
+		Pattern: pattern,
+	})
+	s.ScopePatInput.SetText("")
+	s.MarkDirty()
+}
+
 func (s *UIState) mrEvents(gtx layout.Context) {
 	for s.MRTypeBtn.Clicked(gtx) {
 		s.MRTypeSel = (s.MRTypeSel + 1) % len(mrTypeVals)
@@ -344,22 +515,16 @@ func (s *UIState) mrEvents(gtx layout.Context) {
 	for s.MRAreaBtn.Clicked(gtx) {
 		s.MRAreaSel = (s.MRAreaSel + 1) % len(mrAreaVals)
 	}
-	for s.MRAddBtn.Clicked(gtx) {
-		pattern := strings.TrimSpace(s.MRPatInput.Text())
-		if pattern == "" {
-			continue
-		}
-		s.Proxy.MR.Add(MatchReplaceRule{
-			Enabled: true, Type: mrTypeVals[s.MRTypeSel], Area: mrAreaVals[s.MRAreaSel],
-			Pattern: pattern, Replacement: s.MRReplInput.Text(),
-			IsRegex: s.MRRegexSw.Value, Comment: s.MRCommInput.Text(),
-		})
-		s.MRPatInput.SetText("")
-		s.MRReplInput.SetText("")
-		s.MRCommInput.SetText("")
-		s.MarkDirty()
-	}
 	s.MRRegexSw.Update(gtx)
+	for s.MRAddBtn.Clicked(gtx) {
+		s.addMR()
+	}
+	submitted := editorSubmitted(gtx, &s.MRPatInput)
+	submitted = editorSubmitted(gtx, &s.MRReplInput) || submitted
+	submitted = editorSubmitted(gtx, &s.MRCommInput) || submitted
+	if submitted {
+		s.addMR()
+	}
 	for s.MRPresetCSP.Clicked(gtx) {
 		for _, h := range []string{"Content-Security-Policy", "X-Frame-Options"} {
 			s.Proxy.MR.Add(MatchReplaceRule{Enabled: true, Type: MRResponse, Area: MRHeader, Pattern: h, Replacement: "", Comment: "strip security header"})
@@ -400,12 +565,10 @@ func (s *UIState) scopeEvents(gtx layout.Context) {
 		s.ScopeFieldSel = (s.ScopeFieldSel + 1) % len(scopeFields)
 	}
 	for s.ScopeAddBtn.Clicked(gtx) {
-		s.Proxy.ScopeR.Add(ScopeRule{
-			Enabled: true, Kind: scopeKinds[s.ScopeKindSel], Field: scopeFields[s.ScopeFieldSel],
-			Pattern: strings.TrimSpace(s.ScopePatInput.Text()),
-		})
-		s.ScopePatInput.SetText("")
-		s.MarkDirty()
+		s.addScope()
+	}
+	if editorSubmitted(gtx, &s.ScopePatInput) {
+		s.addScope()
 	}
 	scopes := s.Proxy.ScopeR.Snapshot()
 	for i := range scopes {
@@ -426,47 +589,48 @@ func (s *UIState) scopeEvents(gtx layout.Context) {
 }
 
 func (s *UIState) handleCAEvents(gtx layout.Context) {
+	s.drainCAJobs()
 	for s.GenCABtn.Clicked(gtx) {
-		ca, err := GenerateCA()
-		if err != nil {
-			s.CABanner = "Generate failed: " + err.Error()
-		} else if err := ca.Save(MITMDir()); err != nil {
-			s.CABanner = "Save failed: " + err.Error()
-		} else {
-			s.Proxy.SetCA(ca)
-			s.CABanner = "CA generated • " + ca.Fingerprint()
+		if s.caBusy {
+			continue
 		}
+		dir := MITMDir()
+		s.startCAJob("Generating CA…", func() caJobResult { return generateCAJob(dir) })
 	}
 	for s.InstallCABtn.Clicked(gtx) {
 		ca := s.Proxy.CA()
 		switch {
+		case s.caBusy:
 		case ca == nil:
 			s.CABanner = "Generate a CA first"
-		case !IsAdmin():
+		case !isAdminFn():
 			s.host.Elevate(&s.CABanner, "--mitm-install-ca")
 		default:
-			if err := InstallTrust(CACertPath(MITMDir())); err != nil {
-				s.CABanner = "Install failed: " + err.Error()
-			} else {
-				s.CABanner = "CA installed into Windows trust • Firefox needs manual import — see \"Import guide\""
-				s.HelpOpen = true
-			}
+			path := CACertPath(MITMDir())
+			s.startCAJob("Installing CA…", func() caJobResult {
+				return installTrustJob(path, "CA installed into Windows trust • Firefox needs manual import — see \"Import guide\"")
+			})
 		}
 	}
 	for s.RemoveCABtn.Clicked(gtx) {
-		if !IsAdmin() {
+		switch {
+		case s.caBusy:
+		case !s.caRemovable():
+		case !isAdminFn():
 			s.host.Elevate(&s.CABanner, "--mitm-remove-ca")
-		} else if err := UninstallTrust(); err != nil {
-			s.CABanner = "Remove failed: " + err.Error()
-		} else {
-			s.CABanner = "CA removed from trust store"
+		default:
+			s.startCAJob("Removing CA…", func() caJobResult { return removeTrustJob("CA removed from trust store") })
 		}
 	}
 	for s.ExportPEMBtn.Clicked(gtx) {
-		s.exportCA(false)
+		if !s.caBusy {
+			s.exportCA(false)
+		}
 	}
 	for s.ExportDERBtn.Clicked(gtx) {
-		s.exportCA(true)
+		if !s.caBusy {
+			s.exportCA(true)
+		}
 	}
 	for s.HelpBtn.Clicked(gtx) {
 		s.HelpOpen = !s.HelpOpen
@@ -480,6 +644,10 @@ func (s *UIState) handleCAEvents(gtx layout.Context) {
 		copyText(gtx, CACertPath(MITMDir()))
 		s.CABanner = "Path copied to clipboard"
 	}
+}
+
+func (s *UIState) caRemovable() bool {
+	return trustInstalledForFn(s.Proxy.CA()) || trustInstalledFn()
 }
 
 func (s *UIState) exportCA(der bool) {
@@ -505,35 +673,28 @@ func (s *UIState) exportCA(der bool) {
 	_ = RevealInExplorer(path)
 }
 
-// handleSendBus wires the "Send to X" action buttons (shared bus stubs).
-func (s *UIState) handleSendBus(gtx layout.Context) {
-	for s.InspSendRepeater.Clicked(gtx) {
-		s.StatusBanner = "Sent to Repeater (bus)"
-	}
-	for s.InspSendIntruder.Clicked(gtx) {
-		s.StatusBanner = "Sent to Intruder (bus)"
-	}
-	for s.InspSendComparer.Clicked(gtx) {
-		s.StatusBanner = "Sent to Comparer (bus)"
-	}
-	for s.InspSendDecoder.Clicked(gtx) {
-		s.StatusBanner = "Sent to Decoder (bus)"
-	}
-}
-
 // handleInterceptDecisions processes Forward/Drop on the head of the queue.
 func (s *UIState) handleInterceptDecisions(gtx layout.Context) {
 	q := s.Proxy.Manual.Queue()
 	if len(q) == 0 {
+		for s.ForwardBtn.Clicked(gtx) {
+		}
+		for s.DropBtn.Clicked(gtx) {
+		}
 		return
 	}
 	head := q[0]
 	for s.ForwardBtn.Clicked(gtx) {
-		edited := []byte(s.HeldEditor.Text())
-		s.Proxy.Manual.Forward(head.ID, edited)
+		if s.HeldEditorFor != head.ID {
+			continue
+		}
+		s.Proxy.Manual.Forward(head.ID, heldEdited(s.HeldEditor.Text(), s.heldLoaded, s.heldTail))
 		s.HeldEditorFor = 0
 	}
 	for s.DropBtn.Clicked(gtx) {
+		if s.HeldEditorFor != head.ID {
+			continue
+		}
 		s.Proxy.Manual.Drop(head.ID)
 		s.HeldEditorFor = 0
 	}
@@ -562,14 +723,6 @@ func (s *UIState) handleContextEvents(gtx layout.Context) {
 		}
 		s.CtxOpen = false
 	}
-	for s.CtxRepeat.Clicked(gtx) {
-		s.StatusBanner = "Repeat request (bus)"
-		s.CtxOpen = false
-	}
-	for s.CtxToRepeater.Clicked(gtx) {
-		s.StatusBanner = "Sent to Repeater (bus)"
-		s.CtxOpen = false
-	}
 	for s.CtxAddScope.Clicked(gtx) {
 		if f := s.Store.FindByID(s.CtxFlowID); f != nil && f.Host != "" {
 			s.Proxy.ScopeR.Add(ScopeRule{Enabled: true, Kind: ScopeInclude, Field: "host", Pattern: f.Host})
@@ -587,6 +740,7 @@ func (s *UIState) handleContextEvents(gtx layout.Context) {
 	}
 	for s.CtxAnnotate.Clicked(gtx) {
 		s.AnnotateOpen = true
+		s.annotateFocus = true
 		s.AnnotateFlowID = s.CtxFlowID
 		if f := s.Store.FindByID(s.CtxFlowID); f != nil {
 			s.AnnotateComment.SetText(f.Comment)
@@ -599,11 +753,36 @@ func (s *UIState) handleContextEvents(gtx layout.Context) {
 			s.Store.SetAnnotation(s.AnnotateFlowID, colors[i], s.AnnotateComment.Text())
 		}
 	}
+	save := false
 	for s.AnnotateSave.Clicked(gtx) {
+		save = true
+	}
+	if s.AnnotateOpen && editorSubmitted(gtx, &s.AnnotateComment) {
+		save = true
+	}
+	if save {
 		if f := s.Store.FindByID(s.AnnotateFlowID); f != nil {
 			s.Store.SetAnnotation(s.AnnotateFlowID, f.Highlight, s.AnnotateComment.Text())
 		}
 		s.AnnotateOpen = false
+	}
+	for s.WSCtxCopyMsg.Clicked(gtx) {
+		if m := s.Proxy.WS.FindByID(s.WSCtxID); m != nil {
+			if wsPayloadBinary(m) {
+				copyText(gtx, binview.Format(m.Payload, binview.ModeHexDump))
+			} else {
+				copyText(gtx, string(m.Payload))
+			}
+			s.StatusBanner = "Message copied"
+		}
+		s.WSCtxOpen = false
+	}
+	for s.WSCtxCopyURL.Clicked(gtx) {
+		if m := s.Proxy.WS.FindByID(s.WSCtxID); m != nil {
+			copyText(gtx, m.URL)
+			s.StatusBanner = "URL copied"
+		}
+		s.WSCtxOpen = false
 	}
 }
 
@@ -611,17 +790,20 @@ func (s *UIState) handleContextEvents(gtx layout.Context) {
 // Config persistence (debounced)
 // ---------------------------------------------------------------------------
 
-func (s *UIState) flushConfig() {
+func (s *UIState) flushConfig(gtx layout.Context) {
 	if s.Dirty() {
 		s.saveAt = time.Now()
 		s.savePending = true
 	}
-	if s.savePending && time.Since(s.saveAt) > 500*time.Millisecond {
+	if !s.savePending {
+		return
+	}
+	left := 500*time.Millisecond - time.Since(s.saveAt)
+	if left < 0 {
 		s.savePending = false
 		cfg := s.SnapshotConfig()
 		go func() { _ = SaveConfig(cfg) }()
-	} else if s.savePending && s.host.Window != nil {
-		win := s.host.Window
-		time.AfterFunc(520*time.Millisecond, func() { win.Invalidate() })
+		return
 	}
+	gtx.Execute(op.InvalidateCmd{At: gtx.Now.Add(left + 20*time.Millisecond)})
 }

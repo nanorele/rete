@@ -182,10 +182,26 @@ func LineMetrics(gtx layout.Context, th *material.Theme, textSize unit.Sp) (int,
 }
 
 type VarHoverState struct {
-	Name   string
-	Pos    f32.Point
-	Editor any
-	Range  struct{ Start, End int }
+	Name    string
+	Pos     f32.Point
+	Editor  any
+	Range   struct{ Start, End int }
+	Tracked bool
+}
+
+var varHoverSeen bool
+
+func ConfirmVarHover(editor any, start int) {
+	if h := GlobalVarHover; h != nil && h.Editor == editor && h.Range.Start == start {
+		varHoverSeen = true
+	}
+}
+
+func SweepVarHover() {
+	if h := GlobalVarHover; h != nil && h.Tracked && !varHoverSeen {
+		GlobalVarHover = nil
+	}
+	varHoverSeen = false
 }
 
 type VarClickTag struct {
@@ -269,6 +285,7 @@ func HandleFieldFallbackClick(gtx layout.Context, th *material.Theme, ed *widget
 var GlobalVarClick *VarHoverState
 var GlobalVarHover *VarHoverState
 var GlobalPointerPos f32.Point
+var GlobalWindowSize image.Point
 
 type hScrollState struct {
 	scroller      gesture.Scroll
@@ -607,10 +624,11 @@ func TextFieldOverlayBg(gtx layout.Context, th *material.Theme, ed *widget.Edito
 					originX := GlobalPointerPos.X - pe.Position.X
 					originY := GlobalPointerPos.Y - pe.Position.Y
 					GlobalVarHover = &VarHoverState{
-						Name:   vr.name,
-						Pos:    f32.Pt(originX+float32(vrLocal.Min.X), originY+float32(vrLocal.Max.Y)),
-						Editor: ed,
-						Range:  struct{ Start, End int }{vr.start, vr.end},
+						Name:    vr.name,
+						Pos:     f32.Pt(originX+float32(vrLocal.Min.X), originY+float32(vrLocal.Max.Y)),
+						Editor:  ed,
+						Range:   struct{ Start, End int }{vr.start, vr.end},
+						Tracked: true,
 					}
 				case pointer.Leave:
 					if GlobalVarHover != nil &&
@@ -620,6 +638,7 @@ func TextFieldOverlayBg(gtx layout.Context, th *material.Theme, ed *widget.Edito
 					}
 				}
 			}
+			ConfirmVarHover(ed, vr.start)
 			stack.Pop()
 		}
 		callClick := macroClick.Stop()
@@ -813,10 +832,11 @@ func TextField(gtx layout.Context, th *material.Theme, ed *widget.Editor, hint s
 					originX := GlobalPointerPos.X - pe.Position.X
 					originY := GlobalPointerPos.Y - pe.Position.Y
 					GlobalVarHover = &VarHoverState{
-						Name:   vr.name,
-						Pos:    f32.Pt(originX+float32(vrLocal.Min.X), originY+float32(vrLocal.Max.Y)),
-						Editor: ed,
-						Range:  struct{ Start, End int }{vr.start, vr.end},
+						Name:    vr.name,
+						Pos:     f32.Pt(originX+float32(vrLocal.Min.X), originY+float32(vrLocal.Max.Y)),
+						Editor:  ed,
+						Range:   struct{ Start, End int }{vr.start, vr.end},
+						Tracked: true,
 					}
 				case pointer.Leave:
 					if GlobalVarHover != nil &&
@@ -826,6 +846,7 @@ func TextField(gtx layout.Context, th *material.Theme, ed *widget.Editor, hint s
 					}
 				}
 			}
+			ConfirmVarHover(ed, vr.start)
 			stack.Pop()
 		}
 		callClick := macroClick.Stop()
@@ -1023,14 +1044,16 @@ func DrawHScrollbar(gtx layout.Context, ed *widget.Editor, contentW, scrollX int
 		hitY = boxSize.Y - hitH
 	}
 	state := GetHScroll(ed)
-	state.barHitRect = image.Rect(padX, hitY, padX+trackW, hitY+hitH)
+	fade := state.fade.Value()
+	if fade <= 0 && !state.thumbDrag.Dragging() {
+		return
+	}
+	state.barHitRect = image.Rect(padX+posOffset, hitY, padX+posOffset+thumbW, hitY+hitH)
 	state.barHitOK = true
 	hitClip := clip.Rect(state.barHitRect).Push(gtx.Ops)
 	pointer.CursorPointer.Add(gtx.Ops)
 	state.thumbDrag.Add(gtx.Ops)
 	hitClip.Pop()
-
-	fade := state.fade.Value()
 	if fade <= 0 {
 		return
 	}
@@ -1075,6 +1098,26 @@ func SquareBtnSized(gtx layout.Context, clk *widget.Clickable, ic *widget.Icon, 
 
 func init() {
 	widget.WordSeparator = IsSeparator
+	widget.FocusRing = PaintFocusRing
+}
+
+func PaintFocusRing(gtx layout.Context, sz image.Point) {
+	w := gtx.Dp(unit.Dp(1))
+	if w < 1 {
+		w = 1
+	}
+	if sz.X <= 4*w || sz.Y <= 4*w {
+		return
+	}
+	ring := func(inset int, col color.NRGBA) {
+		r := image.Rectangle{Min: image.Pt(inset, inset), Max: image.Pt(sz.X-inset, sz.Y-inset)}
+		paint.FillShape(gtx.Ops, col, clip.Rect{Min: r.Min, Max: image.Pt(r.Max.X, r.Min.Y+w)}.Op())
+		paint.FillShape(gtx.Ops, col, clip.Rect{Min: image.Pt(r.Min.X, r.Max.Y-w), Max: r.Max}.Op())
+		paint.FillShape(gtx.Ops, col, clip.Rect{Min: r.Min, Max: image.Pt(r.Min.X+w, r.Max.Y)}.Op())
+		paint.FillShape(gtx.Ops, col, clip.Rect{Min: image.Pt(r.Max.X-w, r.Min.Y), Max: r.Max}.Op())
+	}
+	ring(0, theme.Accent)
+	ring(w, theme.Bg)
 }
 
 const wordSeparators = "`~!@#$%^&*()-=+[{]}\\|;:'\",.<>/?"
@@ -1143,18 +1186,37 @@ func MoveWord(s string, pos int, dir int) int {
 }
 
 func HandleEditorShortcuts(gtx layout.Context, ed *widget.Editor) {
-	for {
-		ev, ok := gtx.Event(
-			key.Filter{Focus: ed, Name: key.NameLeftArrow, Required: key.ModShortcut, Optional: key.ModShift},
-			key.Filter{Focus: ed, Name: key.NameRightArrow, Required: key.ModShortcut, Optional: key.ModShift},
-			key.Filter{Focus: ed, Name: key.NameDeleteBackward, Required: key.ModShortcut},
-			key.Filter{Focus: ed, Name: key.NameDeleteForward, Required: key.ModShortcut},
+	filters := []event.Filter{
+		key.Filter{Focus: ed, Name: key.NameLeftArrow, Required: key.ModShortcut, Optional: key.ModShift},
+		key.Filter{Focus: ed, Name: key.NameRightArrow, Required: key.ModShortcut, Optional: key.ModShift},
+		key.Filter{Focus: ed, Name: key.NameDeleteBackward, Required: key.ModShortcut},
+		key.Filter{Focus: ed, Name: key.NameDeleteForward, Required: key.ModShortcut},
+	}
+	if ed.SingleLine {
+		filters = append(filters,
+			key.Filter{Focus: ed, Name: key.NameReturn, Required: key.ModShift},
+			key.Filter{Focus: ed, Name: key.NameEnter, Required: key.ModShift},
 		)
+		if !ed.Submit {
+			filters = append(filters,
+				key.Filter{Focus: ed, Name: key.NameReturn},
+				key.Filter{Focus: ed, Name: key.NameEnter},
+			)
+		}
+	}
+	for {
+		ev, ok := gtx.Event(filters...)
 		if !ok {
 			break
 		}
 		e, ok := ev.(key.Event)
 		if !ok || e.State != key.Press {
+			continue
+		}
+		if e.Name == key.NameReturn || e.Name == key.NameEnter {
+			continue
+		}
+		if ed.ReadOnly && (e.Name == key.NameDeleteBackward || e.Name == key.NameDeleteForward) {
 			continue
 		}
 

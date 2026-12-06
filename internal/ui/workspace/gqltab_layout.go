@@ -140,7 +140,7 @@ func (t *RequestTab) layoutGraphQLComposerPane(gtx layout.Context, th *material.
 					t.HeadersAbsHeight = 120
 				}
 				if t.FitHeaders {
-					if fit := t.headersFitDp(t.Headers); fit > t.HeadersAbsHeight {
+					if fit := t.kvFitDp(len(t.Headers)); fit > t.HeadersAbsHeight {
 						t.HeadersAbsHeight = fit
 					}
 					t.FitHeaders = false
@@ -206,10 +206,12 @@ func (t *RequestTab) layoutGraphQLHeadersHeader(gtx layout.Context, th *material
 	return t.paneHeaderRow(gtx, func(gtx layout.Context) layout.Dimensions {
 		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					lbl := widgets.MonoLabel(th, unit.Sp(12), "Headers")
-					lbl.Font.Weight = font.Bold
-					return lbl.Layout(gtx)
+				return paneToggleLabel(gtx, &t.HeadersLabel, &t.ViewGeneratedBtn, func(gtx layout.Context) layout.Dimensions {
+					return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						lbl := widgets.MonoLabel(th, unit.Sp(12), "Headers")
+						lbl.Font.Weight = font.Bold
+						return lbl.Layout(gtx)
+					})
 				})
 			}),
 			layout.Flexed(1, layout.Spacer{Width: unit.Dp(1)}.Layout),
@@ -217,7 +219,7 @@ func (t *RequestTab) layoutGraphQLHeadersHeader(gtx layout.Context, th *material
 				return widgets.SquareBtn(gtx, &t.AddHeaderBtn, widgets.IconAdd, th)
 			}),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return collapseChevron(gtx, th, &t.ViewGeneratedBtn, !t.HeadersExpanded)
+				return linkedChevron(gtx, th, &t.ViewGeneratedBtn, &t.HeadersLabel, !t.HeadersExpanded)
 			}),
 		)
 	})
@@ -240,13 +242,16 @@ func (t *RequestTab) layoutGraphQLHeadersList(gtx layout.Context, th *material.T
 		})
 	}
 	minKey := widgets.KVKeysMinWidth(gtx, th, &t.KeyWidths, len(t.Headers), func(i int) *widget.Editor { return &t.Headers[i].Key })
+	anyDrag := t.kvDragPrepass(gtx, t.Headers, minKey)
 	return layout.UniformInset(unit.Dp(4)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return widgets.VScrollList(gtx, th, &t.HeadersList, len(t.Headers), func(gtx layout.Context, i int) layout.Dimensions {
 			hd := t.Headers[i]
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					return layout.Inset{Top: unit.Dp(1), Left: unit.Dp(1), Right: unit.Dp(1)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-						return widgets.KVRow(gtx, th, &hd.Key, &hd.Value, &hd.DelBtn, &t.HeaderKeyW, &hd.SplitDrag, &hd.splitLastX, &t.HeaderKeyBelowMin, minKey, env, &hd.RowHover, &hd.RowFade)
+						t.kvRowW = gtx.Constraints.Max.X
+						return widgets.KVRow(gtx, th, &hd.Key, &hd.Value, &hd.DelBtn, &t.HeaderKeyW, &hd.SplitDrag, &hd.splitLastX, &t.HeaderKeyBelowMin, minKey, env, &hd.RowHover, &hd.RowFade,
+							kvRowLine(gtx, i, len(t.Headers), anyDrag))
 					})
 				}),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -287,7 +292,16 @@ func (t *RequestTab) layoutGraphQLQueryVars(gtx layout.Context, th *material.The
 			released = true
 		}
 	}
-	const minR, maxR = 0.15, 0.85
+	minR, maxR := float32(0.15), float32(0.85)
+	if flexExtent > 0 {
+		paneMin := float32(t.headersRowPx(gtx) + gtx.Dp(unit.Dp(1)) + gtx.Dp(unit.Dp(20)))
+		if r := paneMin / flexExtent; r > minR {
+			minR, maxR = r, 1-r
+		}
+		if minR > maxR {
+			minR, maxR = 0.5, 0.5
+		}
+	}
 	if g.VarsSplitRatio < minR {
 		g.VarsSplitRatio = minR
 	}
@@ -315,7 +329,7 @@ func (t *RequestTab) layoutGraphQLQueryVars(gtx layout.Context, th *material.The
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Flexed(g.VarsSplitRatio, func(gtx layout.Context) layout.Dimensions {
 			g.varsPaneRec = gtx.Constraints.Max.Y
-			d := t.gqlEditorPanel(gtx, th, "Query", &g.Query, &g.QueryCopyBtn, "query { ... }")
+			d := t.gqlEditorPanel(gtx, th, "Query", &g.Query, &g.QueryBox, &g.QueryCopyBtn, "query { ... }")
 			g.varsDrawn = d.Size.Y
 			return d
 		}),
@@ -336,12 +350,12 @@ func (t *RequestTab) layoutGraphQLQueryVars(gtx layout.Context, th *material.The
 		}),
 		layout.Flexed(1-g.VarsSplitRatio, func(gtx layout.Context) layout.Dimensions {
 			g.varsSecRec = gtx.Constraints.Max.Y
-			return t.gqlEditorPanel(gtx, th, "Variables (JSON)", &g.Variables, &g.VarsCopyBtn, "{ }")
+			return t.gqlEditorPanel(gtx, th, "Variables (JSON)", &g.Variables, &g.VarsBox, &g.VarsCopyBtn, "{ }")
 		}),
 	)
 }
 
-func (t *RequestTab) gqlEditorPanel(gtx layout.Context, th *material.Theme, title string, ed *widget.Editor, copyBtn *widget.Clickable, hint string) layout.Dimensions {
+func (t *RequestTab) gqlEditorPanel(gtx layout.Context, th *material.Theme, title string, ed *widget.Editor, box *editorBox, copyBtn *widget.Clickable, hint string) layout.Dimensions {
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return t.paneHeaderRow(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -370,12 +384,13 @@ func (t *RequestTab) gqlEditorPanel(gtx layout.Context, th *material.Theme, titl
 			gtx.Constraints.Min = image.Pt(inner.Dx(), inner.Dy())
 			gtx.Constraints.Max = gtx.Constraints.Min
 			op.Offset(image.Pt(bdr, 0)).Add(gtx.Ops)
-			return layout.UniformInset(unit.Dp(6)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			return box.layout(gtx, ed, unit.Dp(6), func(gtx layout.Context) layout.Dimensions {
 				e := material.Editor(th, ed, hint)
 				e.TextSize = unit.Sp(12)
 				e.HintColor = theme.FgMuted
 				e.Font.Typeface = widgets.MonoTypeface
 				widgets.HandleEditorShortcuts(gtx, ed)
+				widgets.HandleEditorTab(gtx, ed)
 				return e.Layout(gtx)
 			})
 		}),
@@ -392,7 +407,9 @@ func (t *RequestTab) layoutGraphQLResponsePane(gtx layout.Context, th *material.
 							gtx.Constraints.Min.Y = 0
 							return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 								statusText := t.Status
-								if t.isRequesting {
+								if t.RunOpen {
+									statusText = t.runnerStatusText()
+								} else if t.isRequesting {
 									if dl := t.downloadedBytes.Load(); dl > 0 {
 										statusText = "Downloading... " + formatSize(dl)
 									}
@@ -405,12 +422,21 @@ func (t *RequestTab) layoutGraphQLResponsePane(gtx layout.Context, th *material.
 							})
 						}),
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							if t.RunOpen {
+								return layout.Dimensions{}
+							}
 							return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-									return widgets.SquareBtn(gtx, &t.SearchBtn, widgets.IconSearch, th)
+									if !isErrorStatus(t.Status) {
+										return layout.Dimensions{}
+									}
+									return toggleSquareBtn(gtx, &t.ErrDetailsBtn, errDetailsIcon(t.ErrDetailsOpen), th, t.ErrDetailsOpen)
 								}),
 								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-									return widgets.SquareBtn(gtx, &t.WrapBtn, iconWrap, th)
+									return toggleSquareBtn(gtx, &t.SearchBtn, widgets.IconSearch, th, t.RespSearch.Open)
+								}),
+								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+									return toggleSquareBtn(gtx, &t.WrapBtn, iconWrap, th, t.WrapEnabled)
 								}),
 								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 									return widgets.SquareBtn(gtx, &t.CopyBtn, iconCopy, th)
@@ -423,6 +449,9 @@ func (t *RequestTab) layoutGraphQLResponsePane(gtx layout.Context, th *material.
 				return d
 			}),
 			layout.Rigid(wsHLine),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return t.layoutErrorDetails(gtx, th)
+			}),
 			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 				return layout.Stack{}.Layout(gtx,
 					layout.Expanded(func(gtx layout.Context) layout.Dimensions {
@@ -432,6 +461,9 @@ func (t *RequestTab) layoutGraphQLResponsePane(gtx layout.Context, th *material.
 						return t.layoutSearchOverlay(gtx, th, &t.RespSearch)
 					}),
 				)
+			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return t.layoutLoadMore(gtx, th)
 			}),
 		)
 	}

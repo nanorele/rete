@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"rete/internal/faker"
@@ -79,6 +80,9 @@ type Editor struct {
 	nodeW      float32
 	nodeH      float32
 	portHit    float32
+	onePx      float32
+	spK        float32
+	pxDp       float32
 
 	selNodeID string
 	selEdgeID string
@@ -108,6 +112,8 @@ type Editor struct {
 	customRect      image.Rectangle
 	customPopup     image.Rectangle
 	customRows      []image.Rectangle
+	customRowOrig   []image.Point
+	customList      widget.List
 	warnTipNode     string
 	panning         bool
 	panStart        f32.Point
@@ -121,20 +127,36 @@ type Editor struct {
 	connectToSide   string
 	connectPos      f32.Point
 	reconnectEdge   *Edge
+	grabPending     *Edge
+	divHover        bool
+	grabFree        bool
+	grabStart       f32.Point
+	wheelAcc        float32
+	pasteCount      int
 	wantFocus       bool
 
 	hoverPos    f32.Point
 	hoverOn     bool
 	hoverNodeID string
+	hover       probe
+	dropNodeID  string
+	dropSide    string
+	endHandle   image.Rectangle
+
+	ConfirmDelete func(title, detail string, do func())
 
 	envOpts []EnvOption
 
 	undoStack   []string
+	recent      []string
+	lastOpenID  string
+	runsByID    map[string][]*RunRecord
 	redoStack   []string
 	pendingSnap string
 	clipboard   string
 
 	panelW      int
+	panelShown  int
 	panelDrag   gesture.Drag
 	panelDragX  float32
 	panelPx     float32
@@ -149,13 +171,12 @@ type Editor struct {
 
 	blockNameEd     widget.Editor
 	blockSaveBtn    widget.Clickable
-	blockBtns       []widget.Clickable
-	blockDelBtns    []widget.Clickable
-	blockDragTags   []bool
+	blockRows       map[string]*blockRow
 	blockDragIdx    int
 	blockDragName   string
 	blockDragID     string
 	blockDragOrigin f32.Point
+	blockDragPress  f32.Point
 	blockDragWin    f32.Point
 	blockDragOn     bool
 	blockDragActive bool
@@ -189,10 +210,16 @@ type Editor struct {
 	opBtn       [6]widget.Clickable
 	valOpBtn    [7]widget.Clickable
 	envBtns     []widget.Clickable
+	envMenuBtns []widget.Clickable
 	envDropBtn  widget.Clickable
 	envDropOpen bool
 	envDropAtY  float32
+	envDropList widget.List
+	envMenuList widget.List
+	envMenuRect image.Rectangle
+	envDropMenu image.Rectangle
 	winH        int
+	winW        int
 
 	envMenuNodeID string
 
@@ -204,6 +231,11 @@ type Editor struct {
 
 	lastSaved    string
 	nextAutosave time.Time
+	win          *app.Window
+	saveFailed   atomic.Bool
+	retrySave    bool
+	diskID       string
+	seenSeq      int64
 
 	lastClickAt time.Time
 	lastClickID string
@@ -213,20 +245,52 @@ type Editor struct {
 	setVarNames map[string]bool
 
 	panelList widget.List
+	histList  widget.List
 }
+
+type blockRow struct {
+	btn  widget.Clickable
+	del  widget.Clickable
+	drag bool
+}
+
+func (ed *Editor) blockRow(id string) *blockRow {
+	if ed.blockRows == nil {
+		ed.blockRows = make(map[string]*blockRow)
+	}
+	r := ed.blockRows[id]
+	if r == nil {
+		r = &blockRow{}
+		ed.blockRows[id] = r
+	}
+	return r
+}
+
+type fieldFrame struct{ e *widget.Editor }
+
+const warnNote = "Warning: "
+
+var openEditor *Editor
 
 func NewEditor() *Editor {
 	ed := &Editor{
-		Scenario:   LoadLatest(),
+		Scenario:   loadInitial(),
 		Runner:     NewRunner(),
 		mode:       modeProps,
 		zoom:       1,
 		selected:   make(map[string]bool),
 		pendingFit: true,
 	}
+	ed.nodeW, ed.nodeH = defNodeW, defNodeH
 	ed.panelList.Axis = layout.Vertical
+	ed.histList.Axis = layout.Vertical
+	ed.customList.Axis = layout.Vertical
 	ed.blockNameEd.SingleLine = true
+	ed.lastSaved = ed.encode()
+	ed.fileState()
+	ed.lastOpenID = ed.Scenario.ID
 	ed.applyView()
+	openEditor = ed
 	return ed
 }
 
@@ -363,16 +427,154 @@ func (ed *Editor) SaveScenario() {
 		ed.note = "Save failed: " + err.Error()
 	} else {
 		ed.note = "Saved"
-		ed.lastSaved = ed.encode()
+		ed.markSaved(ed.encode())
 	}
 }
 
+func (ed *Editor) markSaved(enc string) {
+	if enc != "" {
+		ed.lastSaved = enc
+	}
+	ed.retrySave = false
+	ed.diskID = ed.Scenario.ID
+	ed.rememberOpen()
+}
+
+func loadInitial() *Scenario {
+	if id := readLastOpen(); id != "" {
+		if s, err := LoadScenario(id); err == nil {
+			return s
+		}
+	}
+	return LoadLatest()
+}
+
+func (ed *Editor) rememberOpen() {
+	if ed.Scenario == nil || ed.Scenario.ID == ed.lastOpenID {
+		return
+	}
+	ed.lastOpenID = ed.Scenario.ID
+	writeLastOpen(ed.lastOpenID)
+}
+
+func (ed *Editor) leaveScenario(next *Scenario, keepRecent bool) {
+	prev := ""
+	if ed.Scenario != nil {
+		prev = ed.Scenario.ID
+	}
+	if ed.runsByID == nil {
+		ed.runsByID = make(map[string][]*RunRecord)
+	}
+	old := ed.Runner.SwapHistory(ed.runsByID[next.ID])
+	delete(ed.runsByID, next.ID)
+	if prev != "" && keepRecent {
+		if len(old) > 0 {
+			ed.runsByID[prev] = old
+		}
+		kept := ed.recent[:0]
+		for _, id := range ed.recent {
+			if id != prev && id != next.ID {
+				kept = append(kept, id)
+			}
+		}
+		ed.recent = append(kept, prev)
+		if len(ed.recent) > 32 {
+			ed.recent = ed.recent[len(ed.recent)-32:]
+		}
+	}
+	ed.Scenario = next
+	ed.undoStack = nil
+	ed.redoStack = nil
+	ed.pendingSnap = ""
+	ed.histRun = nil
+}
+
+func (ed *Editor) successorOf(gone string) *Scenario {
+	for i := len(ed.recent) - 1; i >= 0; i-- {
+		id := ed.recent[i]
+		ed.recent = ed.recent[:i]
+		if id == gone {
+			continue
+		}
+		if s, err := LoadScenario(id); err == nil {
+			return s
+		}
+	}
+	if id := takeNeighbour(gone); id != "" {
+		if s, err := LoadScenario(id); err == nil {
+			return s
+		}
+	}
+	for _, inf := range ListScenarios() {
+		if inf.Separator || inf.ID == gone {
+			continue
+		}
+		if s, err := LoadScenario(inf.ID); err == nil {
+			return s
+		}
+	}
+	return NewScenario()
+}
+
+func (ed *Editor) fileState() (exists, deleted bool) {
+	if ed.Scenario == nil {
+		return false, false
+	}
+	exists, gone := scenarioFileState(ed.Scenario.ID)
+	if exists {
+		ed.diskID = ed.Scenario.ID
+		return true, false
+	}
+	return false, gone && ed.diskID == ed.Scenario.ID
+}
+
+func (ed *Editor) contentDirty(enc string) bool {
+	return ed.retrySave || (enc != "" && ed.lastSaved != "" && enc != ed.lastSaved)
+}
+
 func (ed *Editor) FlushView() {
-	if !ed.viewDirty() {
+	if ed.Scenario == nil {
+		return
+	}
+	saveWG.Wait()
+	if ed.saveFailed.Swap(false) {
+		ed.retrySave = true
+	}
+	exists, deleted := ed.fileState()
+	if deleted {
+		return
+	}
+	enc := ed.encode()
+	if !ed.contentDirty(enc) && !(exists && ed.viewDirty()) {
 		return
 	}
 	ed.syncView()
-	_ = ed.Scenario.Save()
+	if err := ed.Scenario.Save(); err == nil {
+		ed.markSaved(enc)
+	}
+}
+
+func (ed *Editor) syncDisk() {
+	seq := ChangeSeq()
+	if seq == ed.seenSeq || ed.Runner.Running() {
+		return
+	}
+	ed.seenSeq = seq
+	if _, deleted := ed.fileState(); !deleted {
+		return
+	}
+	gone := ed.Scenario.ID
+	delete(ed.runsByID, gone)
+	ed.leaveScenario(ed.successorOf(gone), false)
+	ed.Runner.Reset()
+	ed.clearSelection()
+	ed.diskID = ""
+	ed.retrySave = false
+	ed.lastSaved = ed.encode()
+	ed.fileState()
+	ed.rememberOpen()
+	ed.note = "Scenario deleted"
+	ed.applyView()
 }
 
 func (ed *Editor) OpenScenario(id string) bool {
@@ -387,8 +589,7 @@ func (ed *Editor) OpenScenario(id string) bool {
 		return false
 	}
 	ed.FlushView()
-	ed.pushHistory()
-	ed.Scenario = s
+	ed.leaveScenario(s, true)
 	ed.Runner.Reset()
 	ed.clearSelection()
 	name := strings.TrimSpace(s.NameEd.Text())
@@ -396,7 +597,7 @@ func (ed *Editor) OpenScenario(id string) bool {
 		name = "Untitled"
 	}
 	ed.note = "Opened: " + name
-	ed.lastSaved = ed.encode()
+	ed.markSaved(ed.encode())
 	ed.applyView()
 	return true
 }
@@ -405,8 +606,8 @@ func (ed *Editor) CreateNew() {
 	if ed.Runner.Running() {
 		return
 	}
-	ed.pushHistory()
-	ed.Scenario = NewScenario()
+	ed.FlushView()
+	ed.leaveScenario(NewScenario(), true)
 	ed.Runner.Reset()
 	ed.pan = f32.Point{}
 	ed.zoom = 1
@@ -414,8 +615,12 @@ func (ed *Editor) CreateNew() {
 	ed.clearSelection()
 	ed.mode = modeProps
 	ed.note = ""
-	_ = ed.Scenario.Save()
+	ed.diskID = ""
+	ed.retrySave = false
 	ed.lastSaved = ed.encode()
+	if err := ed.Scenario.Save(); err == nil {
+		ed.diskID = ed.Scenario.ID
+	}
 }
 
 const autosaveEvery = 5 * time.Second
@@ -424,7 +629,9 @@ func (ed *Editor) autosave() {
 	now := time.Now()
 	if ed.nextAutosave.IsZero() {
 		ed.nextAutosave = now.Add(autosaveEvery)
-		ed.lastSaved = ed.encode()
+		if ed.lastSaved == "" {
+			ed.lastSaved = ed.encode()
+		}
 		if ed.lastView.Zoom == 0 {
 			ed.lastView = ed.currentView()
 		}
@@ -434,30 +641,48 @@ func (ed *Editor) autosave() {
 		return
 	}
 	ed.nextAutosave = now.Add(autosaveEvery)
+	if ed.saveFailed.Swap(false) {
+		ed.retrySave = true
+	}
 	enc := ed.encode()
 	if enc == "" {
 		return
 	}
-	if enc == ed.lastSaved {
-		ed.FlushView()
+	exists, deleted := ed.fileState()
+	if deleted {
+		return
+	}
+	content := ed.contentDirty(enc)
+	if !content && !(exists && ed.viewDirty()) {
 		return
 	}
 	ed.syncView()
-	if err := ed.Scenario.Save(); err == nil {
+	if win := ed.win; win != nil {
 		ed.lastSaved = enc
-		if ed.note == "" || ed.note == "Saved" || ed.note == "Auto-saved" {
-			ed.note = "Auto-saved"
-		}
+		ed.retrySave = false
+		saveScenarioAsync(ed.Scenario.toDTO(), func(err error) {
+			if err != nil {
+				ed.saveFailed.Store(true)
+			}
+			win.Invalidate()
+		})
+	} else if err := ed.Scenario.Save(); err == nil {
+		ed.markSaved(enc)
+	} else {
+		return
+	}
+	if content && (ed.note == "" || ed.note == "Saved" || ed.note == "Auto-saved") {
+		ed.note = "Auto-saved"
 	}
 }
 
 func (ed *Editor) defSizes() (float32, float32) {
 	w, h := ed.nodeW, ed.nodeH
 	if w <= 0 {
-		w = 176
+		w = defNodeW
 	}
 	if h <= 0 {
-		h = 56
+		h = defNodeH
 	}
 	return w, h
 }
@@ -551,7 +776,7 @@ func (ed *Editor) ToggleRun(host *Host) {
 	}
 	ed.note = ""
 	if warns := ed.validateScenario(); len(warns) > 0 {
-		ed.note = "⚠ " + strings.Join(warns, " · ")
+		ed.note = warnNote + strings.Join(warns, " · ")
 	}
 	w, h := ed.defSizes()
 	var env map[string]string
@@ -561,6 +786,17 @@ func (ed *Editor) ToggleRun(host *Host) {
 	ed.Runner.Start(host.RootCtx, host.Win, ed.Scenario, env, host.EnvVars, w, h)
 	ed.mode = modeHistory
 	ed.histRun = nil
+}
+
+func (ed *Editor) refreshWarnNote() {
+	if !strings.HasPrefix(ed.note, warnNote) {
+		return
+	}
+	if warns := ed.validateScenario(); len(warns) > 0 {
+		ed.note = warnNote + strings.Join(warns, " · ")
+	} else {
+		ed.note = ""
+	}
 }
 
 func (ed *Editor) encode() string {
@@ -651,11 +887,11 @@ func (ed *Editor) Redo() {
 	ed.restore(top)
 }
 
-func (ed *Editor) copySelection() {
-	if len(ed.selected) == 0 {
-		return
-	}
+func (ed *Editor) selectionDTO() (scenarioDTO, bool) {
 	var dto scenarioDTO
+	if len(ed.selected) == 0 {
+		return dto, false
+	}
 	copied := make(map[string]bool)
 	for _, n := range ed.Scenario.Nodes {
 		if ed.selected[n.ID] && n.Kind != KindStart {
@@ -664,18 +900,27 @@ func (ed *Editor) copySelection() {
 		}
 	}
 	if len(dto.Nodes) == 0 {
-		return
+		return dto, false
 	}
 	for _, e := range ed.Scenario.Edges {
 		if copied[e.From] && copied[e.To] {
 			dto.Edges = append(dto.Edges, edgeToDTO(e))
 		}
 	}
+	return dto, true
+}
+
+func (ed *Editor) copySelection() {
+	dto, ok := ed.selectionDTO()
+	if !ok {
+		return
+	}
 	data, err := json.Marshal(dto)
 	if err != nil {
 		return
 	}
 	ed.clipboard = string(data)
+	ed.pasteCount = 0
 }
 
 func (ed *Editor) paste() {
@@ -689,6 +934,17 @@ func (ed *Editor) paste() {
 	if len(dto.Nodes) == 0 {
 		return
 	}
+	ed.pasteCount++
+	ed.pasteDTO(dto, float32(28*ed.pasteCount))
+}
+
+func (ed *Editor) duplicateSelection() {
+	if dto, ok := ed.selectionDTO(); ok {
+		ed.pasteDTO(dto, 28)
+	}
+}
+
+func (ed *Editor) pasteDTO(dto scenarioDTO, shift float32) {
 	ed.pushHistory()
 	idMap := make(map[string]string, len(dto.Nodes))
 	ed.selected = make(map[string]bool)
@@ -697,8 +953,8 @@ func (ed *Editor) paste() {
 		n := nodeFromDTO(nd)
 		old := n.ID
 		n.ID = persist.NewRandomID()
-		n.X += 28
-		n.Y += 28
+		n.X += shift
+		n.Y += shift
 		idMap[old] = n.ID
 		ed.Scenario.Nodes = append(ed.Scenario.Nodes, n)
 		ed.selected[n.ID] = true
@@ -752,12 +1008,13 @@ func (ed *Editor) cancelInteraction() {
 }
 
 func (ed *Editor) EnvDropOpen() bool {
-	return ed.envDropOpen || ed.envMenuNodeID != ""
+	return ed.envDropOpen || ed.envMenuNodeID != "" || ed.customMenuOpen
 }
 
 func (ed *Editor) CloseEnvDrop() {
 	ed.envDropOpen = false
 	ed.envMenuNodeID = ""
+	ed.customMenuOpen = false
 }
 
 func (ed *Editor) selectedNode() *Node {
@@ -788,21 +1045,98 @@ func (ed *Editor) clearSelection() {
 	ed.envDropOpen = false
 }
 
+func (ed *Editor) scale() float32 {
+	if ed.pxDp <= 0 {
+		return 1
+	}
+	return ed.pxDp
+}
+
+func (ed *Editor) worldPx() float32 {
+	return ed.zoom * ed.scale()
+}
+
 func (ed *Editor) toScreen(p f32.Point) f32.Point {
-	return f32.Pt(p.X*ed.zoom+ed.pan.X, p.Y*ed.zoom+ed.pan.Y)
+	k := ed.scale()
+	return f32.Pt((p.X*ed.zoom+ed.pan.X)*k, (p.Y*ed.zoom+ed.pan.Y)*k)
 }
 
 func (ed *Editor) toWorld(p f32.Point) f32.Point {
-	return f32.Pt((p.X-ed.pan.X)/ed.zoom, (p.Y-ed.pan.Y)/ed.zoom)
+	k := ed.scale()
+	return f32.Pt((p.X/k-ed.pan.X)/ed.zoom, (p.Y/k-ed.pan.Y)/ed.zoom)
 }
 
 func (ed *Editor) nodeWH(n *Node) (float32, float32) {
-	return nodeSizeWorld(n, ed.nodeW, ed.nodeH)
+	w, h := nodeSizeWorld(n, ed.nodeW, ed.nodeH)
+	if span := ed.condSpan(n); h < span {
+		h = span
+	}
+	return w, h
+}
+
+func (ed *Editor) dpx(v float32) float32 {
+	return v * ed.scale()
+}
+
+func (ed *Editor) zdp(v float32) float32 {
+	return ed.dpx(v) * ed.zoom
+}
+
+func (ed *Editor) csp(v float32) unit.Sp {
+	k := ed.spK
+	if k <= 0 {
+		k = 1
+	}
+	return unit.Sp(v * ed.zoom * k)
+}
+
+const (
+	defNodeW    = 176
+	defNodeH    = 56
+	condPitchDp = 14
+	canvasSpMax = 1.15
+)
+
+func (ed *Editor) condSpan(n *Node) float32 {
+	if n.Kind != KindCondition {
+		return 0
+	}
+	span := float32(ed.outSlots(n)+1) * condPitchDp
+	if span < ed.nodeH {
+		span = ed.nodeH
+	}
+	return span
+}
+
+func (ed *Editor) condSlotGap(n *Node) float32 {
+	return ed.condSpan(n) * ed.worldPx() / float32(ed.outSlots(n)+1)
+}
+
+func (ed *Editor) portDotR() float32 {
+	r := float32(int(ed.zdp(5)))
+	if r < 2 {
+		r = 2
+	}
+	return r + ed.dpx(1)
+}
+
+func (ed *Editor) condDotR(n *Node) float32 {
+	r := ed.portDotR()
+	if ed.outSlots(n) > 1 {
+		if lim := ed.condSlotGap(n)/2 - 0.5; r > lim {
+			r = lim
+		}
+	}
+	return r
 }
 
 func (ed *Editor) Layout(gtx layout.Context, th *material.Theme, host *Host) layout.Dimensions {
+	ed.win = host.Win
+	ed.pxDp = gtx.Metric.PxPerDp
+	ed.syncDisk()
 	ed.autosave()
 	ed.winH = host.WinSize.Y
+	ed.winW = host.WinSize.X
 	ed.canvasOrig = image.Pt(host.WinSize.X-gtx.Constraints.Max.X, host.WinSize.Y-gtx.Constraints.Max.Y)
 	ed.extDrag = host.ExternalDrag
 	ed.extDragPos = host.ExternalDragPos
@@ -839,9 +1173,16 @@ func (ed *Editor) Layout(gtx layout.Context, th *material.Theme, host *Host) lay
 	if ed.panelW < minPanel {
 		ed.panelW = minPanel
 	}
-	if ed.panelW > maxPanel && maxPanel > minPanel {
-		ed.panelW = maxPanel
+	clampPanel := func(w int) int {
+		if w < minPanel {
+			w = minPanel
+		}
+		if w > maxPanel && maxPanel > minPanel {
+			w = maxPanel
+		}
+		return w
 	}
+	ed.panelShown = clampPanel(ed.panelW)
 
 	var moved bool
 	var finalX float32
@@ -854,7 +1195,7 @@ func (ed *Editor) Layout(gtx layout.Context, th *material.Theme, host *Host) lay
 		switch e.Kind {
 		case pointer.Press:
 			ed.panelDragX = pos
-			ed.panelPx = float32(ed.panelW)
+			ed.panelPx = float32(ed.panelShown)
 		case pointer.Drag:
 			finalX = pos
 			moved = true
@@ -863,13 +1204,8 @@ func (ed *Editor) Layout(gtx layout.Context, th *material.Theme, host *Host) lay
 	if moved {
 		ed.panelPx -= finalX - ed.panelDragX
 		ed.panelDragX = finalX
-		ed.panelW = int(ed.panelPx + 0.5)
-		if ed.panelW < minPanel {
-			ed.panelW = minPanel
-		}
-		if ed.panelW > maxPanel && maxPanel > minPanel {
-			ed.panelW = maxPanel
-		}
+		ed.panelW = clampPanel(int(ed.panelPx + 0.5))
+		ed.panelShown = ed.panelW
 	}
 
 	return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
@@ -882,26 +1218,34 @@ func (ed *Editor) Layout(gtx layout.Context, th *material.Theme, host *Host) lay
 			hit := gtx.Dp(unit.Dp(4))
 			h := gtx.Constraints.Max.Y
 			size := image.Point{X: hit, Y: h}
-			lineCol := theme.BorderSubtle
-			if ed.panelDrag.Dragging() {
-				lineCol = theme.Accent
-			}
-			paint.FillShape(gtx.Ops, lineCol, clip.Rect{Max: image.Pt(1, h)}.Op())
-			defer clip.Rect{Max: size}.Push(gtx.Ops).Pop()
-			pointer.CursorColResize.Add(gtx.Ops)
-			ed.panelDrag.Add(gtx.Ops)
-			event.Op(gtx.Ops, &ed.panelDrag)
 			for {
-				_, ok := gtx.Event(pointer.Filter{Target: &ed.panelDrag, Kinds: pointer.Move | pointer.Enter | pointer.Leave})
+				ev, ok := gtx.Event(pointer.Filter{Target: &ed.panelDrag, Kinds: pointer.Move | pointer.Enter | pointer.Leave})
 				if !ok {
 					break
 				}
+				if pe, ok := ev.(pointer.Event); ok {
+					switch pe.Kind {
+					case pointer.Enter, pointer.Move:
+						ed.divHover = true
+					case pointer.Leave:
+						ed.divHover = false
+					}
+				}
 			}
+			lineCol := theme.BorderSubtle
+			if ed.panelDrag.Dragging() || ed.divHover {
+				lineCol = theme.Accent
+			}
+			paint.FillShape(gtx.Ops, lineCol, clip.Rect{Max: image.Pt(1, h)}.Op())
+			defer clip.Rect{Min: image.Pt(-gtx.Dp(unit.Dp(3)), 0), Max: size}.Push(gtx.Ops).Pop()
+			pointer.CursorColResize.Add(gtx.Ops)
+			ed.panelDrag.Add(gtx.Ops)
+			event.Op(gtx.Ops, &ed.panelDrag)
 			return layout.Dimensions{Size: size}
 		}),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			gtx.Constraints.Min.X = ed.panelW
-			gtx.Constraints.Max.X = ed.panelW
+			gtx.Constraints.Min.X = ed.panelShown
+			gtx.Constraints.Max.X = ed.panelShown
 			return ed.layoutPanel(gtx, th, host)
 		}),
 	)
@@ -1019,9 +1363,52 @@ func (ed *Editor) nearestSide(n *Node, pt f32.Point) (string, float32) {
 	return best, bestD
 }
 
+func (ed *Editor) hitR() float32 {
+	r := ed.portHit
+	switch {
+	case ed.zoom < 1:
+		r *= ed.zoom
+		if min := ed.portHit * 0.5; r < min {
+			r = min
+		}
+	case ed.zoom > 1:
+		if drawn := ed.portHit*5/12*ed.zoom + ed.portHit*0.25; drawn > r {
+			r = drawn
+		}
+	}
+	return r
+}
+
+func (ed *Editor) slop() float32 {
+	if s := ed.portHit / 3; s > 2 {
+		return s
+	}
+	return 2
+}
+
 func (ed *Editor) portAt(n *Node, pt f32.Point) (string, bool) {
 	side, d := ed.nearestSide(n, pt)
-	return side, side != "" && d <= ed.portHit
+	if side == "" {
+		return "", false
+	}
+	limit := ed.hitR()
+	sp, nw, nh := ed.nodeScreenRect(n)
+	if pt.X > sp.X && pt.X < sp.X+nw && pt.Y > sp.Y && pt.Y < sp.Y+nh {
+		if in := ed.portHit*5/12*ed.zoom + ed.portHit/4; in < limit {
+			limit = in
+		}
+	}
+	return side, d <= limit
+}
+
+func (ed *Editor) armGrab(e *Edge, free bool, pt f32.Point) {
+	ed.grabPending = e
+	ed.grabFree = free
+	ed.grabStart = pt
+	ed.selEdgeID = e.ID
+	ed.selNodeID = ""
+	ed.selected = make(map[string]bool)
+	ed.mode = modeProps
 }
 
 func (ed *Editor) outEdges(n *Node) []*Edge {
@@ -1048,7 +1435,7 @@ func (ed *Editor) outPortAt(n *Node, slot int) f32.Point {
 		return f32.Pt(n.X+w, n.Y+ed.nodeH/2)
 	}
 	frac := float32(slot+1) / float32(total+1)
-	return f32.Pt(n.X+w, n.Y+ed.nodeH*frac)
+	return f32.Pt(n.X+w, n.Y+ed.condSpan(n)*frac)
 }
 
 func (ed *Editor) outPort(n *Node) f32.Point {
@@ -1082,22 +1469,7 @@ func collectPlaceholders(s string, out map[string]bool) {
 }
 
 func (ed *Editor) missingVars(n *Node) []string {
-	used := map[string]bool{}
-	switch n.Kind {
-	case KindRequest, KindWSRequest, KindGQLRequest, KindWSSend:
-		collectPlaceholders(n.URLEd.Text(), used)
-		collectPlaceholders(n.HeadersEd.Text(), used)
-		collectPlaceholders(n.BodyEd.Text(), used)
-		collectPlaceholders(n.CookiesEd.Text(), used)
-		collectPlaceholders(n.AuthTokenEd.Text(), used)
-		collectPlaceholders(n.AuthUserEd.Text(), used)
-		collectPlaceholders(n.AuthPassEd.Text(), used)
-		collectPlaceholders(n.VarsEd.Text(), used)
-	case KindSetVar:
-		collectPlaceholders(n.VarValueEd.Text(), used)
-	default:
-		return nil
-	}
+	used := n.placeholders()
 	if len(used) == 0 {
 		return nil
 	}
@@ -1106,7 +1478,7 @@ func (ed *Editor) missingVars(n *Node) []string {
 		env = ed.frameEnvs[""]
 	}
 	var missing []string
-	for name := range used {
+	for _, name := range used {
 		if ed.setVarNames[name] || strings.HasPrefix(name, "loop.") {
 			continue
 		}
@@ -1115,7 +1487,6 @@ func (ed *Editor) missingVars(n *Node) []string {
 		}
 		missing = append(missing, name)
 	}
-	sort.Strings(missing)
 	return missing
 }
 
@@ -1139,14 +1510,14 @@ func bezierAt(p0, c0, c1, p1 f32.Point, t float32) f32.Point {
 
 func (ed *Editor) edgeControls(p0, p1 f32.Point) (f32.Point, f32.Point) {
 	dx := float32(math.Abs(float64(p1.X-p0.X))) / 2
-	if min := 48 * ed.zoom; dx < min {
+	if min := ed.zdp(48); dx < min {
 		dx = min
 	}
 	return f32.Pt(p0.X+dx, p0.Y), f32.Pt(p1.X-dx, p1.Y)
 }
 
 func (ed *Editor) edgeControlsDir(p0, p1, o0, o1 f32.Point) (f32.Point, f32.Point) {
-	min := 48 * ed.zoom
+	min := ed.zdp(48)
 	k := func(o f32.Point) float32 {
 		var d float32
 		if o.X != 0 {
@@ -1176,9 +1547,14 @@ func (ed *Editor) layoutCanvas(gtx layout.Context, th *material.Theme, host *Hos
 	ed.canvasSize = size
 	ed.syncBodyEditors()
 	ed.handleToolbarEvents(gtx)
-	ed.nodeW = float32(gtx.Dp(unit.Dp(176)))
-	ed.nodeH = float32(gtx.Dp(unit.Dp(56)))
+	ed.pxDp = gtx.Metric.PxPerDp
+	ed.nodeW, ed.nodeH = defNodeW, defNodeH
 	ed.portHit = float32(gtx.Dp(unit.Dp(12)))
+	ed.onePx = float32(gtx.Dp(unit.Dp(1)))
+	ed.spK = 1
+	if m := gtx.Metric; m.PxPerDp > 0 && m.PxPerSp > m.PxPerDp*canvasSpMax {
+		ed.spK = m.PxPerDp * canvasSpMax / m.PxPerSp
+	}
 
 	ed.maybeFitOnShow()
 
@@ -1227,8 +1603,7 @@ func (ed *Editor) layoutCanvas(gtx layout.Context, th *material.Theme, host *Hos
 		case "V":
 			ed.paste()
 		case "D":
-			ed.copySelection()
-			ed.paste()
+			ed.duplicateSelection()
 		}
 	}
 
@@ -1255,18 +1630,17 @@ func (ed *Editor) layoutCanvas(gtx layout.Context, th *material.Theme, host *Hos
 			ed.onPress(e)
 		case pointer.Drag:
 			ed.onDrag(e.Position)
-		case pointer.Release, pointer.Cancel:
+		case pointer.Release:
 			ed.onRelease(e.Position)
+		case pointer.Cancel:
+			ed.onCancel()
 		case pointer.Scroll:
-			if ed.bodyBoxAt(e.Position) != nil {
-				break
+			if p := ed.probeAt(e.Position); p.kind == probeBodyText {
+				if b := p.node.canvasEd.GetScrollBounds(); b.Max.Y > b.Min.Y {
+					break
+				}
 			}
-			notches := 0
-			if e.Scroll.Y < 0 {
-				notches = 1
-			} else if e.Scroll.Y > 0 {
-				notches = -1
-			}
+			notches := ed.wheelNotches(e.Scroll.Y)
 			if notches != 0 {
 				if e.Modifiers.Contain(key.ModCtrl) || e.Modifiers.Contain(key.ModShortcut) {
 					notches *= 3
@@ -1287,12 +1661,9 @@ func (ed *Editor) layoutCanvas(gtx layout.Context, th *material.Theme, host *Hos
 	paint.FillShape(gtx.Ops, theme.BgDark, clip.Rect{Max: size}.Op())
 	ed.drawGrid(gtx, size)
 	event.Op(gtx.Ops, ed)
-	if ed.resizeNodeID != "" {
-		ed.resizeEdge.cursor().Add(gtx.Ops)
-	} else if ed.hoverOn && !ed.interacting() {
-		if _, e := ed.resizeEdgeAt(ed.hoverPos); e.any() {
-			e.cursor().Add(gtx.Ops)
-		}
+	cur, hasCur := ed.canvasCursor()
+	if hasCur {
+		cur.Add(gtx.Ops)
 	}
 
 	for _, n := range ed.Scenario.Nodes {
@@ -1303,12 +1674,13 @@ func (ed *Editor) layoutCanvas(gtx layout.Context, th *material.Theme, host *Hos
 	for _, e := range ed.Scenario.Edges {
 		ed.drawEdge(gtx, th, e)
 	}
-	ed.drawConnectPreview(gtx)
 	for _, n := range ed.Scenario.Nodes {
 		if n.Kind != KindLoop {
 			ed.drawNode(gtx, th, n)
 		}
 	}
+	ed.drawEdgeHandle(gtx)
+	ed.drawConnectPreview(gtx)
 	ed.bodyPressID = ""
 	ed.drawMarquee(gtx)
 	ed.drawDropGhost(gtx, th)
@@ -1316,8 +1688,42 @@ func (ed *Editor) layoutCanvas(gtx layout.Context, th *material.Theme, host *Hos
 	ed.drawViewBadges(gtx, th, size)
 	ed.layoutCanvasPalette(gtx, th, size)
 	ed.drawWarnTooltip(gtx, th, size)
+	if hasCur {
+		ed.cursorArea(gtx, cur, size)
+	}
 
 	return layout.Dimensions{Size: size}
+}
+
+type cursorTag struct {
+	ed *Editor
+	c  pointer.Cursor
+}
+
+func (ed *Editor) canvasCursor() (pointer.Cursor, bool) {
+	switch {
+	case ed.resizeNodeID != "":
+		return ed.resizeEdge.cursor(), true
+	case ed.panning || (ed.dragNodeID != "" && ed.dragMoved) || ed.grabPending != nil || ed.reconnectEdge != nil:
+		return pointer.CursorGrabbing, true
+	case ed.connecting():
+		return pointer.CursorCrosshair, true
+	case ed.hoverOn && !ed.interacting():
+		return ed.hover.cursor()
+	}
+	return pointer.CursorDefault, false
+}
+
+func (ed *Editor) cursorArea(gtx layout.Context, c pointer.Cursor, size image.Point) {
+	tag := cursorTag{ed, c}
+	for {
+		if _, ok := gtx.Event(pointer.Filter{Target: tag, Kinds: pointer.Enter | pointer.Leave}); !ok {
+			break
+		}
+	}
+	defer pointer.PassOp{}.Push(gtx.Ops).Pop()
+	defer clip.Rect{Max: size}.Push(gtx.Ops).Pop()
+	event.Op(gtx.Ops, tag)
 }
 
 func (ed *Editor) handleToolbarEvents(gtx layout.Context) {
@@ -1328,13 +1734,15 @@ func (ed *Editor) handleToolbarEvents(gtx layout.Context) {
 		ed.customMenuOpen = !ed.customMenuOpen
 	}
 	blocks := ed.blocks()
-	if len(ed.blockBtns) < len(blocks) {
-		ed.blockBtns = make([]widget.Clickable, len(blocks))
-		ed.blockDelBtns = make([]widget.Clickable, len(blocks))
-		ed.blockDragTags = make([]bool, len(blocks))
-	}
+	live := make(map[string]bool, len(blocks))
 	for i, b := range blocks {
+		live[b.ID] = true
 		ed.handleBlockItemEvents(gtx, i, b)
+	}
+	for id := range ed.blockRows {
+		if !live[id] {
+			delete(ed.blockRows, id)
+		}
 	}
 }
 
@@ -1342,10 +1750,10 @@ func (ed *Editor) layoutCanvasPalette(gtx layout.Context, th *material.Theme, si
 	items := ed.paletteItems()
 	pad := gtx.Dp(unit.Dp(6))
 	gap := gtx.Dp(unit.Dp(4))
-	btnH := gtx.Dp(unit.Dp(26))
+	lblSp := unit.Sp(10)
+	btnH := textRowH(gtx, 26, lblSp)
 	padX := gtx.Dp(unit.Dp(8))
 	isz := gtx.Dp(unit.Dp(14))
-	lblSp := unit.Sp(10)
 	maxW := size.X - pad*2
 	if maxW <= 0 {
 		return
@@ -1432,11 +1840,64 @@ func (ed *Editor) layoutCanvasPalette(gtx layout.Context, th *material.Theme, si
 
 func (ed *Editor) layoutCustomMenu(gtx layout.Context, th *material.Theme, size image.Point) {
 	blocks := ed.blocks()
-	rowH := gtx.Dp(unit.Dp(28))
-	ed.customRows = ed.customRows[:0]
-	var local []image.Rectangle
+	rowH := textRowH(gtx, 28, unit.Sp(12))
+	pad := gtx.Dp(unit.Dp(4))
+	gap := gtx.Dp(unit.Dp(4))
+	maxH := ed.customRect.Min.Y - gap - pad
+	if min := rowH + 2*pad; maxH < min {
+		maxH = min
+	}
+	ed.customList.Axis = layout.Vertical
+	listSize := image.Point{}
+	row := func(gtx layout.Context, i int) layout.Dimensions {
+		b := blocks[i]
+		row := ed.blockRow(b.ID)
+		gtx.Constraints.Min.X = gtx.Constraints.Max.X
+		rect := image.Rectangle{Max: image.Pt(gtx.Constraints.Max.X, rowH)}
+		if row.btn.Hovered() || row.del.Hovered() {
+			paint.FillShape(gtx.Ops, theme.BgHover, clip.Rect(rect).Op())
+		}
+		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+				return row.btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					gtx.Constraints.Min = image.Pt(gtx.Constraints.Max.X, rowH)
+					box := image.Rectangle{Max: gtx.Constraints.Min}
+					defer clip.Rect(box).Push(gtx.Ops).Pop()
+					event.Op(gtx.Ops, &row.drag)
+					pointer.CursorPointer.Add(gtx.Ops)
+					stripe := image.Rect(0, pad, gtx.Dp(unit.Dp(3)), rowH-pad)
+					paint.FillShape(gtx.Ops, theme.Accent, clip.Rect(stripe).Op())
+					name := b.Name
+					if name == "" {
+						name = "Block"
+					}
+					ed.drawText(gtx, th, image.Pt(gtx.Dp(unit.Dp(12)), (rowH-gtx.Sp(unit.Sp(12)))/2-1), box.Dx()-gtx.Dp(unit.Dp(16)), unit.Sp(12), name, theme.Fg)
+					return layout.Dimensions{Size: box.Max}
+				})
+			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return layout.Inset{Left: unit.Dp(2), Right: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					return row.del.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						box := gtx.Dp(unit.Dp(22))
+						s := gtx.Dp(unit.Dp(14))
+						col := theme.FgDim
+						if row.del.Hovered() {
+							col = theme.Danger
+							paint.FillShape(gtx.Ops, theme.Mix(theme.BgHover, theme.Danger, 0.25), clip.UniformRRect(image.Rectangle{Max: image.Pt(box, box)}, gtx.Dp(unit.Dp(4))).Op(gtx.Ops))
+						}
+						pointer.CursorPointer.Add(gtx.Ops)
+						off := op.Offset(image.Pt((box-s)/2, (box-s)/2)).Push(gtx.Ops)
+						gtx.Constraints.Min = image.Pt(s, s)
+						gtx.Constraints.Max = gtx.Constraints.Min
+						widgets.IconClose.Layout(gtx, col)
+						off.Pop()
+						return layout.Dimensions{Size: image.Pt(box, box)}
+					})
+				})
+			}),
+		)
+	}
 	content := func(gtx layout.Context) layout.Dimensions {
-		local = local[:0]
 		if len(blocks) == 0 {
 			return layout.UniformInset(unit.Dp(10)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 				lbl := material.Label(th, unit.Sp(11), "No custom widgets yet. Select nodes and save them as a block.")
@@ -1444,56 +1905,17 @@ func (ed *Editor) layoutCustomMenu(gtx layout.Context, th *material.Theme, size 
 				return lbl.Layout(gtx)
 			})
 		}
-		children := make([]layout.FlexChild, 0, len(blocks))
-		for i, b := range blocks {
-			i, b := i, b
-			children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				gtx.Constraints.Min.X = gtx.Constraints.Max.X
-				rect := image.Rectangle{Max: image.Pt(gtx.Constraints.Max.X, rowH)}
-				local = append(local, rect)
-				return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-					layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-						return ed.blockBtns[i].Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-							gtx.Constraints.Min = image.Pt(gtx.Constraints.Max.X, rowH)
-							box := image.Rectangle{Max: gtx.Constraints.Min}
-							if ed.blockBtns[i].Hovered() {
-								paint.FillShape(gtx.Ops, theme.BgHover, clip.Rect(box).Op())
-							}
-							defer clip.Rect(box).Push(gtx.Ops).Pop()
-							event.Op(gtx.Ops, &ed.blockDragTags[i])
-							pointer.CursorPointer.Add(gtx.Ops)
-							stripe := image.Rect(0, 4, gtx.Dp(unit.Dp(3)), rowH-4)
-							paint.FillShape(gtx.Ops, theme.Accent, clip.Rect(stripe).Op())
-							name := b.Name
-							if name == "" {
-								name = "Block"
-							}
-							ed.drawText(gtx, th, image.Pt(gtx.Dp(unit.Dp(12)), (rowH-gtx.Sp(unit.Sp(12)))/2-1), box.Dx()-gtx.Dp(unit.Dp(16)), unit.Sp(12), name, theme.Fg)
-							return layout.Dimensions{Size: box.Max}
-						})
-					}),
-					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return layout.Inset{Left: unit.Dp(4), Right: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-							return ed.blockDelBtns[i].Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-								s := gtx.Dp(unit.Dp(16))
-								col := theme.FgDim
-								if ed.blockDelBtns[i].Hovered() {
-									col = theme.Danger
-								}
-								gtx.Constraints.Min = image.Pt(s, s)
-								gtx.Constraints.Max = gtx.Constraints.Min
-								return widgets.IconClose.Layout(gtx, col)
-							})
-						})
-					}),
-				)
-			}))
-		}
 		return layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
+			gtx.Constraints.Min.Y = 0
+			if h := maxH - 2*pad; h < gtx.Constraints.Max.Y {
+				gtx.Constraints.Max.Y = h
+			}
+			d := scrollList(gtx, th, &ed.customList, len(blocks), row)
+			listSize = d.Size
+			return d
 		})
 	}
-	anchor := widgets.MenuAnchor{Pt: image.Pt(ed.customRect.Min.X, ed.customRect.Min.Y-gtx.Dp(unit.Dp(4))), AlignBottom: true, Clamp: size}
+	anchor := widgets.MenuAnchor{Pt: image.Pt(ed.customRect.Min.X, ed.customRect.Min.Y-gap), AlignBottom: true, Clamp: size}
 	mg := gtx
 	if maxW := gtx.Dp(unit.Dp(260)); mg.Constraints.Max.X > maxW {
 		mg.Constraints.Max.X = maxW
@@ -1501,10 +1923,18 @@ func (ed *Editor) layoutCustomMenu(gtx layout.Context, th *material.Theme, size 
 	dims := widgets.DeferMenuSurfaceAt(mg, &ed.customMenuOpen, anchor, widgets.MenuMinWidthDp, content)
 	origin := anchor.Resolve(dims.Size)
 	ed.customPopup = image.Rectangle{Min: origin, Max: origin.Add(dims.Size)}
-	off := origin.Add(image.Pt(0, gtx.Dp(unit.Dp(4))))
-	for _, r := range local {
-		ed.customRows = append(ed.customRows, r.Add(off))
-		off.Y += r.Dy()
+	ed.customRows = append(ed.customRows[:0], make([]image.Rectangle, len(blocks))...)
+	ed.customRowOrig = append(ed.customRowOrig[:0], make([]image.Point, len(blocks))...)
+	view := image.Rectangle{Min: origin.Add(image.Pt(0, pad)), Max: origin.Add(image.Pt(listSize.X, pad+listSize.Y))}
+	pos := ed.customList.Position
+	for k := 0; k < pos.Count; k++ {
+		i := pos.First + k
+		if i >= len(blocks) {
+			break
+		}
+		y := view.Min.Y + k*rowH - pos.Offset
+		ed.customRowOrig[i] = image.Pt(view.Min.X, y)
+		ed.customRows[i] = image.Rect(view.Min.X, y, view.Max.X, y+rowH).Intersect(view)
 	}
 }
 
@@ -1540,6 +1970,7 @@ func (ed *Editor) drawConnectPreview(gtx layout.Context) {
 }
 
 func (ed *Editor) drawEnvMenu(gtx layout.Context, th *material.Theme) {
+	ed.envMenuRect = image.Rectangle{}
 	if ed.envMenuNodeID == "" || len(ed.envOpts) == 0 {
 		return
 	}
@@ -1549,18 +1980,23 @@ func (ed *Editor) drawEnvMenu(gtx layout.Context, th *material.Theme) {
 		return
 	}
 
-	if len(ed.envBtns) < len(ed.envOpts) {
-		ed.envBtns = make([]widget.Clickable, len(ed.envOpts))
+	if len(ed.envMenuBtns) < len(ed.envOpts) {
+		ed.envMenuBtns = make([]widget.Clickable, len(ed.envOpts))
 	}
+	picked := false
 	for i, o := range ed.envOpts {
 		i, o := i, o
-		for ed.envBtns[i].Clicked(gtx) {
+		for ed.envMenuBtns[i].Clicked(gtx) {
 			if n.EnvID != o.ID {
 				ed.pushHistory()
 				n.EnvID = o.ID
 			}
-			ed.envMenuNodeID = ""
+			picked = true
 		}
+	}
+	if picked {
+		ed.envMenuNodeID = ""
+		return
 	}
 
 	items := make([]widgets.MenuItem, len(ed.envOpts))
@@ -1571,17 +2007,21 @@ func (ed *Editor) drawEnvMenu(gtx layout.Context, th *material.Theme) {
 		}
 		items[i] = widgets.MenuItem{
 			Label:   name,
-			Click:   &ed.envBtns[i],
+			Click:   &ed.envMenuBtns[i],
 			Checked: n.EnvID == o.ID,
 		}
 	}
 
 	c0, c1 := ed.envChipRect(n)
-	anchor := widgets.MenuAnchor{
-		Pt:    image.Pt(int(c0.X), int(c1.Y)+gtx.Dp(unit.Dp(2))),
-		Clamp: ed.canvasSize,
-	}
-	widgets.DeferMenuAt(gtx, th, &ed.envMenuNodeID, anchor, widgets.MenuMinWidthDp, items)
+	gap := gtx.Dp(unit.Dp(2))
+	ed.envMenuRect = ed.fitMenu(gtx, th, &ed.envMenuNodeID, &ed.envMenuList, items, menuFit{
+		x:      int(c0.X),
+		below:  int(c1.Y) + gap,
+		above:  int(c0.Y) - gap,
+		top:    0,
+		bottom: ed.canvasSize.Y,
+		clampX: ed.canvasSize.X,
+	})
 }
 
 func (ed *Editor) drawDropGhost(gtx layout.Context, th *material.Theme) {
@@ -1702,12 +2142,29 @@ func (ed *Editor) zoomByNotches(pt f32.Point, notches int) {
 		return
 	}
 	ratio := nz / ed.zoom
-	np := f32.Pt(pt.X-(pt.X-ed.pan.X)*ratio, pt.Y-(pt.Y-ed.pan.Y)*ratio)
+	k := ed.scale()
+	at := f32.Pt(pt.X/k, pt.Y/k)
+	np := f32.Pt(at.X-(at.X-ed.pan.X)*ratio, at.Y-(at.Y-ed.pan.Y)*ratio)
 	if ed.panning {
 		ed.panOrigin = ed.panOrigin.Add(np.Sub(ed.pan))
 	}
 	ed.pan = np
 	ed.setZoom(nz)
+}
+
+const wheelNotch = 120
+
+func (ed *Editor) wheelNotches(dy float32) int {
+	if dy == 0 {
+		return 0
+	}
+	if (dy > 0) != (ed.wheelAcc > 0) {
+		ed.wheelAcc = 0
+	}
+	ed.wheelAcc += dy
+	n := int(ed.wheelAcc / wheelNotch)
+	ed.wheelAcc -= float32(n) * wheelNotch
+	return -n
 }
 
 func (ed *Editor) setZoom(z float32) {
@@ -1732,9 +2189,12 @@ func (ed *Editor) setHover(pt f32.Point) {
 func (ed *Editor) nodeHoverHit(n *Node, pt f32.Point) bool {
 	sp, nw, nh := ed.nodeScreenRect(n)
 	if n.Kind == KindLoop {
-		nh = ed.nodeH * ed.zoom
+		nh = ed.nodeH * ed.worldPx()
 	}
 	m := ed.portHit
+	if r := ed.hitR(); r > m {
+		m = r
+	}
 	if pt.X >= sp.X-m && pt.X <= sp.X+nw+m && pt.Y >= sp.Y-m && pt.Y <= sp.Y+nh+m {
 		return true
 	}
@@ -1744,11 +2204,162 @@ func (ed *Editor) nodeHoverHit(n *Node, pt f32.Point) bool {
 	return false
 }
 
+func (ed *Editor) chromeAt(pp image.Point) bool {
+	if pp.In(ed.fitBadge) || pp.In(ed.zoomBadge) || ed.overPalette(pp) {
+		return true
+	}
+	if ed.customMenuOpen && pp.In(ed.customPopup) {
+		return true
+	}
+	return ed.envMenuNodeID != "" && pp.In(ed.envMenuRect)
+}
+
+func (ed *Editor) nodeRectHit(n *Node, pt f32.Point) bool {
+	sp, nw, nh := ed.nodeScreenRect(n)
+	return pt.X >= sp.X && pt.X <= sp.X+nw && pt.Y >= sp.Y && pt.Y <= sp.Y+nh
+}
+
+type probeKind int
+
+const (
+	probeNone probeKind = iota
+	probeChrome
+	probeChip
+	probeBodyText
+	probePortStart
+	probePortGrab
+	probeResize
+	probeNode
+	probeEdge
+	probeEdgeEnd
+)
+
+type probe struct {
+	kind   probeKind
+	node   *Node
+	edge   *Edge
+	toEnd  bool
+	resize resizeEdge
+}
+
+func (p probe) cursor() (pointer.Cursor, bool) {
+	switch p.kind {
+	case probeChip, probeEdge:
+		return pointer.CursorPointer, true
+	case probePortStart:
+		return pointer.CursorCrosshair, true
+	case probePortGrab, probeEdgeEnd:
+		return pointer.CursorGrab, true
+	case probeResize:
+		return p.resize.cursor(), true
+	}
+	return pointer.CursorDefault, false
+}
+
+func (ed *Editor) probePorts(n *Node, pt f32.Point) probeKind {
+	if !n.HasPorts() {
+		return probeNone
+	}
+	if n.Kind == KindCondition {
+		outs := ed.outEdges(n)
+		hit := ed.condSlotHit(n)
+		if dist(pt, ed.toScreen(ed.outPortAt(n, len(outs)))) <= hit {
+			return probePortStart
+		}
+		for i := range outs {
+			if dist(pt, ed.toScreen(ed.outPortAt(n, i))) <= hit {
+				return probePortGrab
+			}
+		}
+	}
+	side, ok := ed.portAt(n, pt)
+	if !ok {
+		return probeNone
+	}
+	if len(ed.edgesAtPort(n, side)) > 0 {
+		return probePortGrab
+	}
+	if ed.canStartOut(n) {
+		return probePortStart
+	}
+	return probeNone
+}
+
+func (ed *Editor) probeNodeAt(n *Node, pt f32.Point) (probe, bool) {
+	pp := image.Pt(int(pt.X), int(pt.Y))
+	loop := n.Kind == KindLoop
+	if !loop {
+		if ed.chipHit(n, pt) {
+			return probe{kind: probeChip, node: n}, true
+		}
+		if ed.inBodyText(n, pp) {
+			return probe{kind: probeBodyText, node: n}, true
+		}
+	}
+	if k := ed.probePorts(n, pt); k != probeNone {
+		return probe{kind: k, node: n}, true
+	}
+	if _, onPort := ed.portAt(n, pt); onPort {
+		return probe{kind: probeNode, node: n}, true
+	}
+	if e, ok := ed.resizeEdgeHit(n, pt); ok {
+		return probe{kind: probeResize, node: n, resize: e}, true
+	}
+	sp, nw, nh := ed.nodeScreenRect(n)
+	if loop {
+		nh = ed.nodeH * ed.worldPx()
+	}
+	if pt.X >= sp.X && pt.X <= sp.X+nw && pt.Y >= sp.Y && pt.Y <= sp.Y+nh {
+		return probe{kind: probeNode, node: n}, true
+	}
+	return probe{}, false
+}
+
+func (ed *Editor) probeAt(pt f32.Point) probe {
+	if ed.chromeAt(image.Pt(int(pt.X), int(pt.Y))) {
+		return probe{kind: probeChrome}
+	}
+	nodes := ed.Scenario.Nodes
+	for i := len(nodes) - 1; i >= 0; i-- {
+		if n := nodes[i]; n.Kind != KindLoop {
+			if p, ok := ed.probeNodeAt(n, pt); ok {
+				return p
+			}
+		}
+	}
+	if e, t := ed.edgeHit(pt); e != nil {
+		switch {
+		case t >= 0.8:
+			return probe{kind: probeEdgeEnd, edge: e, toEnd: true}
+		case t <= 0.2:
+			return probe{kind: probeEdgeEnd, edge: e}
+		}
+		return probe{kind: probeEdge, edge: e}
+	}
+	for i := len(nodes) - 1; i >= 0; i-- {
+		if n := nodes[i]; n.Kind == KindLoop {
+			if p, ok := ed.probeNodeAt(n, pt); ok {
+				return p
+			}
+		}
+	}
+	return probe{}
+}
+
 func (ed *Editor) hoverNodeAt(pt f32.Point) string {
+	if ed.chromeAt(image.Pt(int(pt.X), int(pt.Y))) {
+		return ""
+	}
 	nodes := ed.Scenario.Nodes
 	for i := len(nodes) - 1; i >= 0; i-- {
 		n := nodes[i]
-		if n.Kind == KindLoop || !n.HasPorts() {
+		if n.Kind == KindLoop {
+			continue
+		}
+		if !n.HasPorts() {
+			if ed.nodeRectHit(n, pt) {
+				return ""
+			}
 			continue
 		}
 		if ed.nodeHoverHit(n, pt) {
@@ -1768,11 +2379,83 @@ func (ed *Editor) hoverNodeAt(pt f32.Point) string {
 }
 
 func (ed *Editor) refreshHoverNode() {
+	ed.hover = probe{}
+	ed.dropNodeID, ed.dropSide = "", ""
 	if !ed.hoverOn {
 		ed.hoverNodeID = ""
 		return
 	}
 	ed.hoverNodeID = ed.hoverNodeAt(ed.hoverPos)
+	switch {
+	case ed.connecting():
+		ed.dropNodeID, ed.dropSide = ed.dropPreview(ed.hoverPos)
+	case !ed.interacting() && ed.resizeNodeID == "" && ed.grabPending == nil:
+		ed.hover = ed.probeAt(ed.hoverPos)
+	}
+}
+
+func (ed *Editor) dropPreview(pt f32.Point) (string, string) {
+	e := ed.reconnectEdge
+	if from := ed.connectingNode(); from != nil {
+		n, side := ed.dropTargetAt(pt, from.ID, false)
+		if n == nil {
+			return "", ""
+		}
+		capped := e == nil && from.Kind != KindCondition && ed.firstOutEdge(from) != nil
+		if capped || ed.Scenario.HasEdge(from.ID, n.ID) {
+			return "", ""
+		}
+		return n.ID, side
+	}
+	to := ed.Scenario.NodeByID(ed.connectToID)
+	if to == nil || e == nil {
+		return "", ""
+	}
+	n, side := ed.dropTargetAt(pt, to.ID, true)
+	if n == nil {
+		return "", ""
+	}
+	if (n.Kind != KindCondition && ed.firstOutEdge(n) != nil) || ed.Scenario.HasEdge(n.ID, to.ID) {
+		return "", ""
+	}
+	if n.Kind == KindCondition {
+		side = SideRight
+	}
+	return n.ID, side
+}
+
+func (ed *Editor) handleEdge() (*Edge, bool) {
+	if e := ed.grabPending; e != nil {
+		return e, ed.grabFree
+	}
+	if ed.hoverOn && ed.hover.kind == probeEdgeEnd {
+		return ed.hover.edge, ed.hover.toEnd
+	}
+	return nil, false
+}
+
+func (ed *Editor) drawEdgeHandle(gtx layout.Context) {
+	ed.endHandle = image.Rectangle{}
+	e, toEnd := ed.handleEdge()
+	if e == nil {
+		return
+	}
+	from := ed.Scenario.NodeByID(e.From)
+	to := ed.Scenario.NodeByID(e.To)
+	if from == nil || to == nil || ed.Scenario.EdgeByID(e.ID) == nil {
+		return
+	}
+	w0, w1, _, _ := ed.edgeGeom(e, from, to)
+	p := ed.toScreen(w0)
+	if toEnd {
+		p = ed.toScreen(w1)
+	}
+	r := int(ed.zdp(5))
+	if min := gtx.Dp(unit.Dp(4)); r < min {
+		r = min
+	}
+	drawPort(gtx, p, r, theme.Accent, true)
+	ed.endHandle = image.Rect(int(p.X)-r, int(p.Y)-r, int(p.X)+r, int(p.Y)+r)
 }
 
 func (ed *Editor) connecting() bool {
@@ -1790,7 +2473,7 @@ func (ed *Editor) showPorts(n *Node) bool {
 	if !n.HasPorts() {
 		return false
 	}
-	return ed.hoverNodeID == n.ID || ed.anchoredNodeID() == n.ID
+	return ed.hoverNodeID == n.ID || ed.anchoredNodeID() == n.ID || ed.dropNodeID == n.ID
 }
 
 func (ed *Editor) canStartOut(n *Node) bool {
@@ -1816,26 +2499,17 @@ func (ed *Editor) connectingNode() *Node {
 func (ed *Editor) nodeScreenRect(n *Node) (f32.Point, float32, float32) {
 	sp := ed.toScreen(f32.Pt(n.X, n.Y))
 	w, h := ed.nodeWH(n)
-	return sp, w * ed.zoom, h * ed.zoom
+	return sp, w * ed.worldPx(), h * ed.worldPx()
 }
 
 func (ed *Editor) envChipRect(n *Node) (f32.Point, f32.Point) {
 	sp, w, _ := ed.nodeScreenRect(n)
-	gap := 4 * ed.zoom
-	chipH := 16 * ed.zoom
-	return f32.Pt(sp.X, sp.Y-gap-chipH), f32.Pt(sp.X+w, sp.Y-gap)
-}
-
-func (ed *Editor) bodyBoxAt(pt f32.Point) *Node {
-	pp := image.Pt(int(pt.X), int(pt.Y))
-	nodes := ed.Scenario.Nodes
-	for i := len(nodes) - 1; i >= 0; i-- {
-		n := nodes[i]
-		if box, ok := ed.bodyBoxRect(n); ok && pp.In(box) {
-			return n
-		}
+	gap := ed.zdp(4)
+	chipH := ed.zdp(16)
+	if h := float32(n.chipH); h > chipH {
+		chipH = h
 	}
-	return nil
+	return f32.Pt(sp.X, sp.Y-gap-chipH), f32.Pt(sp.X+w, sp.Y-gap)
 }
 
 func (ed *Editor) bodyBoxRect(n *Node) (image.Rectangle, bool) {
@@ -1843,8 +2517,67 @@ func (ed *Editor) bodyBoxRect(n *Node) (image.Rectangle, bool) {
 		return image.Rectangle{}, false
 	}
 	sp, w, h := ed.nodeScreenRect(n)
-	top := sp.Y + ed.nodeH*ed.zoom
+	top := sp.Y + ed.nodeH*ed.worldPx()
 	return image.Rect(int(sp.X), int(top), int(sp.X+w), int(sp.Y+h)), true
+}
+
+func (ed *Editor) edgePx() int {
+	px := ed.onePx
+	if px <= 0 {
+		px = 1
+	}
+	edge := int(px*ed.zoom + 0.5)
+	if edge < 1 {
+		edge = 1
+	}
+	return edge
+}
+
+func (ed *Editor) bodyFieldRect(n *Node) (field, inner image.Rectangle, ok bool) {
+	box, ok := ed.bodyBoxRect(n)
+	if !ok {
+		return field, inner, false
+	}
+	edge := ed.edgePx()
+	field = image.Rect(box.Min.X+edge, box.Min.Y, box.Max.X-edge, box.Max.Y-edge)
+	if field.Dx() <= 0 || field.Dy() <= 0 {
+		return field, inner, false
+	}
+	pad := int(ed.zdp(4))
+	if pad < 1 {
+		pad = 1
+	}
+	inner = field.Inset(pad)
+	return field, inner, inner.Dx() > 0 && inner.Dy() > 0
+}
+
+func (ed *Editor) inBodyText(n *Node, pp image.Point) bool {
+	_, inner, ok := ed.bodyFieldRect(n)
+	return ok && pp.In(inner)
+}
+
+func (ed *Editor) pressBody(n *Node) {
+	ed.wantFocus = false
+	ed.bodyPressID = n.ID
+	if !ed.selected[n.ID] {
+		ed.selectOnly(n.ID)
+	} else {
+		ed.selNodeID = n.ID
+		ed.selEdgeID = ""
+	}
+	ed.mode = modeProps
+}
+
+func (ed *Editor) chipHit(n *Node, pt f32.Point) bool {
+	if !n.Kind.IsRequest() || n.EnvID == "" || n.chipOff {
+		return false
+	}
+	c0, c1 := ed.envChipRect(n)
+	right := c1.X
+	if n.chipW > 0 {
+		right = c0.X + float32(n.chipW)
+	}
+	return pt.X >= c0.X && pt.X <= right && pt.Y >= c0.Y && pt.Y <= c1.Y
 }
 
 func (ed *Editor) envName(id string) string {
@@ -1865,6 +2598,12 @@ func (ed *Editor) trySelectNode(n *Node, e pointer.Event, w f32.Point, zIdx int)
 			delete(ed.selected, n.ID)
 			if ed.selNodeID == n.ID {
 				ed.selNodeID = ""
+				for i := len(ed.Scenario.Nodes) - 1; i >= 0; i-- {
+					if id := ed.Scenario.Nodes[i].ID; ed.selected[id] {
+						ed.selNodeID = id
+						break
+					}
+				}
 			}
 		} else {
 			ed.selected[n.ID] = true
@@ -1910,11 +2649,12 @@ func (ed *Editor) trySelectNode(n *Node, e pointer.Event, w f32.Point, zIdx int)
 }
 
 func (ed *Editor) condSlotHit(n *Node) float32 {
-	total := ed.outSlots(n)
-	spacing := ed.nodeH * ed.zoom / float32(total+1)
-	hit := ed.portHit
-	if max := spacing * 0.45; hit > max {
+	hit := ed.hitR()
+	if max := ed.condSlotGap(n) * 0.5; hit > max {
 		hit = max
+	}
+	if r := ed.condDotR(n); hit < r {
+		hit = r
 	}
 	return hit
 }
@@ -1950,7 +2690,7 @@ func (ed *Editor) pressCondSlots(n *Node, pt f32.Point, w f32.Point) bool {
 	}
 	for i, oe := range outs {
 		if dist(pt, ed.toScreen(ed.outPortAt(n, i))) <= hit {
-			ed.grabEdge(oe, true, w)
+			ed.armGrab(oe, true, pt)
 			return true
 		}
 	}
@@ -1986,7 +2726,7 @@ func (ed *Editor) pressPorts(n *Node, pt f32.Point, w f32.Point) bool {
 			break
 		}
 	}
-	ed.grabEdge(pick, pick.To == n.ID, w)
+	ed.armGrab(pick, pick.To == n.ID, pt)
 	return true
 }
 
@@ -2007,7 +2747,7 @@ func (ed *Editor) onPress(e pointer.Event) {
 	if ed.customMenuOpen && pp.In(ed.customPopup) {
 		return
 	}
-	if pp.In(ed.paletteBar) {
+	if ed.overPalette(pp) {
 		if !pp.In(ed.customRect) {
 			ed.customMenuOpen = false
 		}
@@ -2029,29 +2769,26 @@ func (ed *Editor) onPress(e pointer.Event) {
 		if n.Kind == KindLoop {
 			continue
 		}
-		if n.Kind.IsRequest() && n.EnvID != "" {
-			c0, c1 := ed.envChipRect(n)
-			if pt.X >= c0.X && pt.X <= c1.X && pt.Y >= c0.Y && pt.Y <= c1.Y {
-				ed.envMenuNodeID = n.ID
-				return
-			}
+		if ed.chipHit(n, pt) {
+			ed.envMenuNodeID = n.ID
+			return
+		}
+		if ed.inBodyText(n, pp) {
+			ed.pressBody(n)
+			return
 		}
 		if ed.pressPorts(n, pt, w) {
+			return
+		}
+		if _, onPort := ed.portAt(n, pt); onPort {
+			ed.trySelectNode(n, e, w, i)
 			return
 		}
 		if ed.pressResize(n, pt) {
 			return
 		}
 		if box, ok := ed.bodyBoxRect(n); ok && pp.In(box) {
-			ed.wantFocus = false
-			ed.bodyPressID = n.ID
-			if !ed.selected[n.ID] {
-				ed.selectOnly(n.ID)
-			} else {
-				ed.selNodeID = n.ID
-				ed.selEdgeID = ""
-			}
-			ed.mode = modeProps
+			ed.pressBody(n)
 			return
 		}
 		sp, nw, nh := ed.nodeScreenRect(n)
@@ -2062,16 +2799,9 @@ func (ed *Editor) onPress(e pointer.Event) {
 	}
 
 	if e2, t := ed.edgeHit(pt); e2 != nil {
-		switch {
-		case t >= 0.8:
-			ed.grabEdge(e2, true, w)
-		case t <= 0.2:
-			ed.grabEdge(e2, false, w)
-		default:
-			ed.selEdgeID = e2.ID
-			ed.selNodeID = ""
-			ed.selected = make(map[string]bool)
-			ed.mode = modeProps
+		ed.armGrab(e2, t >= 0.8, pt)
+		if t < 0.8 && t > 0.2 {
+			ed.grabPending = nil
 		}
 		return
 	}
@@ -2084,11 +2814,15 @@ func (ed *Editor) onPress(e pointer.Event) {
 		if ed.pressPorts(n, pt, w) {
 			return
 		}
+		if _, onPort := ed.portAt(n, pt); onPort {
+			ed.trySelectNode(n, e, w, -1)
+			return
+		}
 		if ed.pressResize(n, pt) {
 			return
 		}
 		sp, nw, _ := ed.nodeScreenRect(n)
-		headerH := ed.nodeH * ed.zoom
+		headerH := ed.nodeH * ed.worldPx()
 		if pt.X >= sp.X && pt.X <= sp.X+nw && pt.Y >= sp.Y && pt.Y <= sp.Y+headerH {
 			ed.trySelectNode(n, e, w, -1)
 			return
@@ -2098,6 +2832,18 @@ func (ed *Editor) onPress(e pointer.Event) {
 	ed.marquee = true
 	ed.marqueeStart = pt
 	ed.marqueeCur = pt
+}
+
+func (ed *Editor) overPalette(pp image.Point) bool {
+	if pp.In(ed.customRect) {
+		return true
+	}
+	for _, r := range ed.paletteRects {
+		if pp.In(r) {
+			return true
+		}
+	}
+	return false
 }
 
 func (ed *Editor) interacting() bool {
@@ -2128,13 +2874,13 @@ func (e resizeEdge) cursor() pointer.Cursor {
 func (ed *Editor) resizeEdgeHit(n *Node, pt f32.Point) (resizeEdge, bool) {
 	sp, nw, nh := ed.nodeScreenRect(n)
 	var e resizeEdge
-	if dist(pt, f32.Pt(sp.X+nw, sp.Y+nh)) <= ed.portHit*1.2 {
+	if dist(pt, f32.Pt(sp.X+nw, sp.Y+nh)) <= ed.hitR()*1.2 {
 		e.r, e.b = true, true
 		return e, true
 	}
-	m := ed.portHit * 0.5
-	if m < 3 {
-		m = 3
+	m := ed.hitR() * 0.5
+	if min := ed.dpx(3); m < min {
+		m = min
 	}
 	if pt.X < sp.X-m || pt.X > sp.X+nw+m || pt.Y < sp.Y-m || pt.Y > sp.Y+nh+m {
 		return e, false
@@ -2147,20 +2893,8 @@ func (ed *Editor) resizeEdgeHit(n *Node, pt f32.Point) (resizeEdge, bool) {
 }
 
 func (ed *Editor) resizeEdgeAt(pt f32.Point) (*Node, resizeEdge) {
-	nodes := ed.Scenario.Nodes
-	for pass := 0; pass < 2; pass++ {
-		for i := len(nodes) - 1; i >= 0; i-- {
-			n := nodes[i]
-			if (n.Kind == KindLoop) != (pass == 1) {
-				continue
-			}
-			if _, ok := ed.portAt(n, pt); ok && n.HasPorts() {
-				return nil, resizeEdge{}
-			}
-			if e, ok := ed.resizeEdgeHit(n, pt); ok {
-				return n, e
-			}
-		}
+	if p := ed.probeAt(pt); p.kind == probeResize {
+		return p.node, p.resize
 	}
 	return nil, resizeEdge{}
 }
@@ -2193,6 +2927,15 @@ func (ed *Editor) lastEdgeTo(nodeID string) *Edge {
 
 func (ed *Editor) onDrag(pt f32.Point) {
 	ed.setHover(pt)
+	if e := ed.grabPending; e != nil {
+		if dist(pt, ed.grabStart) <= ed.slop() {
+			return
+		}
+		ed.grabPending = nil
+		if ed.Scenario.EdgeByID(e.ID) != nil {
+			ed.grabEdge(e, ed.grabFree, ed.toWorld(pt))
+		}
+	}
 	switch {
 	case ed.connecting():
 		ed.connectPos = ed.toWorld(pt)
@@ -2200,6 +2943,9 @@ func (ed *Editor) onDrag(pt f32.Point) {
 		if n := ed.Scenario.NodeByID(ed.resizeNodeID); n != nil {
 			w := ed.toWorld(pt)
 			minW, minH := nodeMinSize(n, ed.nodeW, ed.nodeH)
+			if span := ed.condSpan(n); minH < span {
+				minH = span
+			}
 			e := ed.resizeEdge
 			if !e.any() {
 				e.r, e.b = true, true
@@ -2275,7 +3021,7 @@ func (ed *Editor) onDrag(pt f32.Point) {
 			}
 		}
 	case ed.panning:
-		ed.pan = ed.panOrigin.Add(pt.Sub(ed.panStart))
+		ed.pan = ed.panOrigin.Add(pt.Sub(ed.panStart).Div(ed.scale()))
 	case ed.marquee:
 		ed.marqueeCur = pt
 		ed.applyMarquee(pt)
@@ -2289,11 +3035,11 @@ func (ed *Editor) dropTargetAt(pt f32.Point, exclude string, allowStart bool) (*
 		}
 		sp, nw, nh := ed.nodeScreenRect(n)
 		if n.Kind == KindLoop {
-			nh = ed.nodeH * ed.zoom
+			nh = ed.nodeH * ed.worldPx()
 		}
 		side, d := ed.nearestSide(n, pt)
 		rectHit := pt.X >= sp.X && pt.X <= sp.X+nw && pt.Y >= sp.Y && pt.Y <= sp.Y+nh
-		if side != "" && (d <= ed.portHit*1.5 || rectHit) {
+		if side != "" && (d <= ed.hitR()*1.5 || rectHit) {
 			return side, true
 		}
 		return "", false
@@ -2376,17 +3122,35 @@ func (ed *Editor) finishConnect(pt f32.Point) {
 }
 
 func (ed *Editor) onRelease(pt f32.Point) {
+	if e := ed.grabPending; e != nil && dist(pt, ed.grabStart) > ed.slop() {
+		ed.grabPending = nil
+		if ed.Scenario.EdgeByID(e.ID) != nil {
+			ed.grabEdge(e, ed.grabFree, ed.toWorld(pt))
+		}
+	}
 	if ed.connecting() {
 		ed.finishConnect(pt)
 	}
 	if ed.marquee {
 		ed.applyMarquee(pt)
 	}
+	ed.endInteraction()
+}
+
+func (ed *Editor) onCancel() {
+	if ed.reconnectEdge != nil {
+		ed.Scenario.Edges = append(ed.Scenario.Edges, ed.reconnectEdge)
+	}
+	ed.endInteraction()
+}
+
+func (ed *Editor) endInteraction() {
 	ed.connectFromID = ""
 	ed.connectFromSide = ""
 	ed.connectToID = ""
 	ed.connectToSide = ""
 	ed.reconnectEdge = nil
+	ed.grabPending = nil
 	ed.dragNodeID = ""
 	ed.dragMembers = ed.dragMembers[:0]
 	ed.dragMoved = false
@@ -2406,7 +3170,7 @@ func (ed *Editor) applyMarquee(pt f32.Point) {
 	if y0 > y1 {
 		y0, y1 = y1, y0
 	}
-	if x1-x0 < 4 && y1-y0 < 4 {
+	if click := ed.dpx(4); x1-x0 < click && y1-y0 < click {
 		ed.clearSelection()
 		return
 	}
@@ -2416,7 +3180,7 @@ func (ed *Editor) applyMarquee(pt f32.Point) {
 	for _, n := range ed.Scenario.Nodes {
 		sp, nw, nh := ed.nodeScreenRect(n)
 		if n.Kind == KindLoop {
-			nh = ed.nodeH * ed.zoom
+			nh = ed.nodeH * ed.worldPx()
 		}
 		if sp.X <= x1 && sp.X+nw >= x0 && sp.Y <= y1 && sp.Y+nh >= y0 {
 			ed.selected[n.ID] = true
@@ -2433,9 +3197,34 @@ func (ed *Editor) edgeAt(pt f32.Point) *Edge {
 	return e
 }
 
+func (ed *Editor) edgeTol(selected bool) float32 {
+	stroke := ed.zdp(2)
+	if selected {
+		stroke = ed.zdp(3)
+	}
+	if stroke < 1 {
+		stroke = 1
+	}
+	k := ed.zoom
+	if k > 1 {
+		k = 1
+	} else if k < 0.6 {
+		k = 0.6
+	}
+	tol := ed.portHit * 0.7 * k
+	if min := stroke/2 + ed.dpx(4); tol < min {
+		tol = min
+	}
+	return tol
+}
+
+func (ed *Editor) arrowTip(p1, o1 f32.Point) (base f32.Point, half float32) {
+	ah := ed.zdp(14)
+	return f32.Pt(p1.X+o1.X*ah, p1.Y+o1.Y*ah), ah * 0.6
+}
+
 func (ed *Editor) edgeHit(pt f32.Point) (*Edge, float32) {
-	const samples = 28
-	hit := ed.portHit * 0.7
+	pp := image.Pt(int(pt.X), int(pt.Y))
 	for i := len(ed.Scenario.Edges) - 1; i >= 0; i-- {
 		e := ed.Scenario.Edges[i]
 		from := ed.Scenario.NodeByID(e.From)
@@ -2443,24 +3232,64 @@ func (ed *Editor) edgeHit(pt f32.Point) (*Edge, float32) {
 		if from == nil || to == nil {
 			continue
 		}
+		if e.Cond != CondAlways && pp.In(e.pill) {
+			return e, 0.5
+		}
 		w0, w1, o0, o1 := ed.edgeGeom(e, from, to)
 		p0 := ed.toScreen(w0)
 		p1 := ed.toScreen(w1)
 		c0, c1 := ed.edgeControlsDir(p0, p1, o0, o1)
+		base, half := ed.arrowTip(p1, o1)
+		hit := ed.edgeTol(e.ID == ed.selEdgeID)
+		samples := 28
+		if ed.portHit > 0 {
+			if n := int((dist(p0, c0) + dist(c0, c1) + dist(c1, base)) / (2 * ed.portHit)); n > samples {
+				samples = n
+			}
+			if samples > 160 {
+				samples = 160
+			}
+		}
 		bestT := float32(-1)
 		bestD := hit
-		for k := 0; k <= samples; k++ {
-			t := float32(k) / samples
-			if d := dist(pt, bezierAt(p0, c0, c1, p1, t)); d <= bestD {
+		prev := p0
+		for k := 1; k <= samples; k++ {
+			cur := bezierAt(p0, c0, c1, base, float32(k)/float32(samples))
+			if d, u := segDist(pt, prev, cur); d <= bestD {
 				bestD = d
-				bestT = t
+				bestT = (float32(k-1) + u) / float32(samples)
 			}
+			prev = cur
 		}
 		if bestT >= 0 {
 			return e, bestT
 		}
+		perp := f32.Pt(-o1.Y, o1.X)
+		along := (pt.X-p1.X)*o1.X + (pt.Y-p1.Y)*o1.Y
+		across := (pt.X-p1.X)*perp.X + (pt.Y-p1.Y)*perp.Y
+		if across < 0 {
+			across = -across
+		}
+		if ah := dist(p1, base); ah > 0 && along >= 0 && along <= ah && across <= half*along/ah+hit/2 {
+			return e, 1
+		}
 	}
 	return nil, 0
+}
+
+func segDist(p, a, b f32.Point) (float32, float32) {
+	ab := b.Sub(a)
+	l2 := ab.X*ab.X + ab.Y*ab.Y
+	if l2 == 0 {
+		return dist(p, a), 0
+	}
+	u := ((p.X-a.X)*ab.X + (p.Y-a.Y)*ab.Y) / l2
+	if u < 0 {
+		u = 0
+	} else if u > 1 {
+		u = 1
+	}
+	return dist(p, f32.Pt(a.X+ab.X*u, a.Y+ab.Y*u)), u
 }
 
 func (ed *Editor) drawGrid(gtx layout.Context, size image.Point) {
@@ -2469,11 +3298,11 @@ func (ed *Editor) drawGrid(gtx layout.Context, size image.Point) {
 		return
 	}
 	col := theme.Mix(theme.BgDark, theme.Fg, 0.06)
-	offX := int(ed.pan.X) % step
+	offX := int(ed.pan.X*ed.scale()) % step
 	if offX < 0 {
 		offX += step
 	}
-	offY := int(ed.pan.Y) % step
+	offY := int(ed.pan.Y*ed.scale()) % step
 	if offY < 0 {
 		offY += step
 	}
@@ -2508,20 +3337,29 @@ func (ed *Editor) drawViewBadges(gtx layout.Context, th *material.Theme, size im
 	pad := gtx.Dp(unit.Dp(6))
 	bh := gtx.Sp(unit.Sp(10)) + pad
 	x := pad
-	badge := func(txt string) image.Rectangle {
+	badge := func(txt string, tag event.Tag) image.Rectangle {
 		tw := widgets.MeasureTextWidthCached(gtx, th, unit.Sp(10), font.Font{}, txt)
 		rect := image.Rect(x, pad, x+tw+pad*2, pad*2+bh)
 		rr := gtx.Dp(unit.Dp(4))
+		for {
+			if _, ok := gtx.Event(pointer.Filter{Target: tag, Kinds: pointer.Press | pointer.Release | pointer.Cancel}); !ok {
+				break
+			}
+		}
+		area := clip.Rect(rect).Push(gtx.Ops)
+		event.Op(gtx.Ops, tag)
+		pointer.CursorPointer.Add(gtx.Ops)
+		area.Pop()
 		paint.FillShape(gtx.Ops, theme.BgPopup, clip.UniformRRect(rect, rr).Op(gtx.Ops))
 		paint.FillShape(gtx.Ops, theme.BorderSubtle, clip.Stroke{Path: clip.UniformRRect(rect, rr).Path(gtx.Ops), Width: 1}.Op())
 		ed.drawText(gtx, th, image.Pt(rect.Min.X+pad, rect.Min.Y+pad/2+1), tw+pad, unit.Sp(10), txt, theme.FgMuted)
 		x = rect.Max.X + pad
 		return rect
 	}
-	ed.fitBadge = badge("fit view")
+	ed.fitBadge = badge("fit view", &ed.fitBadge)
 	ed.zoomBadge = image.Rectangle{}
 	if ed.zoom < 0.999 || ed.zoom > 1.001 {
-		ed.zoomBadge = badge("zoom " + itoa(int(ed.zoom*100+0.5)) + "% · reset")
+		ed.zoomBadge = badge("zoom "+itoa(int(ed.zoom*100+0.5))+"% · reset", &ed.zoomBadge)
 	}
 }
 
@@ -2558,8 +3396,9 @@ func (ed *Editor) fitView() {
 	minY -= margin
 	maxX += margin
 	maxY += margin
-	z := float32(ed.canvasSize.X) / (maxX - minX)
-	if zh := float32(ed.canvasSize.Y) / (maxY - minY); zh < z {
+	view := f32.Pt(float32(ed.canvasSize.X), float32(ed.canvasSize.Y)).Div(ed.scale())
+	z := view.X / (maxX - minX)
+	if zh := view.Y / (maxY - minY); zh < z {
 		z = zh
 	}
 	if z > 1 {
@@ -2571,11 +3410,11 @@ func (ed *Editor) fitView() {
 	ed.setZoom(z)
 	cx := (minX + maxX) / 2
 	cy := (minY + maxY) / 2
-	ed.pan = f32.Pt(float32(ed.canvasSize.X)/2-cx*z, float32(ed.canvasSize.Y)/2-cy*z)
+	ed.pan = f32.Pt(view.X/2-cx*z, view.Y/2-cy*z)
 }
 
 func (ed *Editor) resetZoom() {
-	c := f32.Pt(float32(ed.canvasSize.X)/2, float32(ed.canvasSize.Y)/2)
+	c := f32.Pt(float32(ed.canvasSize.X)/2, float32(ed.canvasSize.Y)/2).Div(ed.scale())
 	ratio := 1 / ed.zoom
 	ed.pan = f32.Pt(c.X-(c.X-ed.pan.X)*ratio, c.Y-(c.Y-ed.pan.Y)*ratio)
 	ed.setZoom(1)
@@ -2597,6 +3436,7 @@ func (ed *Editor) strokeBezier(gtx layout.Context, p0, c0, c1, p1 f32.Point, col
 }
 
 func (ed *Editor) drawEdge(gtx layout.Context, th *material.Theme, e *Edge) {
+	e.pill, e.pillTxt = image.Rectangle{}, image.Rectangle{}
 	from := ed.Scenario.NodeByID(e.From)
 	to := ed.Scenario.NodeByID(e.To)
 	if from == nil || to == nil {
@@ -2627,19 +3467,61 @@ func (ed *Editor) drawEdge(gtx layout.Context, th *material.Theme, e *Edge) {
 	if e.Cond == CondAlways {
 		return
 	}
-	mid := bezierAt(p0, c0, c1, p1, 0.5)
-	label := e.Summary()
-	lblSp := unit.Sp(10 * ed.zoom)
-	txtW := widgets.MeasureTextWidthCached(gtx, th, lblSp, font.Font{}, label)
-	padX := int(float32(gtx.Dp(unit.Dp(6))) * ed.zoom)
-	padY := int(float32(gtx.Dp(unit.Dp(3))) * ed.zoom)
-	bw := txtW + padX*2
-	bh := gtx.Sp(lblSp) + padY*2 + gtx.Dp(unit.Dp(2))
-	rect := image.Rect(int(mid.X)-bw/2, int(mid.Y)-bh/2, int(mid.X)+bw/2, int(mid.Y)+bh/2)
-	rr := gtx.Dp(unit.Dp(4))
+	mid := bezierAt(p0, c0, c1, ed.arrowBase(gtx, p1, o1), 0.5)
+	txt, td := ed.recordText(gtx, th, ed.csp(10), e.Summary(), theme.Fg)
+	padX := int(ed.zdp(6))
+	padY := int(ed.zdp(3))
+	bw := td.X + padX*2
+	bh := td.Y + padY*2
+	x0 := int(mid.X) - bw/2
+	y0 := int(mid.Y) - bh/2
+	rect := image.Rect(x0, y0, x0+bw, y0+bh)
+	rr := pillRadius(gtx.Dp(unit.Dp(4)), rect)
 	paint.FillShape(gtx.Ops, theme.BgPopup, clip.UniformRRect(rect, rr).Op(gtx.Ops))
 	paint.FillShape(gtx.Ops, col, clip.Stroke{Path: clip.UniformRRect(rect, rr).Path(gtx.Ops), Width: 1}.Op())
-	ed.drawText(gtx, th, image.Pt(rect.Min.X+padX, rect.Min.Y+padY), bw, lblSp, label, theme.Fg)
+	at := image.Pt(rect.Min.X+padX, rect.Min.Y+padY)
+	ts := op.Offset(at).Push(gtx.Ops)
+	txt.Add(gtx.Ops)
+	ts.Pop()
+	e.pill = rect
+	e.pillTxt = image.Rectangle{Min: at, Max: at.Add(td)}
+}
+
+func textRowH(gtx layout.Context, minDp unit.Dp, size unit.Sp) int {
+	h := gtx.Dp(minDp)
+	if need := gtx.Sp(size)*3/2 + gtx.Dp(unit.Dp(6)); h < need {
+		h = need
+	}
+	return h
+}
+
+func pillRadius(want int, rect image.Rectangle) int {
+	if max := rect.Dy() / 2; want > max {
+		want = max
+	}
+	if max := rect.Dx() / 2; want > max {
+		want = max
+	}
+	if want < 0 {
+		want = 0
+	}
+	return want
+}
+
+func loopHeaderShape(hdr image.Rectangle, r int) clip.RRect {
+	r = pillRadius(r, hdr)
+	return clip.RRect{Rect: hdr, NW: r, NE: r}
+}
+
+func (ed *Editor) recordText(gtx layout.Context, th *material.Theme, size unit.Sp, txt string, col color.NRGBA) (op.CallOp, image.Point) {
+	g := gtx
+	g.Constraints.Min = image.Point{}
+	macro := op.Record(gtx.Ops)
+	lbl := material.Label(th, size, txt)
+	lbl.Color = col
+	lbl.MaxLines = 1
+	d := lbl.Layout(g)
+	return macro.Stop(), d.Size
 }
 
 func (ed *Editor) arrowLen(gtx layout.Context) float32 {
@@ -2668,7 +3550,7 @@ func (ed *Editor) drawBodyBox(gtx layout.Context, th *material.Theme, n *Node, b
 	if edge < 1 {
 		edge = 1
 	}
-	field := image.Rect(box.Min.X+edge, box.Min.Y, box.Max.X-edge, box.Max.Y-edge)
+	field, inner, innerOK := ed.bodyFieldRect(n)
 	if field.Dx() <= 0 || field.Dy() <= 0 {
 		return
 	}
@@ -2680,12 +3562,7 @@ func (ed *Editor) drawBodyBox(gtx layout.Context, th *material.Theme, n *Node, b
 	}
 	rr := clip.RRect{Rect: field, SW: r, SE: r}
 	paint.FillShape(gtx.Ops, theme.BgField, rr.Op(gtx.Ops))
-	pad := int(4 * ed.zoom)
-	if pad < 1 {
-		pad = 1
-	}
-	inner := field.Inset(pad)
-	if inner.Dx() <= 0 || inner.Dy() <= 0 {
+	if !innerOK {
 		return
 	}
 	defer op.Offset(inner.Min).Push(gtx.Ops).Pop()
@@ -2695,15 +3572,19 @@ func (ed *Editor) drawBodyBox(gtx layout.Context, th *material.Theme, n *Node, b
 	g.Constraints = layout.Exact(inner.Size())
 	editorExtraKeys(g, e)
 	for {
-		if _, ok := e.Update(g); !ok {
+		ev, ok := e.Update(g)
+		if !ok {
 			break
+		}
+		if _, ok := ev.(widget.SubmitEvent); ok {
+			gtx.Execute(key.FocusCmd{Tag: ed})
 		}
 	}
 	if ed.bodyPressID == n.ID {
 		e.SetScrollCaret(false)
 	}
 	me := material.Editor(th, e, hint)
-	me.TextSize = unit.Sp(10 * ed.zoom)
+	me.TextSize = ed.csp(10)
 	me.Font.Typeface = widgets.MonoTypeface
 	me.HintColor = theme.FgDim
 	viewH := inner.Dy()
@@ -2768,15 +3649,25 @@ func (ed *Editor) drawNode(gtx layout.Context, th *material.Theme, n *Node) {
 	sp, nwF, nhF := ed.nodeScreenRect(n)
 	w := int(nwF)
 	h := int(nhF)
-	if sp.X > float32(ed.canvasSize.X) || sp.Y > float32(ed.canvasSize.Y) ||
+	n.warnRect = image.Rectangle{}
+	above := float32(0)
+	if n.Kind.IsRequest() {
+		above = ed.zdp(36)
+		if h := float32(n.chipH) + ed.zdp(20); h > above {
+			above = h
+		}
+	}
+	n.chipOff = false
+	if sp.X > float32(ed.canvasSize.X) || sp.Y-above > float32(ed.canvasSize.Y) ||
 		sp.X+float32(w) < 0 || sp.Y+float32(h) < 0 {
+		n.chipOff = true
 		return
 	}
 	x := int(sp.X)
 	y := int(sp.Y)
 	rect := image.Rect(x, y, x+w, y+h)
 	r := int(float32(gtx.Dp(unit.Dp(6))) * ed.zoom)
-	headerH := int(ed.nodeH * ed.zoom)
+	headerH := int(ed.nodeH * ed.worldPx())
 
 	isLoop := n.Kind == KindLoop
 	if isLoop {
@@ -2784,7 +3675,7 @@ func (ed *Editor) drawNode(gtx layout.Context, th *material.Theme, n *Node) {
 		body.A = 130
 		paint.FillShape(gtx.Ops, body, clip.UniformRRect(rect, r).Op(gtx.Ops))
 		hdr := image.Rect(x, y, x+w, y+headerH)
-		paint.FillShape(gtx.Ops, theme.BgPopup, clip.UniformRRect(hdr, r).Op(gtx.Ops))
+		paint.FillShape(gtx.Ops, theme.BgPopup, loopHeaderShape(hdr, r).Op(gtx.Ops))
 		paint.FillShape(gtx.Ops, theme.BorderSubtle, clip.Rect{Min: image.Pt(x, y+headerH-1), Max: image.Pt(x+w, y+headerH)}.Op())
 	} else {
 		paint.FillShape(gtx.Ops, theme.BgPopup, clip.UniformRRect(rect, r).Op(gtx.Ops))
@@ -2822,48 +3713,49 @@ func (ed *Editor) drawNode(gtx layout.Context, th *material.Theme, n *Node) {
 
 	padX := int(float32(gtx.Dp(unit.Dp(10))) * ed.zoom)
 	titleW := w - padX*2
-	n.warnRect = image.Rectangle{}
 	if missing := ed.missingVars(n); len(missing) > 0 {
 		ws := float32(gtx.Dp(unit.Dp(12))) * ed.zoom
-		wx := float32(x+w-edge) - 5*ed.zoom - ws
-		wy := float32(y+edge) + 5*ed.zoom
+		wx := float32(x+w-edge) - ed.zdp(5) - ws
+		wy := float32(y+edge) + ed.zdp(5)
 		drawWarnIcon(gtx, f32.Pt(wx, wy), ws, warnColor)
-		n.warnRect = image.Rect(int(wx)-2, int(wy)-2, int(wx+ws)+2, int(wy+ws)+2)
-		titleW = int(wx-4*ed.zoom) - (x + padX)
+		wm := gtx.Dp(unit.Dp(2))
+		n.warnRect = image.Rect(int(wx)-wm, int(wy)-wm, int(wx+ws)+wm, int(wy+ws)+wm).Intersect(rect)
+		titleW = int(wx-ed.zdp(4)) - (x + padX)
 		if titleW < 1 {
 			titleW = 1
 		}
 	}
-	ed.drawText(gtx, th, image.Pt(x+padX, y+int(float32(gtx.Dp(unit.Dp(8)))*ed.zoom)), titleW, unit.Sp(12*ed.zoom), n.DisplayName(), theme.Fg)
-	ed.drawText(gtx, th, image.Pt(x+padX, y+int(float32(gtx.Dp(unit.Dp(28)))*ed.zoom)), w-padX*2, unit.Sp(10*ed.zoom), n.Summary(), theme.FgMuted)
+	ed.drawText(gtx, th, image.Pt(x+padX, y+int(float32(gtx.Dp(unit.Dp(8)))*ed.zoom)), titleW, ed.csp(12), n.DisplayName(), theme.Fg)
+	ed.drawText(gtx, th, image.Pt(x+padX, y+int(float32(gtx.Dp(unit.Dp(28)))*ed.zoom)), w-padX*2, ed.csp(10), n.Summary(), theme.FgMuted)
 
 	if isLoop {
-		endLbl := "↻ iteration end · ×"
+		endLbl := "iteration end · ×"
 		if src := strings.TrimSpace(n.LoopSrcEd.Text()); src != "" {
-			endLbl = "↻ iteration end · each " + src
+			endLbl = "iteration end · each " + src
 		} else if cnt := strings.TrimSpace(n.CountEd.Text()); cnt != "" {
 			endLbl += cnt
 		} else {
 			endLbl += "1"
 		}
 		loopCol := kindColor(KindLoop)
-		lblSp := unit.Sp(9 * ed.zoom)
-		footH := gtx.Sp(lblSp) + int(6*ed.zoom)
+		lblSp := ed.csp(9)
+		_, lblD := ed.recordText(gtx, th, lblSp, "iteration start", loopCol)
+		footH := lblD.Y + int(ed.zdp(4))
 		footTop := y + h - footH
-		if footTop > y+headerH+gtx.Sp(lblSp) {
+		if footTop > y+headerH+footH {
 			cl := clip.UniformRRect(rect, r).Push(gtx.Ops)
 			footBg := loopCol
 			footBg.A = 22
 			paint.FillShape(gtx.Ops, footBg, clip.Rect(image.Rect(x, footTop, x+w, y+h)).Op())
 			paint.FillShape(gtx.Ops, theme.BorderSubtle, clip.Rect(image.Rect(x+edge, footTop, x+w-edge, footTop+1)).Op())
 			cl.Pop()
-			ed.drawText(gtx, th, image.Pt(x+padX, y+headerH+int(3*ed.zoom)), w-padX*2, lblSp, "▶ iteration start", loopCol)
-			ed.drawText(gtx, th, image.Pt(x+padX, footTop+int(3*ed.zoom)), w-padX*2, lblSp, endLbl, loopCol)
+			ed.drawText(gtx, th, image.Pt(x+padX, y+headerH+int(ed.zdp(2))), w-padX*2, lblSp, "iteration start", loopCol)
+			ed.drawText(gtx, th, image.Pt(x+padX, footTop+int(ed.zdp(2))), w-padX*2, lblSp, endLbl, loopCol)
 
 			ax := float32(x) + float32(stripeW)*2.5
-			topY := float32(y+headerH) + float32(gtx.Sp(lblSp)) + 8*ed.zoom
-			botY := float32(footTop) - 4*ed.zoom
-			if botY > topY+12*ed.zoom {
+			topY := float32(y+headerH+footH) + ed.zdp(4)
+			botY := float32(footTop) - ed.zdp(4)
+			if botY > topY+ed.zdp(12) {
 				lcol := loopCol
 				lcol.A = 110
 				lw := float32(gtx.Dp(unit.Dp(1)))
@@ -2875,9 +3767,9 @@ func (ed *Editor) drawNode(gtx layout.Context, th *material.Theme, n *Node) {
 				lp.MoveTo(f32.Pt(ax, botY))
 				lp.LineTo(f32.Pt(ax, topY))
 				paint.FillShape(gtx.Ops, lcol, clip.Stroke{Path: lp.End(), Width: lw}.Op())
-				ah := 4 * ed.zoom
-				if ah < 3 {
-					ah = 3
+				ah := ed.zdp(4)
+				if min := ed.dpx(3); ah < min {
+					ah = min
 				}
 				var ap clip.Path
 				ap.Begin(gtx.Ops)
@@ -2891,33 +3783,41 @@ func (ed *Editor) drawNode(gtx layout.Context, th *material.Theme, n *Node) {
 	}
 
 	chipRight := x
+	n.chipH = 0
+	n.chipTxt = image.Rectangle{}
 	if n.Kind.IsRequest() && n.EnvID != "" {
 		c0, c1 := ed.envChipRect(n)
-		label := "env: " + ed.envName(n.EnvID)
-		lblSp := unit.Sp(9 * ed.zoom)
-		tw := widgets.MeasureTextWidthCached(gtx, th, lblSp, font.Font{}, label)
-		chipPad := int(4 * ed.zoom)
-		chip := image.Rect(int(c0.X), int(c0.Y), int(c0.X)+tw+chipPad*2, int(c1.Y))
-		bg := theme.BgPopup
-		paint.FillShape(gtx.Ops, bg, clip.UniformRRect(chip, int(4*ed.zoom)).Op(gtx.Ops))
-		bcol := theme.BorderSubtle
-		if n.EnvID != "" {
-			bcol = theme.Accent
+		txt, td := ed.recordText(gtx, th, ed.csp(9), "env: "+ed.envName(n.EnvID), theme.FgMuted)
+		chipPad := int(ed.zdp(4))
+		padY := int(ed.zdp(1))
+		chipH := int(c1.Y) - int(c0.Y)
+		if need := td.Y + 2*padY; chipH < need {
+			chipH = need
 		}
-		paint.FillShape(gtx.Ops, bcol, clip.Stroke{Path: clip.UniformRRect(chip, int(4*ed.zoom)).Path(gtx.Ops), Width: 1}.Op())
-		ed.drawText(gtx, th, image.Pt(chip.Min.X+chipPad, chip.Min.Y+int(2*ed.zoom)), tw+chipPad, lblSp, label, theme.FgMuted)
+		chip := image.Rect(int(c0.X), int(c1.Y)-chipH, int(c0.X)+td.X+chipPad*2, int(c1.Y))
+		rr := pillRadius(int(ed.zdp(4)), chip)
+		paint.FillShape(gtx.Ops, theme.BgPopup, clip.UniformRRect(chip, rr).Op(gtx.Ops))
+		paint.FillShape(gtx.Ops, theme.Accent, clip.Stroke{Path: clip.UniformRRect(chip, rr).Path(gtx.Ops), Width: 1}.Op())
+		at := image.Pt(chip.Min.X+chipPad, chip.Min.Y+(chipH-td.Y)/2)
+		ts := op.Offset(at).Push(gtx.Ops)
+		txt.Add(gtx.Ops)
+		ts.Pop()
 		chipRight = chip.Max.X
+		n.chipW = chip.Dx()
+		n.chipH = chip.Dy()
+		n.chipTxt = image.Rectangle{Min: at, Max: at.Add(td)}
 	}
 
 	if info := ed.Runner.NodeInfo(n.ID); info != "" {
 		infoCol := stateColor(st, theme.FgMuted)
-		infoSp := unit.Sp(10 * ed.zoom)
-		infoY := y - gtx.Sp(unit.Sp(11*ed.zoom)) - int(4*ed.zoom)
+		infoSp := ed.csp(10)
+		_, infoD := ed.recordText(gtx, th, infoSp, info, infoCol)
+		infoY := y - infoD.Y - int(ed.zdp(4))
 		infoX := x
 		maxW := w
 		if chipRight > x {
-			tw := widgets.MeasureTextWidthCached(gtx, th, infoSp, font.Font{}, info)
-			minX := chipRight + int(6*ed.zoom)
+			tw := infoD.X
+			minX := chipRight + int(ed.zdp(6))
 			infoX = x + w - tw
 			if infoX < minX {
 				infoX = minX
@@ -2973,19 +3873,43 @@ func (ed *Editor) drawNode(gtx layout.Context, th *material.Theme, n *Node) {
 			if side == anchorSide {
 				col = theme.Accent
 			}
-			drawPort(gtx, ed.toScreen(ed.portPos(n, side)), portR, col, occupied)
+			pc := ed.toScreen(ed.portPos(n, side))
+			if n.ID == ed.dropNodeID && side == ed.dropSide {
+				col = theme.Accent
+				occupied = true
+				drawPortHalo(gtx, pc, portR+gtx.Dp(unit.Dp(4)))
+			}
+			drawPort(gtx, pc, portR, col, occupied)
 		}
 		if n.Kind == KindCondition {
 			total := ed.outSlots(n)
+			slotR := portR
+			if lim := int(ed.condDotR(n) - float32(gtx.Dp(unit.Dp(1)))); lim < slotR {
+				slotR = lim
+			}
+			slot := func(p f32.Point, col color.NRGBA, filled bool) {
+				if slotR < 1 {
+					paint.FillShape(gtx.Ops, col, clip.Ellipse(image.Rect(int(p.X)-1, int(p.Y)-1, int(p.X)+1, int(p.Y)+1)).Op(gtx.Ops))
+					return
+				}
+				drawPort(gtx, p, slotR, col, filled)
+			}
 			for s := 0; s < total; s++ {
 				p := ed.toScreen(ed.outPortAt(n, s))
 				if s == total-1 {
 					col := kindColor(n.Kind)
-					if ed.connectFromID == n.ID {
+					target := n.ID == ed.dropNodeID && ed.dropSide == SideRight
+					if ed.connectFromID == n.ID || target {
 						col = theme.Accent
 					}
-					drawPort(gtx, p, portR, col, false)
-					arm := float32(portR) * 0.55
+					if target {
+						drawPortHalo(gtx, p, slotR+gtx.Dp(unit.Dp(4)))
+					}
+					slot(p, col, target)
+					if slotR < 2 || target {
+						continue
+					}
+					arm := float32(slotR) * 0.55
 					lw := float32(gtx.Dp(unit.Dp(1)))
 					if lw < 1 {
 						lw = 1
@@ -3001,21 +3925,37 @@ func (ed *Editor) drawNode(gtx layout.Context, th *material.Theme, n *Node) {
 					pv.LineTo(f32.Pt(p.X, p.Y+arm))
 					paint.FillShape(gtx.Ops, col, clip.Stroke{Path: pv.End(), Width: lw}.Op())
 				} else {
-					drawPort(gtx, p, portR, theme.FgMuted, true)
+					slot(p, theme.FgMuted, true)
 				}
 			}
 		}
 	}
 }
 
+func drawPortHalo(gtx layout.Context, c f32.Point, r int) {
+	halo := theme.Accent
+	halo.A = 70
+	paint.FillShape(gtx.Ops, halo, clip.Ellipse(image.Rect(int(c.X)-r, int(c.Y)-r, int(c.X)+r, int(c.Y)+r)).Op(gtx.Ops))
+}
+
 var warnColor = color.NRGBA{R: 235, G: 180, B: 60, A: 255}
 
 func (ed *Editor) warnNodeAt(pt f32.Point) *Node {
 	pp := image.Pt(int(pt.X), int(pt.Y))
+	if ed.chromeAt(pp) {
+		return nil
+	}
 	nodes := ed.Scenario.Nodes
 	for i := len(nodes) - 1; i >= 0; i-- {
-		if n := nodes[i]; !n.warnRect.Empty() && pp.In(n.warnRect) {
+		n := nodes[i]
+		if n.Kind == KindLoop {
+			continue
+		}
+		if pp.In(n.warnRect) {
 			return n
+		}
+		if ed.nodeRectHit(n, pt) {
+			return nil
 		}
 	}
 	return nil
@@ -3104,11 +4044,51 @@ func (ed *Editor) newNodeAt(kind NodeKind, x, y float32) *Node {
 func (ed *Editor) addNode(kind NodeKind) {
 	ed.pushHistory()
 	c := ed.viewCenterWorld()
-	off := float32(len(ed.Scenario.Nodes)%5) * 24
-	n := ed.newNodeAt(kind, c.X-ed.nodeW/2+off, c.Y-ed.nodeH/2+off)
+	n := ed.newNodeAt(kind, c.X, c.Y)
+	dw, dh := ed.defSizes()
+	w, h := nodeSizeWorld(n, dw, dh)
+	n.X -= w / 2
+	n.Y -= h / 2
+	ed.placeFree(n)
 	ed.Scenario.Nodes = append(ed.Scenario.Nodes, n)
 	ed.selectOnly(n.ID)
 	ed.mode = modeProps
+}
+
+func (ed *Editor) placeFree(n *Node) {
+	dw, dh := ed.defSizes()
+	w, h := nodeSizeWorld(n, dw, dh)
+	const gap = 24
+	free := func(x, y float32) bool {
+		for _, o := range ed.Scenario.Nodes {
+			if o == n {
+				continue
+			}
+			ow, oh := nodeSizeWorld(o, dw, dh)
+			if span := ed.condSpan(o); oh < span {
+				oh = span
+			}
+			if x < o.X+ow+gap && o.X < x+w+gap && y < o.Y+oh+gap && o.Y < y+h+gap {
+				return false
+			}
+		}
+		return true
+	}
+	stepX, stepY := (w+gap)/2, (h+gap)/2
+	for r := 0; r <= 60; r++ {
+		for dy := -r; dy <= r; dy++ {
+			for dx := -r; dx <= r; dx++ {
+				if dx != -r && dx != r && dy != -r && dy != r {
+					continue
+				}
+				x, y := n.X+float32(dx)*stepX, n.Y+float32(dy)*stepY
+				if free(x, y) {
+					n.X, n.Y = x, y
+					return
+				}
+			}
+		}
+	}
 }
 
 func (ed *Editor) windowToCanvas(winPos f32.Point) (f32.Point, bool) {

@@ -40,8 +40,9 @@ func (s *UIState) Layout(gtx layout.Context, host *Host) layout.Dimensions {
 	s.Ensure()
 	s.wireNotify()
 	s.consumeStartupFlags()
+	s.drainCAJobs()
 	s.handleEvents(gtx)
-	s.flushConfig()
+	s.flushConfig(gtx)
 
 	paint.FillShape(gtx.Ops, s.host.Theme.Bg, clip.Rect{Max: gtx.Constraints.Max}.Op())
 
@@ -49,6 +50,7 @@ func (s *UIState) Layout(gtx layout.Context, host *Host) layout.Dimensions {
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions { return s.subHeader(gtx) }),
 		layout.Rigid(hLine),
 		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions { return s.body(gtx) }),
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions { return s.statusBar(gtx) }),
 	)
 
 	s.trackPointer(gtx)
@@ -60,6 +62,9 @@ func (s *UIState) Layout(gtx layout.Context, host *Host) layout.Dimensions {
 	if s.CtxOpen {
 		s.rowContextMenu(gtx)
 	}
+	if s.WSCtxOpen {
+		s.wsContextMenu(gtx)
+	}
 	if s.AnnotateOpen {
 		s.annotatePopup(gtx)
 	}
@@ -68,7 +73,7 @@ func (s *UIState) Layout(gtx layout.Context, host *Host) layout.Dimensions {
 
 // trackPointer records the pointer position in section-local coordinates so
 // overlays (context menu, popups) can anchor at the cursor.
-func (s *UIState) trackPointer(gtx layout.Context) {
+func (s *UIState) pollPointer(gtx layout.Context) {
 	for {
 		ev, ok := gtx.Event(pointer.Filter{Target: &s.PtrTag, Kinds: pointer.Move | pointer.Press | pointer.Drag})
 		if !ok {
@@ -79,6 +84,10 @@ func (s *UIState) trackPointer(gtx layout.Context) {
 			s.LocalPtr.Y = int(pe.Position.Y)
 		}
 	}
+}
+
+func (s *UIState) trackPointer(gtx layout.Context) {
+	s.pollPointer(gtx)
 	pass := pointer.PassOp{}.Push(gtx.Ops)
 	defer pass.Pop()
 	defer clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops).Pop()
@@ -89,11 +98,14 @@ func (s *UIState) wireNotify() {
 	if !s.NotifySet {
 		s.NotifySet = true
 		win := s.host.Window
-		inv := func() {
+		s.redraw.mu.Lock()
+		s.redraw.fire = func() {
 			if win != nil {
 				win.Invalidate()
 			}
 		}
+		s.redraw.mu.Unlock()
+		inv := s.redraw.notify
 		if s.Store != nil {
 			s.Store.SetNotify(inv)
 		}
@@ -111,11 +123,7 @@ func (s *UIState) wireNotify() {
 	}
 	if !s.TrustNotifySet {
 		s.TrustNotifySet = true
-		SetTrustRefreshNotify(func() {
-			if s.host.Window != nil {
-				s.host.Window.Invalidate()
-			}
-		})
+		SetTrustRefreshNotify(s.redraw.notify)
 	}
 }
 
@@ -132,18 +140,34 @@ func (s *UIState) body(gtx layout.Context) layout.Dimensions {
 		}
 	}
 
-	if s.InspectorCollapsed {
-		return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
-			layout.Flexed(1, center),
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions { return s.collapsedInspectorBar(gtx) }),
-		)
-	}
-
 	totalW := gtx.Constraints.Max.X
 	handleW := gtx.Dp(unit.Dp(6))
 	minD := gtx.Dp(unit.Dp(280))
 	maxD := gtx.Dp(unit.Dp(560))
 	minC := gtx.Dp(unit.Dp(260))
+
+	s.narrow = totalW < minC+handleW+gtx.Dp(unit.Dp(200))
+	if s.narrow && s.narrowInspector && !s.InspectorCollapsed {
+		s.LeftDrawn = 0
+		return s.inspector(gtx)
+	}
+	if s.InspectorCollapsed || s.narrow {
+		barW := gtx.Dp(unit.Dp(24))
+		if barW > totalW {
+			barW = totalW
+		}
+		return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				gtx.Constraints.Min.X = totalW - barW
+				gtx.Constraints.Max.X = totalW - barW
+				d := center(gtx)
+				d.Size.X = totalW - barW
+				s.LeftDrawn = d.Size.X
+				return d
+			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions { return s.collapsedInspectorBar(gtx) }),
+		)
+	}
 
 	clampLeft := func(w int) int {
 		if w > totalW-handleW-minD {
@@ -223,15 +247,18 @@ func (s *UIState) body(gtx layout.Context) layout.Dimensions {
 // collapsedInspectorBar is a thin strip with an expand chevron.
 func (s *UIState) collapsedInspectorBar(gtx layout.Context) layout.Dimensions {
 	w := gtx.Dp(unit.Dp(24))
+	if w > gtx.Constraints.Max.X {
+		w = gtx.Constraints.Max.X
+	}
 	h := gtx.Constraints.Max.Y
 	gtx.Constraints.Min = image.Pt(w, h)
 	gtx.Constraints.Max = image.Pt(w, h)
-	for s.InspectorToggle.Clicked(gtx) {
-		s.InspectorCollapsed = false
-		s.MarkDirty()
-	}
 	return s.InspectorToggle.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		paint.FillShape(gtx.Ops, theme.BgDark, clip.Rect{Max: image.Pt(w, h)}.Op())
+		bg := theme.BgDark
+		if s.InspectorToggle.Hovered() {
+			bg = theme.BgHover
+		}
+		paint.FillShape(gtx.Ops, bg, clip.Rect{Max: image.Pt(w, h)}.Op())
 		line := gtx.Dp(unit.Dp(1))
 		paint.FillShape(gtx.Ops, theme.Border, clip.Rect{Max: image.Pt(line, h)}.Op())
 		pointer.CursorPointer.Add(gtx.Ops)
@@ -248,7 +275,7 @@ func (s *UIState) collapsedInspectorBar(gtx layout.Context) layout.Dimensions {
 // Start / CA buttons and helpers (kept from the original section)
 // ---------------------------------------------------------------------------
 
-func (s *UIState) startBtn(gtx layout.Context) layout.Dimensions {
+func (s *UIState) startBtn(gtx layout.Context, iconOnly bool) layout.Dimensions {
 	admin := IsAdmin()
 	running := s.Proxy.Running()
 
@@ -267,8 +294,8 @@ func (s *UIState) startBtn(gtx layout.Context) layout.Dimensions {
 		useUAC = true
 	}
 
-	return s.StartBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		return layout.Inset{Top: unit.Dp(2), Bottom: unit.Dp(2)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+	return layout.Inset{Top: unit.Dp(2), Bottom: unit.Dp(2)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		return s.StartBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			macro := record(gtx)
 			dims := layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(6), Left: unit.Dp(10), Right: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 				return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
@@ -281,19 +308,23 @@ func (s *UIState) startBtn(gtx layout.Context) layout.Dimensions {
 						gtx.Constraints.Max = gtx.Constraints.Min
 						return ic.Layout(gtx, fg)
 					}),
-					layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						lbl := material.Label(s.host.Theme, unit.Sp(12), label)
-						lbl.Color = fg
-						lbl.Font.Weight = font.Bold
-						lbl.MaxLines = 1
-						return lbl.Layout(gtx)
+						if iconOnly {
+							return layout.Dimensions{}
+						}
+						return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+							lbl := material.Label(s.host.Theme, unit.Sp(12), label)
+							lbl.Color = fg
+							lbl.Font.Weight = font.Bold
+							lbl.MaxLines = 1
+							return lbl.Layout(gtx)
+						})
 					}),
 				)
 			})
 			call := macro.Stop()
 			sz := dims.Size
-			paint.FillShape(gtx.Ops, bg, clip.UniformRRect(image.Rectangle{Max: sz}, 3).Op(gtx.Ops))
+			paint.FillShape(gtx.Ops, btnFillColor(&s.StartBtn, bg, true), clip.UniformRRect(image.Rectangle{Max: sz}, gtx.Dp(unit.Dp(3))).Op(gtx.Ops))
 			call.Add(gtx.Ops)
 			pointer.CursorPointer.Add(gtx.Ops)
 			return dims
@@ -315,33 +346,31 @@ func (s *UIState) consumeStartupFlags() {
 	}
 	if s.AutoInstallCA {
 		s.AutoInstallCA = false
-		ca := s.Proxy.CA()
-		if ca == nil {
-			if gen, err := GenerateCA(); err == nil {
-				if err := gen.Save(MITMDir()); err == nil {
-					s.Proxy.SetCA(gen)
-					ca = gen
-					s.CABanner = "CA generated • " + gen.Fingerprint()
+		have := s.Proxy.CA() != nil
+		admin := isAdminFn()
+		dir := MITMDir()
+		if !have || admin {
+			s.startCAJob("Preparing CA…", func() caJobResult {
+				res := caJobResult{}
+				if !have {
+					res = generateCAJob(dir)
+					if res.ca == nil {
+						return caJobResult{}
+					}
 				}
-			}
-		}
-		if ca != nil && IsAdmin() {
-			if err := InstallTrust(CACertPath(MITMDir())); err != nil {
-				s.CABanner = "Install failed: " + err.Error()
-			} else {
-				s.CABanner = "CA installed into Windows trust (after elevation) • Firefox needs manual import — see \"Import guide\""
-				s.HelpOpen = true
-			}
+				if !admin {
+					return res
+				}
+				inst := installTrustJob(CACertPath(dir), "CA installed into Windows trust (after elevation) • Firefox needs manual import — see \"Import guide\"")
+				inst.ca = res.ca
+				return inst
+			})
 		}
 	}
 	if s.AutoRemoveCA {
 		s.AutoRemoveCA = false
-		if IsAdmin() {
-			if err := UninstallTrust(); err != nil {
-				s.CABanner = "Remove failed: " + err.Error()
-			} else {
-				s.CABanner = "CA removed from trust store (after elevation)"
-			}
+		if isAdminFn() {
+			s.startCAJob("Removing CA…", func() caJobResult { return removeTrustJob("CA removed from trust store (after elevation)") })
 		}
 	}
 }
@@ -404,14 +433,34 @@ func humanDuration(f *Flow) string {
 	}
 }
 
+func hoverTone(c color.NRGBA) color.NRGBA {
+	return theme.Mix(c, theme.Fg, 0.12)
+}
+
+func btnFillColor(clk *widget.Clickable, bg color.NRGBA, enabled bool) color.NRGBA {
+	switch {
+	case !enabled:
+		return theme.Mix(bg, theme.Bg, 0.6)
+	case clk.Pressed():
+		return theme.Mix(bg, theme.Bg, 0.2)
+	case clk.Hovered():
+		return hoverTone(bg)
+	}
+	return bg
+}
+
+func clickableIf(gtx layout.Context, clk *widget.Clickable, enabled bool, w layout.Widget) layout.Dimensions {
+	if !enabled {
+		return w(gtx)
+	}
+	return clk.Layout(gtx, w)
+}
+
 // btn is the shared labelled/icon button used across the module.
 func btn(gtx layout.Context, th *material.Theme, clk *widget.Clickable, label string, ic *widget.Icon, bg, fg color.NRGBA, enabled bool) layout.Dimensions {
-	return clk.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		return layout.Inset{Top: unit.Dp(2), Bottom: unit.Dp(2)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+	return layout.Inset{Top: unit.Dp(2), Bottom: unit.Dp(2)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		return clickableIf(gtx, clk, enabled, func(gtx layout.Context) layout.Dimensions {
 			macro := record(gtx)
-			if !enabled {
-				bg = theme.Mix(bg, theme.Bg, 0.6)
-			}
 			dims := layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(6), Left: unit.Dp(10), Right: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 				children := []layout.FlexChild{}
 				col := fg
@@ -437,7 +486,7 @@ func btn(gtx layout.Context, th *material.Theme, clk *widget.Clickable, label st
 			})
 			call := macro.Stop()
 			sz := dims.Size
-			paint.FillShape(gtx.Ops, bg, clip.UniformRRect(image.Rectangle{Max: sz}, 3).Op(gtx.Ops))
+			paint.FillShape(gtx.Ops, btnFillColor(clk, bg, enabled), clip.UniformRRect(image.Rectangle{Max: sz}, gtx.Dp(unit.Dp(3))).Op(gtx.Ops))
 			call.Add(gtx.Ops)
 			if enabled {
 				pointer.CursorPointer.Add(gtx.Ops)
@@ -489,10 +538,13 @@ func tab(gtx layout.Context, th *material.Theme, clk *widget.Clickable, label st
 	return clk.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(6), Left: unit.Dp(14), Right: unit.Dp(14)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			lbl := material.Label(th, unit.Sp(12), label)
-			if active {
+			switch {
+			case active:
 				lbl.Color = theme.Accent
 				lbl.Font.Weight = font.Bold
-			} else {
+			case clk.Hovered():
+				lbl.Color = th.Fg
+			default:
 				lbl.Color = theme.FgMuted
 			}
 			dims := lbl.Layout(gtx)
@@ -500,6 +552,7 @@ func tab(gtx layout.Context, th *material.Theme, clk *widget.Clickable, label st
 				h := gtx.Dp(unit.Dp(2))
 				paint.FillShape(gtx.Ops, theme.Accent, clip.Rect{Min: image.Pt(0, dims.Size.Y+gtx.Dp(unit.Dp(4))), Max: image.Pt(dims.Size.X, dims.Size.Y+gtx.Dp(unit.Dp(4))+h)}.Op())
 			}
+			pointer.CursorPointer.Add(gtx.Ops)
 			return dims
 		})
 	})

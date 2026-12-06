@@ -1,6 +1,7 @@
 package titlebar
 
 import (
+	"github.com/nanorele/gio/font"
 	"image"
 	"image/color"
 	"strconv"
@@ -25,6 +26,8 @@ import (
 )
 
 type Bar struct {
+	compact bool
+
 	BtnClose     widget.Clickable
 	BtnMinimize  widget.Clickable
 	BtnMaximize  widget.Clickable
@@ -85,45 +88,58 @@ func (b *Bar) layoutBtn(gtx layout.Context, th *material.Theme, btn *widget.Clic
 			return p.End()
 		}
 
+		k := gtx.Metric.PxPerDp
+		if k < 1 {
+			k = 1
+		}
+		stroke := float32(int(k + 0.5))
 		switch kind {
 		case 0:
 			var p clip.Path
 			p.Begin(gtx.Ops)
-			p.MoveTo(f32.Pt(cx-5, cy))
-			p.LineTo(f32.Pt(cx+5, cy))
-			paint.FillShape(gtx.Ops, fg, clip.Stroke{Path: p.End(), Width: 1}.Op())
+			p.MoveTo(f32.Pt(cx-5*k, cy))
+			p.LineTo(f32.Pt(cx+5*k, cy))
+			paint.FillShape(gtx.Ops, fg, clip.Stroke{Path: p.End(), Width: stroke}.Op())
 		case 1:
-			s := float32(8)
-			x := cx - 4
-			y := cy - 4
-			paint.FillShape(gtx.Ops, fg, clip.Stroke{Path: rectPath(gtx.Ops, x, y, s), Width: 1}.Op())
+			s := 8 * k
+			x := cx - 4*k
+			y := cy - 4*k
+			paint.FillShape(gtx.Ops, fg, clip.Stroke{Path: rectPath(gtx.Ops, x, y, s), Width: stroke}.Op())
 		case 2:
-			s := float32(7)
-			paint.FillShape(gtx.Ops, fg, clip.Stroke{Path: rectPath(gtx.Ops, cx-1, cy-4, s), Width: 1}.Op())
+			s := 7 * k
+			paint.FillShape(gtx.Ops, fg, clip.Stroke{Path: rectPath(gtx.Ops, cx-1*k, cy-4*k, s), Width: stroke}.Op())
 			paint.FillShape(gtx.Ops, bg, clip.Rect{
-				Min: image.Pt(int(cx-4)-1, int(cy-1)-1),
-				Max: image.Pt(int(cx-4+s)+2, int(cy-1+s)+2),
+				Min: image.Pt(int(cx-4*k)-int(stroke), int(cy-1*k)-int(stroke)),
+				Max: image.Pt(int(cx-4*k+s)+int(stroke)+1, int(cy-1*k+s)+int(stroke)+1),
 			}.Op())
-			paint.FillShape(gtx.Ops, fg, clip.Stroke{Path: rectPath(gtx.Ops, cx-4, cy-1, s), Width: 1}.Op())
+			paint.FillShape(gtx.Ops, fg, clip.Stroke{Path: rectPath(gtx.Ops, cx-4*k, cy-1*k, s), Width: stroke}.Op())
 		case 3:
-			s := float32(10)
-			x := cx - 5
-			y := cy - 5
+			s := 10 * k
+			x := cx - 5*k
+			y := cy - 5*k
 			var p clip.Path
 			p.Begin(gtx.Ops)
 			p.MoveTo(f32.Pt(x, y))
 			p.LineTo(f32.Pt(x+s, y+s))
 			p.MoveTo(f32.Pt(x+s, y))
 			p.LineTo(f32.Pt(x, y+s))
-			paint.FillShape(gtx.Ops, fg, clip.Stroke{Path: p.End(), Width: 1}.Op())
+			paint.FillShape(gtx.Ops, fg, clip.Stroke{Path: p.End(), Width: stroke}.Op())
 		}
 
 		return layout.Dimensions{Size: btnSize}
 	})
 }
 
+func textBtnWidth(gtx layout.Context, th *material.Theme, label string) int {
+	w := widgets.MeasureTextWidthCached(gtx, th, unit.Sp(12), font.Font{}, label) + gtx.Dp(unit.Dp(16+6+14))
+	if minW := gtx.Dp(unit.Dp(100)); w < minW {
+		w = minW
+	}
+	return w
+}
+
 func (b *Bar) layoutSettingsBtn(gtx layout.Context, th *material.Theme, win *app.Window, settingsActive bool, onToggle func()) layout.Dimensions {
-	btnSize := image.Pt(gtx.Dp(unit.Dp(100)), gtx.Dp(unit.Dp(30)))
+	btnSize := image.Pt(textBtnWidth(gtx, th, "Settings"), gtx.Dp(unit.Dp(30)))
 	gtx.Constraints.Min = btnSize
 	gtx.Constraints.Max = btnSize
 
@@ -176,7 +192,7 @@ func (b *Bar) layoutSettingsBtn(gtx layout.Context, th *material.Theme, win *app
 }
 
 func (b *Bar) layoutBugBtn(gtx layout.Context, th *material.Theme, bugReportURL string) layout.Dimensions {
-	btnSize := image.Pt(gtx.Dp(unit.Dp(100)), gtx.Dp(unit.Dp(30)))
+	btnSize := image.Pt(textBtnWidth(gtx, th, "Report Bug"), gtx.Dp(unit.Dp(30)))
 	gtx.Constraints.Min = btnSize
 	gtx.Constraints.Max = btnSize
 
@@ -264,10 +280,34 @@ func (b *Bar) Layout(gtx layout.Context, th *material.Theme, win *app.Window, ti
 	btnW := gtx.Dp(unit.Dp(46))
 	const numBtns = 3
 	rowW := btnW * numBtns
-	bugBtnW := gtx.Dp(unit.Dp(100))
+	bugBtnW := textBtnWidth(gtx, th, "Report Bug")
 	minimizeStartX := totalW - rowW
 	bugStartX := max(minimizeStartX-bugBtnW, 0)
 	leftMaxW := bugStartX
+
+	if title == "" {
+		title = "Rete"
+	}
+	titleLabel := func(gtx layout.Context) layout.Dimensions {
+		lbl := material.Label(th, unit.Sp(12), title)
+		lbl.Font.Typeface = ""
+		lbl.MaxLines = 1
+		lbl.Color = theme.FgMuted
+		return lbl.Layout(gtx)
+	}
+	measureMacro := op.Record(gtx.Ops)
+	measureGtx := gtx
+	measureGtx.Constraints.Min = image.Point{}
+	measureGtx.Constraints.Max = image.Pt(max(minimizeStartX, 0), height)
+	titleW := titleLabel(measureGtx).Size.X
+	measureMacro.Stop()
+	settingsNeed := textBtnWidth(gtx, th, "Settings")
+	titleNeed := gtx.Dp(unit.Dp(12)) + titleW + gtx.Dp(unit.Dp(8))
+	if leftMaxW < titleNeed+settingsNeed {
+		bugStartX = minimizeStartX
+		leftMaxW = max(minimizeStartX, 0)
+	}
+	showTitle := leftMaxW >= titleNeed+settingsNeed
 
 	for {
 		ev, ok := gtx.Event(pointer.Filter{
@@ -302,25 +342,21 @@ func (b *Bar) Layout(gtx layout.Context, th *material.Theme, win *app.Window, ti
 		labelLeftPad := gtx.Dp(unit.Dp(12))
 		gap := gtx.Dp(unit.Dp(8))
 
-		if title == "" {
-			title = "Rete"
-		}
-
 		labelMacro := op.Record(gtx.Ops)
 		labelGtx := gtx
 		labelGtx.Constraints.Min = image.Pt(0, height)
 		labelGtx.Constraints.Max = image.Pt(leftMaxW, height)
-		labelDim := layout.Center.Layout(labelGtx, func(gtx layout.Context) layout.Dimensions {
-			lbl := material.Label(th, unit.Sp(12), title)
-			lbl.Font.Typeface = ""
-			lbl.MaxLines = 1
-			lbl.Color = theme.FgMuted
-			return lbl.Layout(gtx)
-		})
+		var labelDim layout.Dimensions
+		if showTitle {
+			labelDim = layout.Center.Layout(labelGtx, titleLabel)
+		}
 		labelCall := labelMacro.Stop()
 
 		settingsX := labelLeftPad + labelDim.Size.X + gap
-		settingsW := gtx.Dp(unit.Dp(100))
+		if !showTitle {
+			settingsX = 0
+		}
+		settingsW := settingsNeed
 		settingsEndX := min(settingsX+settingsW, leftMaxW)
 
 		if settingsX > 0 {
@@ -351,6 +387,16 @@ func (b *Bar) Layout(gtx layout.Context, th *material.Theme, win *app.Window, ti
 				badgeCall, badgeW = b.recordNetBadge(gtx, th, height)
 			}
 
+			if badgeW > 0 && midEnd-midStart <= badgeW {
+				b.compact = true
+				switch {
+				case b.MITMShow:
+					badgeCall, badgeW = b.recordMITMBadge(gtx, th, height)
+				case b.NetActive || b.NetPaused:
+					badgeCall, badgeW = b.recordNetBadge(gtx, th, height)
+				}
+				b.compact = false
+			}
 			if badgeW > 0 && midEnd-midStart > badgeW {
 				badgeX := midStart + (midEnd-midStart-badgeW)/2
 				b.dragZone(gtx, midStart, badgeX-midStart, height)
@@ -420,46 +466,53 @@ func (b *Bar) layoutMITMBadge(gtx layout.Context, th *material.Theme) layout.Dim
 		bg = theme.MethodGet
 		fg = theme.White
 		label = "MITM Active: " + b.MITMAddr + "  ·  " + itoa(b.MITMFlows) + " flows"
+		if b.compact {
+			label = "MITM · " + itoa(b.MITMFlows)
+		}
 	} else {
 		bg = theme.BgField
 		fg = theme.FgMuted
 		label = "MITM Stopped"
+		if b.compact {
+			label = "MITM off"
+		}
 	}
-	return b.BtnMITM.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		barH := gtx.Constraints.Min.Y
-		macro := op.Record(gtx.Ops)
-		dims := layout.Inset{Left: unit.Dp(14), Right: unit.Dp(14)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			gtx.Constraints.Min.Y = 0
-			lbl := material.Label(th, unit.Sp(12), label)
-			lbl.Color = fg
-			lbl.MaxLines = 1
-			return lbl.Layout(gtx)
-		})
-		call := macro.Stop()
-
-		vpad := gtx.Dp(unit.Dp(5))
-		pillH := barH - 2*vpad
-		if pillH < dims.Size.Y {
-			pillH = dims.Size.Y
-		}
-		if pillH > barH {
-			pillH = barH
-		}
-		pill := image.Rectangle{
-			Min: image.Pt(0, (barH-pillH)/2),
-			Max: image.Pt(dims.Size.X, (barH-pillH)/2+pillH),
-		}
-		if b.BtnMITM.Hovered() {
-			bg = theme.Mix(bg, theme.White, 0.12)
-		}
-		paint.FillShape(gtx.Ops, bg, clip.UniformRRect(pill, pillH/2).Op(gtx.Ops))
-
-		off := op.Offset(image.Pt(0, (barH-dims.Size.Y)/2)).Push(gtx.Ops)
-		call.Add(gtx.Ops)
-		off.Pop()
-		pointer.CursorPointer.Add(gtx.Ops)
-		return layout.Dimensions{Size: image.Pt(dims.Size.X, barH)}
+	barH := gtx.Constraints.Min.Y
+	macro := op.Record(gtx.Ops)
+	dims := layout.Inset{Left: unit.Dp(14), Right: unit.Dp(14)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		gtx.Constraints.Min = image.Point{}
+		lbl := material.Label(th, unit.Sp(12), label)
+		lbl.Color = fg
+		lbl.MaxLines = 1
+		return lbl.Layout(gtx)
 	})
+	call := macro.Stop()
+
+	vpad := gtx.Dp(unit.Dp(5))
+	pillH := barH - 2*vpad
+	if pillH < dims.Size.Y {
+		pillH = dims.Size.Y
+	}
+	if pillH > barH {
+		pillH = barH
+	}
+	pillSize := image.Pt(dims.Size.X, pillH)
+	if b.BtnMITM.Hovered() {
+		bg = theme.Mix(bg, theme.White, 0.12)
+	}
+	off := op.Offset(image.Pt(0, (barH-pillH)/2)).Push(gtx.Ops)
+	pgtx := gtx
+	pgtx.Constraints = layout.Exact(pillSize)
+	b.BtnMITM.Layout(pgtx, func(gtx layout.Context) layout.Dimensions {
+		paint.FillShape(gtx.Ops, bg, clip.UniformRRect(image.Rectangle{Max: pillSize}, pillH/2).Op(gtx.Ops))
+		lo := op.Offset(image.Pt(0, (pillH-dims.Size.Y)/2)).Push(gtx.Ops)
+		call.Add(gtx.Ops)
+		lo.Pop()
+		pointer.CursorPointer.Add(gtx.Ops)
+		return layout.Dimensions{Size: pillSize}
+	})
+	off.Pop()
+	return layout.Dimensions{Size: image.Pt(dims.Size.X, barH)}
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }
@@ -481,6 +534,9 @@ func (b *Bar) layoutNetBadge(gtx layout.Context, th *material.Theme) layout.Dime
 		dotCol = theme.FgMuted
 		label = "network limit: paused"
 		toggleIcon = widgets.IconPlay
+	}
+	if b.compact {
+		label = ""
 	}
 
 	return layout.Stack{Alignment: layout.W}.Layout(gtx,

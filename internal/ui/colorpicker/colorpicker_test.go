@@ -1,6 +1,12 @@
 package colorpicker
 
 import (
+	"image"
+	"image/color"
+	"math"
+	"testing"
+	"time"
+
 	"github.com/nanorele/gio/f32"
 	"github.com/nanorele/gio/io/input"
 	"github.com/nanorele/gio/io/pointer"
@@ -8,11 +14,6 @@ import (
 	"github.com/nanorele/gio/op"
 	"github.com/nanorele/gio/unit"
 	"github.com/nanorele/gio/widget/material"
-	"image"
-	"image/color"
-	"math"
-	"testing"
-	"time"
 )
 
 func TestHSVtoRGBRoundTrip(t *testing.T) {
@@ -1238,5 +1239,44 @@ func TestRender_ClosedStateStillRenders(t *testing.T) {
 	dims := Render(gtx, th, &p)
 	if dims.Size.X <= 0 {
 		t.Errorf("Render on zero State returned bad size: %+v", dims.Size)
+	}
+}
+
+func TestRenderRedrawsAfterPressChangesColor(t *testing.T) {
+	th := material.NewTheme()
+	var r input.Router
+	p := &State{}
+	p.Open(KindEnv, 0, color.NRGBA{R: 10, G: 20, B: 200, A: 255}, Anchor{})
+	frame := func() {
+		gtx := layout.Context{
+			Ops:         new(op.Ops),
+			Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
+			Constraints: layout.Exact(image.Pt(240, 216)),
+			Source:      r.Source(),
+			Now:         time.Unix(1700000000, 0),
+		}
+		Render(gtx, th, p)
+		r.Frame(gtx.Ops)
+	}
+	frame()
+	frame()
+	before := [3]float32{p.H, p.S, p.V}
+	r.Queue(pointer.Event{Kind: pointer.Press, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary, Position: f32.Pt(40, 40)})
+	frame()
+	if before == [3]float32{p.H, p.S, p.V} {
+		t.Fatal("precondition: the press inside the SV square must change the colour")
+	}
+	if _, ok := r.WakeupTime(); !ok {
+		t.Fatal("the frame that changed the colour drew the old ring and preview; it must request another frame")
+	}
+}
+
+func TestSizeMatchesTheRenderedCard(t *testing.T) {
+	gtx := makeRenderGtx(600, 600)
+	p := &State{}
+	p.Open(KindSyntax, 0, color.NRGBA{R: 10, G: 20, B: 30, A: 255}, Anchor{})
+	d := Render(gtx, material.NewTheme(), p)
+	if got := Size(gtx); got != d.Size {
+		t.Fatalf("Size() = %v but the card renders as %v: the overlay's click-outside rect would not match the card", got, d.Size)
 	}
 }

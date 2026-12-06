@@ -24,6 +24,7 @@ func (s *State) Dropped(host *Host, paths []string, pos f32.Point) {
 	}
 	s.mu.Lock()
 	s.active = false
+	s.hover = ""
 	s.mu.Unlock()
 	if host.Window != nil {
 		host.Window.Invalidate()

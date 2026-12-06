@@ -10,6 +10,7 @@ import (
 
 	"github.com/nanorele/gio-x/explorer"
 	"github.com/nanorele/gio/app"
+	"github.com/nanorele/gio/io/pointer"
 	"github.com/nanorele/gio/layout"
 	"github.com/nanorele/gio/op"
 	"github.com/nanorele/gio/op/clip"
@@ -110,6 +111,8 @@ func (t *RequestTab) layoutURLEncodedBody(gtx layout.Context, th *material.Theme
 	for t.AddUEPartBtn.Clicked(gtx) {
 		t.URLEncoded = append(t.URLEncoded, NewURLEncodedPart("", ""))
 		t.dirtyCheckNeeded = true
+		t.UEList.ScrollTo(len(t.URLEncoded) - 1)
+		t.requestFocus(gtx, &t.URLEncoded[len(t.URLEncoded)-1].Key)
 	}
 	for i := 0; i < len(t.URLEncoded); i++ {
 		if t.URLEncoded[i].DelBtn.Clicked(gtx) {
@@ -119,57 +122,116 @@ func (t *RequestTab) layoutURLEncodedBody(gtx layout.Context, th *material.Theme
 		}
 	}
 	for _, p := range t.URLEncoded {
+		for p.EnableBtn.Clicked(gtx) {
+			p.Disabled = !p.Disabled
+			t.dirtyCheckNeeded = true
+		}
 		bodyEditorEvents(gtx, &p.Key, &t.dirtyCheckNeeded)
 		bodyEditorEvents(gtx, &p.Value, &t.dirtyCheckNeeded)
 	}
 
+	return layoutBodyRows(gtx, th, &t.UEList, len(t.URLEncoded), unit.Dp(12), "No fields. Click + Add field to add one.",
+		func(gtx layout.Context, i int) layout.Dimensions { return urlEncodedRow(gtx, th, t.URLEncoded[i], env) },
+		&t.AddUEPartBtn, "+ Add field")
+}
+
+func layoutBodyRows(gtx layout.Context, th *material.Theme, list *widget.List, n int, inset unit.Dp, hint string, row layout.ListElement, add *widget.Clickable, addLabel string) layout.Dimensions {
 	fillBodyBackground(gtx)
-	return layout.UniformInset(unit.Dp(12)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				if len(t.URLEncoded) == 0 {
-					return emptyHint(gtx, th, "No fields. Click + Add field to add one.")
-				}
-				children := make([]layout.FlexChild, 0, len(t.URLEncoded)*2)
-				for i, p := range t.URLEncoded {
-					p := p
-					children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return layout.Inset{Top: unit.Dp(1), Bottom: unit.Dp(0), Left: unit.Dp(1), Right: unit.Dp(1)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-							return urlEncodedRow(gtx, th, p, env)
+	return layout.UniformInset(inset).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		gap := gtx.Dp(unit.Dp(8))
+		agtx := gtx
+		agtx.Constraints.Min = image.Point{}
+		macro := op.Record(gtx.Ops)
+		addDims := addRowButton(th, add, addLabel)(agtx)
+		addCall := macro.Stop()
+
+		rgtx := gtx
+		rgtx.Constraints.Min.Y = 0
+		rgtx.Constraints.Max.Y = max(gtx.Constraints.Max.Y-addDims.Size.Y-gap, 0)
+		var rows layout.Dimensions
+		if n == 0 {
+			rows = emptyHint(rgtx, th, hint)
+		} else {
+			rows = widgets.VScrollList(rgtx, th, list, n, func(gtx layout.Context, i int) layout.Dimensions {
+				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						return layout.Inset{Top: unit.Dp(1), Left: unit.Dp(1), Right: unit.Dp(1)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+							return row(gtx, i)
 						})
-					}))
-					if i < len(t.URLEncoded)-1 {
-						children = append(children, layout.Rigid(rowDivider))
-					}
-				}
-				return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
-			}),
-			layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
-			layout.Rigid(addRowButton(th, &t.AddUEPartBtn, "+ Add field")),
-		)
+					}),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						if i >= n-1 {
+							return layout.Dimensions{}
+						}
+						return rowDivider(gtx)
+					}),
+				)
+			})
+		}
+		st := op.Offset(image.Pt(0, rows.Size.Y+gap)).Push(gtx.Ops)
+		addCall.Add(gtx.Ops)
+		st.Pop()
+		return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, rows.Size.Y+gap+addDims.Size.Y)}
 	})
 }
 
+func partToggle(gtx layout.Context, th *material.Theme, clk *widget.Clickable, on bool) layout.Dimensions {
+	return clk.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		size := image.Pt(gtx.Dp(unit.Dp(20)), widgets.KVRowHeight(gtx, th))
+		pointer.CursorPointer.Add(gtx.Ops)
+		box := gtx.Dp(unit.Dp(14))
+		off := op.Offset(image.Pt((size.X-box)/2, (size.Y-box)/2)).Push(gtx.Ops)
+		bg := theme.BgField
+		if clk.Hovered() {
+			bg = theme.BgHover
+		}
+		paint.FillShape(gtx.Ops, bg, clip.Rect{Max: image.Pt(box, box)}.Op())
+		widgets.PaintBorder1px(gtx, image.Pt(box, box), theme.Border)
+		if on {
+			igtx := gtx
+			igtx.Constraints = layout.Exact(image.Pt(box, box))
+			widgets.IconCheck.Layout(igtx, th.Fg)
+		}
+		off.Pop()
+		return layout.Dimensions{Size: size}
+	})
+}
+
+func dimIfDisabled(gtx layout.Context, disabled bool, w layout.Widget) layout.Dimensions {
+	if !disabled {
+		return w(gtx)
+	}
+	defer paint.PushOpacity(gtx.Ops, 0.4).Pop()
+	return w(gtx)
+}
+
 func urlEncodedRow(gtx layout.Context, th *material.Theme, p *URLEncodedPart, env map[string]string) layout.Dimensions {
-	fieldH := gtx.Dp(unit.Dp(26))
+	fieldH := widgets.KVRowHeight(gtx, th)
 	return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			return partToggle(gtx, th, &p.EnableBtn, !p.Disabled)
+		}),
 		layout.Flexed(0.32, func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints.Min.Y = fieldH
 			gtx.Constraints.Max.Y = fieldH
-			return widgets.TextFieldOverlay(gtx, th, &p.Key, "Key", true, env, 0, unit.Sp(11))
+			return dimIfDisabled(gtx, p.Disabled, func(gtx layout.Context) layout.Dimensions {
+				return widgets.TextFieldOverlay(gtx, th, &p.Key, "Key", true, env, 0, unit.Sp(11))
+			})
 		}),
 		layout.Rigid(layout.Spacer{Width: unit.Dp(2)}.Layout),
 		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints.Min.Y = fieldH
 			gtx.Constraints.Max.Y = fieldH
-			return widgets.TextFieldOverlay(gtx, th, &p.Value, "Value", true, env, 0, unit.Sp(11))
+			return dimIfDisabled(gtx, p.Disabled, func(gtx layout.Context) layout.Dimensions {
+				return widgets.TextFieldOverlay(gtx, th, &p.Value, "Value", true, env, 0, unit.Sp(11))
+			})
 		}),
 		layout.Rigid(layout.Spacer{Width: unit.Dp(2)}.Layout),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			bw := gtx.Dp(unit.Dp(20))
 			gtx.Constraints.Min = image.Point{X: bw, Y: fieldH}
 			gtx.Constraints.Max = gtx.Constraints.Min
-			return p.DelBtn.Layout(gtx, widgets.DeleteButtonInside)
+			return p.DelBtn.Layout(gtx, deleteCell)
 		}),
 	)
 }
@@ -178,6 +240,8 @@ func (t *RequestTab) layoutFormDataBody(gtx layout.Context, th *material.Theme, 
 	for t.AddFormPartBtn.Clicked(gtx) {
 		t.FormParts = append(t.FormParts, NewFormPart("", "", model.FormPartText, "", 0))
 		t.dirtyCheckNeeded = true
+		t.FormList.ScrollTo(len(t.FormParts) - 1)
+		t.requestFocus(gtx, &t.FormParts[len(t.FormParts)-1].Key)
 	}
 	for i := 0; i < len(t.FormParts); i++ {
 		p := t.FormParts[i]
@@ -200,35 +264,17 @@ func (t *RequestTab) layoutFormDataBody(gtx layout.Context, th *material.Theme, 
 				go pickFileForFormPart(exp, p, t.formPartFileChan, win)
 			}
 		}
+		for p.EnableBtn.Clicked(gtx) {
+			p.Disabled = !p.Disabled
+			t.dirtyCheckNeeded = true
+		}
 		bodyEditorEvents(gtx, &p.Key, &t.dirtyCheckNeeded)
 		bodyEditorEvents(gtx, &p.Value, &t.dirtyCheckNeeded)
 	}
 
-	fillBodyBackground(gtx)
-	return layout.UniformInset(unit.Dp(4)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				if len(t.FormParts) == 0 {
-					return emptyHint(gtx, th, "No parts. Click + Add part to add a text field or file.")
-				}
-				children := make([]layout.FlexChild, 0, len(t.FormParts)*2)
-				for i, p := range t.FormParts {
-					p := p
-					children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return layout.Inset{Top: unit.Dp(1), Bottom: unit.Dp(0), Left: unit.Dp(1), Right: unit.Dp(1)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-							return formPartRow(gtx, th, p, env)
-						})
-					}))
-					if i < len(t.FormParts)-1 {
-						children = append(children, layout.Rigid(rowDivider))
-					}
-				}
-				return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
-			}),
-			layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
-			layout.Rigid(addRowButton(th, &t.AddFormPartBtn, "+ Add part")),
-		)
-	})
+	return layoutBodyRows(gtx, th, &t.FormList, len(t.FormParts), unit.Dp(4), "No parts. Click + Add part to add a text field or file.",
+		func(gtx layout.Context, i int) layout.Dimensions { return formPartRow(gtx, th, t.FormParts[i], env) },
+		&t.AddFormPartBtn, "+ Add part")
 }
 
 func (t *RequestTab) layoutBinaryBody(gtx layout.Context, th *material.Theme, win *app.Window, exp *explorer.Explorer) layout.Dimensions {
@@ -249,6 +295,7 @@ func (t *RequestTab) layoutBinaryBody(gtx layout.Context, th *material.Theme, wi
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return widgets.Bordered1px(gtx, unit.Dp(4), theme.Border, func(gtx layout.Context) layout.Dimensions {
 					return material.Clickable(gtx, &t.ChooseBinaryBtn, func(gtx layout.Context) layout.Dimensions {
+						pointer.CursorPointer.Add(gtx.Ops)
 						mac := op.Record(gtx.Ops)
 						mgtx := gtx
 						mgtx.Constraints.Min = image.Point{}
@@ -282,12 +329,17 @@ func (t *RequestTab) layoutBinaryBody(gtx layout.Context, th *material.Theme, wi
 }
 
 func formPartRow(gtx layout.Context, th *material.Theme, p *FormDataPart, env map[string]string) layout.Dimensions {
-	fieldH := gtx.Dp(unit.Dp(26))
+	fieldH := widgets.KVRowHeight(gtx, th)
 	return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			return partToggle(gtx, th, &p.EnableBtn, !p.Disabled)
+		}),
 		layout.Flexed(0.32, func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints.Min.Y = fieldH
 			gtx.Constraints.Max.Y = fieldH
-			return widgets.TextFieldOverlay(gtx, th, &p.Key, "Key", true, env, 0, unit.Sp(11))
+			return dimIfDisabled(gtx, p.Disabled, func(gtx layout.Context) layout.Dimensions {
+				return widgets.TextFieldOverlay(gtx, th, &p.Key, "Key", true, env, 0, unit.Sp(11))
+			})
 		}),
 		layout.Rigid(layout.Spacer{Width: unit.Dp(2)}.Layout),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -298,6 +350,7 @@ func formPartRow(gtx layout.Context, th *material.Theme, p *FormDataPart, env ma
 			gtx.Constraints.Min = image.Pt(gtx.Dp(unit.Dp(56)), fieldH)
 			gtx.Constraints.Max = gtx.Constraints.Min
 			return material.Clickable(gtx, &p.KindBtn, func(gtx layout.Context) layout.Dimensions {
+				pointer.CursorPointer.Add(gtx.Ops)
 				bg := theme.BgField
 				if p.KindBtn.Hovered() {
 					bg = theme.BgHover
@@ -314,10 +367,12 @@ func formPartRow(gtx layout.Context, th *material.Theme, p *FormDataPart, env ma
 		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints.Min.Y = fieldH
 			gtx.Constraints.Max.Y = fieldH
-			if p.Kind == model.FormPartText {
-				return widgets.TextFieldOverlay(gtx, th, &p.Value, "Value", true, env, 0, unit.Sp(11))
-			}
-			return formFilePicker(gtx, th, p)
+			return dimIfDisabled(gtx, p.Disabled, func(gtx layout.Context) layout.Dimensions {
+				if p.Kind == model.FormPartText {
+					return widgets.TextFieldOverlay(gtx, th, &p.Value, "Value", true, env, 0, unit.Sp(11))
+				}
+				return formFilePicker(gtx, th, p)
+			})
 		}),
 		layout.Rigid(layout.Spacer{Width: unit.Dp(2)}.Layout),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -325,13 +380,14 @@ func formPartRow(gtx layout.Context, th *material.Theme, p *FormDataPart, env ma
 			bh := fieldH
 			gtx.Constraints.Min = image.Point{X: bw, Y: bh}
 			gtx.Constraints.Max = gtx.Constraints.Min
-			return p.DelBtn.Layout(gtx, widgets.DeleteButtonInside)
+			return p.DelBtn.Layout(gtx, deleteCell)
 		}),
 	)
 }
 
 func formFilePicker(gtx layout.Context, th *material.Theme, p *FormDataPart) layout.Dimensions {
 	return material.Clickable(gtx, &p.ChooseBtn, func(gtx layout.Context) layout.Dimensions {
+		pointer.CursorPointer.Add(gtx.Ops)
 		size := image.Pt(gtx.Constraints.Max.X, gtx.Constraints.Max.Y)
 		gtx.Constraints.Min = size
 		gtx.Constraints.Max = size
@@ -371,13 +427,19 @@ func rowDivider(gtx layout.Context) layout.Dimensions {
 	return layout.Dimensions{Size: size}
 }
 
+func deleteCell(gtx layout.Context) layout.Dimensions {
+	pointer.CursorPointer.Add(gtx.Ops)
+	return widgets.DeleteButtonInside(gtx)
+}
+
 func addRowButton(th *material.Theme, btn *widget.Clickable, label string) layout.Widget {
 	return func(gtx layout.Context) layout.Dimensions {
 		return widgets.Bordered1px(gtx, unit.Dp(4), theme.Border, func(gtx layout.Context) layout.Dimensions {
 			b := widgets.FilledButton(th, btn, label, theme.BgField, th.Fg)
 			b.TextSize = unit.Sp(11)
+			b.CornerRadius = 0
 			b.Inset = layout.UniformInset(unit.Dp(6))
-			return b.Layout(gtx)
+			return handCursor(gtx, b.Layout(gtx))
 		})
 	}
 }

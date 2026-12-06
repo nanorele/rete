@@ -249,6 +249,18 @@ func (r *Runner) Step() {
 	}
 }
 
+func (r *Runner) SwapHistory(runs []*RunRecord) []*RunRecord {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	prev := r.runs
+	r.runs = runs
+	r.runSeq = 0
+	if n := len(runs); n > 0 {
+		r.runSeq = runs[n-1].Seq
+	}
+	return prev
+}
+
 func (r *Runner) Reset() {
 	r.mu.Lock()
 	r.nodeSt = make(map[string]int)

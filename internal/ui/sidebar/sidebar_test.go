@@ -1270,7 +1270,14 @@ func TestSidebarRig_NodeMenuDeleteRootClosesLinkedTabs(t *testing.T) {
 		*rig.host.Tabs = append((*rig.host.Tabs)[:i], (*rig.host.Tabs)[i+1:]...)
 	}
 	rig.host.DeleteCollection = func(id string) { deletedCols = append(deletedCols, id) }
-	*rig.host.Tabs = []*workspace.RequestTab{{LinkedNode: req}}
+	linked := workspace.NewRequestTab("req")
+	linked.LinkedNode = req
+	linked.SaveToCollection()
+	linked.RefreshDirty()
+	if linked.IsDirty {
+		t.Fatal("setup: the tab must match its request")
+	}
+	*rig.host.Tabs = []*workspace.RequestTab{linked}
 	rig.frames(2)
 
 	rig.click(&root.MenuBtn)
@@ -2933,6 +2940,7 @@ func TestSidebarScrollbarOverlay(t *testing.T) {
 		t.Fatal("could not locate the scrollbar drag area")
 	}
 	// Re-establish the scrolled state + band after the probing above.
+	*host.ColsMenuOpen = false
 	host.ColList.Position.First = 8
 	host.ColList.Position.Offset = 0
 	frame()

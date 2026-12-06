@@ -43,12 +43,29 @@ type Proxy struct {
 	listener  net.Listener
 	addr      string
 	running   atomic.Bool
-	wg        sync.WaitGroup
+	run       *proxyRun
 	ca        *CA
 	intercept atomic.Bool
 
 	connMu sync.Mutex
 	conns  map[net.Conn]struct{}
+}
+
+type proxyRun struct {
+	wg     sync.WaitGroup
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+const stopGrace = 500 * time.Millisecond
+
+func (p *Proxy) ctx() context.Context {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.run == nil {
+		return context.Background()
+	}
+	return p.run.ctx
 }
 
 func (p *Proxy) SetCA(ca *CA) {
@@ -160,11 +177,14 @@ func (p *Proxy) Start(addr string) error {
 	if err != nil {
 		return err
 	}
+	run := &proxyRun{}
+	run.ctx, run.cancel = context.WithCancel(context.Background())
 	p.listener = l
 	p.addr = l.Addr().String()
+	p.run = run
 	p.running.Store(true)
-	p.wg.Add(1)
-	go p.serve(l)
+	run.wg.Add(1)
+	go p.serve(l, run)
 	return nil
 }
 
@@ -172,32 +192,66 @@ func (p *Proxy) Stop() {
 	p.mu.Lock()
 	l := p.listener
 	p.listener = nil
+	run := p.run
 	p.mu.Unlock()
 	if l != nil {
 		_ = l.Close()
 	}
-	p.closeAllConns()
 	p.running.Store(false)
-	p.wg.Wait()
-	if p.Store != nil {
-		p.Store.MarkAllEnded()
+	if run != nil {
+		run.cancel()
+	}
+	p.closeAllConns()
+	if p.Manual != nil {
+		p.Manual.dropAll()
+	}
+	if run == nil {
+		if p.Store != nil {
+			p.Store.MarkAllEnded()
+		}
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		run.wg.Wait()
+		close(done)
+	}()
+	grace := time.NewTimer(stopGrace)
+	defer grace.Stop()
+	select {
+	case <-done:
+		if p.Store != nil {
+			p.Store.MarkAllEnded()
+		}
+	case <-grace.C:
+		if p.Store != nil {
+			p.Store.MarkAllEnded()
+		}
+		go func() {
+			<-done
+			if p.Store != nil {
+				p.Store.MarkAllEnded()
+			}
+		}()
 	}
 }
 
-func (p *Proxy) serve(l net.Listener) {
-	defer p.wg.Done()
+func (p *Proxy) serve(l net.Listener, run *proxyRun) {
+	defer run.wg.Done()
 	for {
 		c, err := l.Accept()
 		if err != nil {
 			return
 		}
-		p.wg.Add(1)
-		go p.handleConn(c)
+		run.wg.Add(1)
+		go func() {
+			defer run.wg.Done()
+			p.handleConn(c)
+		}()
 	}
 }
 
 func (p *Proxy) handleConn(c net.Conn) {
-	defer p.wg.Done()
 	p.trackConn(c)
 	defer func() {
 		p.untrackConn(c)
@@ -239,7 +293,7 @@ func (p *Proxy) handleConnect(c net.Conn, req *http.Request) {
 	})
 	defer p.markEnded(flow)
 
-	dialCtx, dialCancel := context.WithTimeout(context.Background(), 15*time.Second)
+	dialCtx, dialCancel := context.WithTimeout(p.ctx(), 15*time.Second)
 	dst, err := p.dialUpstream(dialCtx, "tcp", host, port)
 	dialCancel()
 	if err != nil {
@@ -421,7 +475,7 @@ func (p *Proxy) proxyOneIntercepted(cl *http.Client, tlsConn *tls.Conn, target s
 		req.URL = u
 	}
 
-	out, err := http.NewRequest(method, req.URL.String(), bytes.NewReader(body))
+	out, err := http.NewRequestWithContext(p.ctx(), method, req.URL.String(), bytes.NewReader(body))
 	if err != nil {
 		p.Store.Update(flow, func() {
 			flow.Error = err.Error()
@@ -573,7 +627,7 @@ func (p *Proxy) handleHTTP(c net.Conn, br *bufio.Reader, req *http.Request) {
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
 		Timeout:       60 * time.Second,
 	}
-	resp, err := cl.Do(req)
+	resp, err := cl.Do(req.WithContext(p.ctx()))
 	if err != nil {
 		p.Store.Update(flow, func() {
 			flow.Error = err.Error()

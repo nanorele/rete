@@ -78,6 +78,23 @@ func Snapshot(col *ParsedCollection) (string, []byte) {
 	return col.ID, marshalCollection(col)
 }
 
+type PendingSnapshot struct {
+	ID  string
+	obj map[string]any
+}
+
+func SnapshotObject(col *ParsedCollection) *PendingSnapshot {
+	if col == nil || col.Root == nil || col.ID == "" || col.IsSeparator() {
+		return nil
+	}
+	return &PendingSnapshot{ID: col.ID, obj: collectionObject(col)}
+}
+
+func (p *PendingSnapshot) Encode() []byte {
+	data, _ := json.MarshalIndent(p.obj, "", "  ")
+	return data
+}
+
 func SaveToFile(col *ParsedCollection) error {
 	id, data := Snapshot(col)
 	if len(data) == 0 {

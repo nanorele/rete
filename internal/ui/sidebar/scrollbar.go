@@ -3,9 +3,13 @@ package sidebar
 import (
 	"image"
 
+	"github.com/nanorele/gio/gesture"
 	"github.com/nanorele/gio/io/pointer"
 	"github.com/nanorele/gio/layout"
+	"github.com/nanorele/gio/op"
 	"github.com/nanorele/gio/op/clip"
+	"github.com/nanorele/gio/op/paint"
+	"github.com/nanorele/gio/unit"
 	"github.com/nanorele/gio/widget"
 	"github.com/nanorele/gio/widget/material"
 )
@@ -52,25 +56,43 @@ func sidebarBarWidth(gtx layout.Context, th *material.Theme, list *widget.List) 
 // thumb stays fully visible above sticky rows, its geometry is derived only
 // from the list position (never the band), and it owns its own drag and cursor
 // so dragging it neither grabs sticky nodes nor shows the text I-beam.
-func layoutSidebarScrollbar(gtx layout.Context, th *material.Theme, list *widget.List, length, majorAxisSize int, fade float32) {
+func layoutSidebarScrollbar(gtx layout.Context, host *Host, list *widget.List, length, majorAxisSize int, fade float32, wheel *gesture.Scroll) {
 	if list == nil || length <= 0 || majorAxisSize <= 0 {
 		return
 	}
 	start, end := viewportFromList(list.Position, length, majorAxisSize)
 
-	sb := material.Scrollbar(th, &list.Scrollbar)
+	sb := material.Scrollbar(host.Theme, &list.Scrollbar)
 	sb.Indicator.Color.A = uint8(float32(sb.Indicator.Color.A) * fade)
 	sb.Indicator.HoverColor.A = uint8(float32(sb.Indicator.HoverColor.A) * fade)
+	if trackLen := majorAxisSize - 2*gtx.Dp(sb.Track.MajorPadding); trackLen > 0 && gtx.Dp(sb.Indicator.MajorMinLen) > trackLen/2 {
+		sb.Indicator.MajorMinLen = unit.Dp(float32(trackLen/2) / gtx.Metric.PxPerDp)
+	}
+	wasDragging := list.Scrollbar.Dragging()
 
 	gtx.Constraints.Min = image.Pt(gtx.Constraints.Max.X, majorAxisSize)
 	layout.E.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		m := op.Record(gtx.Ops)
 		dims := sb.Layout(gtx, layout.Vertical, start, end)
+		c := m.Stop()
 		cl := clip.Rect{Max: dims.Size}.Push(gtx.Ops)
 		pointer.CursorPointer.Add(gtx.Ops)
+		if track := scrollTrackColor(&list.Scrollbar, fade); track.A > 0 {
+			paint.Fill(gtx.Ops, track)
+		}
+		c.Add(gtx.Ops)
+		if wheel != nil {
+			pass := pointer.PassOp{}.Push(gtx.Ops)
+			wheel.Add(gtx.Ops)
+			pass.Pop()
+		}
 		cl.Pop()
 		return dims
 	})
 
+	if host.PendingEnvClose != nil && (wasDragging || list.Scrollbar.Dragging() || list.Scrollbar.TrackHovered() || list.Scrollbar.IndicatorHovered()) {
+		*host.PendingEnvClose = nil
+	}
 	if delta := list.Scrollbar.ScrollDistance(); delta != 0 {
 		list.List.ScrollBy(delta * float32(length))
 	}

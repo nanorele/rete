@@ -5226,16 +5226,6 @@ func TestUIEvents_ContextMenuActions(t *testing.T) {
 				t.Errorf("banner = %q", rig.s.StatusBanner)
 			}
 		}},
-		{"repeat", func() { rig.s.CtxRepeat.Click() }, func(t *testing.T) {
-			if !strings.Contains(rig.s.StatusBanner, "Repeat") {
-				t.Errorf("banner = %q", rig.s.StatusBanner)
-			}
-		}},
-		{"to-repeater", func() { rig.s.CtxToRepeater.Click() }, func(t *testing.T) {
-			if !strings.Contains(rig.s.StatusBanner, "Repeater") {
-				t.Errorf("banner = %q", rig.s.StatusBanner)
-			}
-		}},
 		{"add-scope", func() { rig.s.CtxAddScope.Click() }, func(t *testing.T) {
 			if rig.s.Proxy.ScopeR.Len() != 1 {
 				t.Errorf("scope len = %d, want 1", rig.s.Proxy.ScopeR.Len())
@@ -5380,10 +5370,6 @@ func TestUIEvents_SendBusAndCopy(t *testing.T) {
 		click func()
 		want  string
 	}{
-		{func() { rig.s.InspSendRepeater.Click() }, "Repeater"},
-		{func() { rig.s.InspSendIntruder.Click() }, "Intruder"},
-		{func() { rig.s.InspSendComparer.Click() }, "Comparer"},
-		{func() { rig.s.InspSendDecoder.Click() }, "Decoder"},
 		{func() { rig.s.InspCopy.Click() }, "Copied"},
 	}
 	for _, c := range cases {

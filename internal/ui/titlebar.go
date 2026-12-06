@@ -13,22 +13,32 @@ import (
 func (ui *AppUI) layoutTitleBar(gtx layout.Context) layout.Dimensions {
 	ui.wireNetTitlebar()
 	ui.wireMITMTitlebar()
-	return ui.TitleBar.Layout(gtx, ui.Theme, ui.Window, ui.Title, ui.BugReportURL, ui.SettingsOpen, func() {
-		ui.SettingsOpen = !ui.SettingsOpen
-		if ui.SettingsOpen && ui.SettingsState == nil {
-			ui.SettingsState = settings.NewEditor(ui.Settings)
-		}
+	return ui.TitleBar.Layout(gtx, ui.Theme, ui.Window, ui.Title, ui.BugReportURL, ui.SettingsOpen, ui.toggleSettings)
+}
 
-		ui.VarPopup.Close()
-		ui.EnvColorPicker.Close()
-		widgets.GlobalVarHover = nil
-		widgets.GlobalVarClick = nil
-	})
+func (ui *AppUI) toggleSettings() {
+	ui.SettingsOpen = !ui.SettingsOpen
+	if ui.SettingsOpen && ui.SettingsState == nil {
+		ui.SettingsState = settings.NewEditor(ui.Settings)
+		ui.SettingsState.Category = ui.settingsCategory
+	}
+	if !ui.SettingsOpen {
+		if ui.SettingsState != nil {
+			ui.settingsCategory = ui.SettingsState.Category
+		}
+		ui.SettingsState = nil
+	}
+
+	ui.VarPopup.Close()
+	ui.EnvColorPicker.Close()
+	widgets.GlobalVarHover = nil
+	widgets.GlobalVarClick = nil
 }
 
 // wireMITMTitlebar feeds the centered proxy-status block, shown only when the
 // Proxy module is active. Clicking it toggles Start/Stop.
 func (ui *AppUI) wireMITMTitlebar() {
+	ui.MITM.SetSectionVisible(ui.SidebarSection == "mitm" && !ui.SettingsOpen)
 	if ui.SidebarSection != "mitm" || ui.SettingsOpen {
 		ui.TitleBar.MITMShow = false
 		return
@@ -73,6 +83,9 @@ func (ui *AppUI) settingsHost() *settings.Host {
 		Open:    &ui.SettingsOpen,
 		OnClose: func() {
 			ui.SettingsOpen = false
+			if ui.SettingsState != nil {
+				ui.settingsCategory = ui.SettingsState.Category
+			}
 			ui.SettingsState = nil
 		},
 		OnSave: ui.saveState,

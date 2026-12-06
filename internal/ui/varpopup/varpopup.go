@@ -45,6 +45,10 @@ type State struct {
 
 	tag      struct{}
 	valueTag struct{}
+
+	above    bool
+	sideSet  bool
+	lastRect image.Rectangle
 }
 
 type Host struct {
@@ -61,6 +65,8 @@ type Host struct {
 	SaveState        func()
 }
 
+const chipLineDp = 18
+
 func (s *State) OpenAt(name string, value string, srcEditor any, rng struct{ Start, End int }, pos f32.Point, envID string) {
 	s.Open = true
 	s.Name = name
@@ -72,6 +78,7 @@ func (s *State) OpenAt(name string, value string, srcEditor any, rng struct{ Sta
 	s.EnvMenuOpen = false
 	s.orig = value
 	s.lastHover = time.Time{}
+	s.sideSet = false
 }
 
 func (s *State) Close() {
@@ -120,7 +127,17 @@ func (s *State) Layout(gtx layout.Context, host *Host) {
 		}
 		if e, ok := ev.(key.Event); ok && e.State == key.Press {
 			switch e.Name {
-			case key.NameEscape, key.NameReturn, key.NameEnter:
+			case key.NameEscape:
+				if s.EnvMenuOpen {
+					s.EnvMenuOpen = false
+					if host.Window != nil {
+						host.Window.Invalidate()
+					}
+					continue
+				}
+				s.dismiss(host, false)
+				return
+			case key.NameReturn, key.NameEnter:
 				s.dismiss(host, true)
 				return
 			}
@@ -161,7 +178,9 @@ func (s *State) Layout(gtx layout.Context, host *Host) {
 		s.dismiss(host, s.Editor.Text() != s.orig)
 		return
 	}
-	gtx.Execute(op.InvalidateCmd{At: s.lastHover.Add(hoverGrace)})
+	if !hovered {
+		gtx.Execute(op.InvalidateCmd{At: s.lastHover.Add(hoverGrace)})
+	}
 
 	popupW := gtx.Dp(unit.Dp(360))
 	maxPopupH := gtx.Dp(unit.Dp(420))
@@ -217,12 +236,23 @@ func (s *State) Layout(gtx layout.Context, host *Host) {
 	if px < 0 {
 		px = 0
 	}
+	above := py+popupH > gtx.Constraints.Max.Y
+	if s.EnvMenuOpen && s.sideSet {
+		above = s.above
+	}
+	s.above, s.sideSet = above, true
+	if above {
+		py = int(s.Pos.Y) - gtx.Dp(unit.Dp(chipLineDp)) - popupH
+	} else if py+popupH > gtx.Constraints.Max.Y {
+		py = gtx.Constraints.Max.Y - popupH
+	}
+	if top := gtx.Dp(unit.Dp(30)); py < top {
+		py = top
+	}
 	if py+popupH > gtx.Constraints.Max.Y {
-		py = int(s.Pos.Y) - popupH
+		py = max(gtx.Constraints.Max.Y-popupH, 0)
 	}
-	if py < 0 {
-		py = 0
-	}
+	s.lastRect = image.Rect(px, py, px+popupW, py+popupH)
 
 	macro := op.Record(gtx.Ops)
 	off := op.Offset(image.Pt(px, py)).Push(gtx.Ops)
@@ -266,11 +296,24 @@ func (s *State) layoutEnvSelect(gtx layout.Context, host *Host) layout.Dimension
 		}),
 		layout.Rigid(layout.Spacer{Height: unit.Dp(4)}.Layout),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return material.Clickable(gtx, &s.EnvBtn, func(gtx layout.Context) layout.Dimensions {
-				size := image.Pt(gtx.Constraints.Max.X, gtx.Dp(unit.Dp(26)))
+			h := gtx.Dp(unit.Dp(26))
+			lblMacro := op.Record(gtx.Ops)
+			lblGtx := gtx
+			lblGtx.Constraints.Min = image.Point{}
+			lblDims := material.Label(host.Theme, unit.Sp(12), currentName).Layout(lblGtx)
+			lblMacro.Stop()
+			if t := lblDims.Size.Y + gtx.Dp(unit.Dp(8)); t > h {
+				h = t
+			}
+			return s.EnvBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				size := image.Pt(gtx.Constraints.Max.X, h)
 				gtx.Constraints.Min = size
 				gtx.Constraints.Max = size
-				paint.FillShape(gtx.Ops, theme.BgField, clip.Rect{Max: size}.Op())
+				bg := theme.BgField
+				if s.EnvBtn.Hovered() {
+					bg = theme.BgHover
+				}
+				paint.FillShape(gtx.Ops, bg, clip.Rect{Max: size}.Op())
 				pointer.CursorPointer.Add(gtx.Ops)
 				borderC := theme.BorderLight
 				if s.EnvMenuOpen {
@@ -306,7 +349,7 @@ func (s *State) layoutEnvSelect(gtx layout.Context, host *Host) layout.Dimension
 					envID = (*host.Environments)[i-1].Data.ID
 				}
 				for s.EnvClicks[i].Clicked(gtx) {
-					if !menuWasOpen {
+					if !menuWasOpen || (i > 0 && (*host.Environments)[i-1].IsSeparator) {
 						continue
 					}
 					if host.OnSelectEnv != nil {
@@ -344,13 +387,16 @@ func (s *State) layoutEnvSelect(gtx layout.Context, host *Host) layout.Dimension
 				listMacro := op.Record(gtx.Ops)
 				listDims := layout.UniformInset(unit.Dp(4)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 					gtx.Constraints.Min.Y = 0
-					return material.List(host.Theme, &s.EnvList).Layout(gtx, entries, func(gtx layout.Context, i int) layout.Dimensions {
+					return widgets.VScrollList(gtx, host.Theme, &s.EnvList, entries, func(gtx layout.Context, i int) layout.Dimensions {
 						var envID, envName, preview string
 						if i == 0 {
 							envID = ""
 							envName = "(no environment)"
 						} else {
 							e := (*host.Environments)[i-1]
+							if e.IsSeparator {
+								return layout.Dimensions{}
+							}
 							envID = e.Data.ID
 							envName = e.Data.Name
 							for _, v := range e.Data.Vars {

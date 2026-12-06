@@ -4,7 +4,9 @@ import (
 	"errors"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"rete/internal/har"
 	"rete/internal/ui/binview"
@@ -25,7 +27,69 @@ const (
 	TabInfo     = 3
 )
 
+type preparedLoad struct {
+	doc        *har.HAR
+	resources  []har.Resource
+	rows       []rowDisplay
+	pageCounts map[string]int
+}
+
+func prepareLoad(data []byte) (*preparedLoad, error) {
+	doc, err := har.Parse(data)
+	if err != nil {
+		return nil, err
+	}
+	return &preparedLoad{
+		doc:        doc,
+		resources:  sortedResources(doc),
+		rows:       buildRowCache(doc.Entries),
+		pageCounts: countPageRequests(doc),
+	}, nil
+}
+
+func countPageRequests(doc *har.HAR) map[string]int {
+	counts := make(map[string]int, len(doc.Pages))
+	for i := range doc.Entries {
+		counts[doc.Entries[i].PageRef]++
+	}
+	return counts
+}
+
+type rowSet struct {
+	live, next map[int]*widget.Clickable
+}
+
+func (r *rowSet) at(i int) *widget.Clickable {
+	if r.next == nil {
+		r.next = make(map[int]*widget.Clickable)
+	}
+	if c := r.next[i]; c != nil {
+		return c
+	}
+	c := r.live[i]
+	if c == nil {
+		c = &widget.Clickable{}
+	}
+	r.next[i] = c
+	return c
+}
+
+func (r *rowSet) commit() {
+	r.live, r.next = r.next, r.live
+	clear(r.next)
+}
+
+func resetRowSlots(slots []*widget.Clickable, n int) []*widget.Clickable {
+	if cap(slots) < n {
+		return make([]*widget.Clickable, n)
+	}
+	slots = slots[:n]
+	clear(slots)
+	return slots
+}
+
 type loadResult struct {
+	prepared  *preparedLoad
 	data      []byte
 	name      string
 	err       error
@@ -54,14 +118,22 @@ type Section struct {
 
 	PagesList widget.List
 	PageRows  []*widget.Clickable
+	pageSet   rowSet
 	SelPageID string
+	pageCount map[string]int
+	docGen    int
+	inspFor   string
 	visIdx    []int
 	visKey    string
 	visValid  bool
 
 	ReqList        widget.List
 	ReqRows        []*widget.Clickable
+	reqSet         rowSet
 	Table          *widgets.Table
+	tableMid       *widgets.Table
+	tableSmall     *widgets.Table
+	tableTiny      *widgets.Table
 	SelReq         int
 	SplitRatio     float32
 	SplitDrag      gesture.Drag
@@ -92,6 +164,7 @@ type Section struct {
 
 	FileList        widget.List
 	FileRows        []*widget.Clickable
+	fileSet         rowSet
 	SelFile         int
 	CopyBodyBtn     widget.Clickable
 	FileViewer      *workspace.ResponseViewer
@@ -113,7 +186,8 @@ type Section struct {
 	infoRows   []infoKV
 	infoCached bool
 
-	loaded chan loadResult
+	loaded     chan loadResult
+	dialogOpen atomic.Bool
 }
 
 func (st *Section) inspectorBody(key string, build func() []byte) []byte {
@@ -178,16 +252,34 @@ func (st *Section) pageRequestCount(id string) int {
 	if st.Doc == nil {
 		return 0
 	}
-	c := 0
-	for i := range st.Doc.Entries {
-		if st.Doc.Entries[i].PageRef == id {
-			c++
-		}
+	if st.pageCount == nil {
+		st.pageCount = countPageRequests(st.Doc)
 	}
-	return c
+	return st.pageCount[id]
+}
+
+func (st *Section) resetDocumentView() {
+	st.docGen++
+	st.inspFor = ""
+	for _, l := range []*widget.List{&st.ReqList, &st.FileList, &st.PagesList, &st.InfoList, &st.ReqHdrList, &st.RespHdrList} {
+		l.Position = layout.Position{}
+	}
+	if st.ReqViewer != nil {
+		st.BodySearch.Close(st.ReqViewer)
+	}
+	if st.FileViewer != nil {
+		st.FileSearch.Close(st.FileViewer)
+	}
+}
+
+func (st *Section) docKey(kind string, idx int) string {
+	return "g" + strconv.Itoa(st.docGen) + "/" + kind + "/" + strconv.Itoa(idx)
 }
 
 func (st *Section) selectPage(id string) {
+	if st.SelPageID != id {
+		st.ReqList.Position = layout.Position{}
+	}
 	st.SelPageID = id
 	st.visValid = false
 	if vis := st.visibleIndices(); len(vis) > 0 {
@@ -204,10 +296,13 @@ func (st *Section) DrainLoads() bool {
 	for {
 		select {
 		case r := <-st.loaded:
-			if r.isBanner {
+			switch {
+			case r.isBanner:
 				st.Banner = r.banner
 				st.BannerErr = r.bannerErr
-			} else {
+			case r.prepared != nil:
+				st.applyPrepared(r.prepared, r.name)
+			default:
 				st.ApplyLoad(r.data, r.name, r.err)
 			}
 			changed = true
@@ -223,14 +318,19 @@ func (st *Section) ApplyLoad(data []byte, name string, err error) {
 		st.BannerErr = true
 		return
 	}
-	doc, perr := har.Parse(data)
+	prep, perr := prepareLoad(data)
 	if perr != nil {
 		st.Banner = "Not a valid HAR file: " + perr.Error()
 		st.BannerErr = true
 		return
 	}
+	st.applyPrepared(prep, name)
+}
+
+func (st *Section) applyPrepared(prep *preparedLoad, name string) {
+	doc := prep.doc
 	st.Doc = doc
-	st.Resources = sortedResources(doc)
+	st.Resources = prep.resources
 	st.Source = name
 	st.SelReq = -1
 	st.SelFile = -1
@@ -243,13 +343,16 @@ func (st *Section) ApplyLoad(data []byte, name string, err error) {
 	st.ReqRows = nil
 	st.FileRows = nil
 	st.PageRows = nil
+	st.reqSet, st.fileSet, st.pageSet = rowSet{}, rowSet{}, rowSet{}
+	st.resetDocumentView()
+	st.pageCount = prep.pageCounts
 	st.SelPageID = ""
 	st.visValid = false
 	st.ReqViewerKey = ""
 	st.FileViewerKey = ""
 	st.bodyCacheKey = ""
 	st.bodyCache = nil
-	st.rowCache = buildRowCache(doc.Entries)
+	st.rowCache = prep.rows
 	st.infoRows = nil
 	st.infoCached = false
 	st.BannerErr = false
@@ -269,6 +372,9 @@ func (st *Section) clear() {
 	st.ReqRows = nil
 	st.FileRows = nil
 	st.PageRows = nil
+	st.reqSet, st.fileSet, st.pageSet = rowSet{}, rowSet{}, rowSet{}
+	st.resetDocumentView()
+	st.pageCount = nil
 	st.SelPageID = ""
 	st.visValid = false
 	st.visIdx = nil
@@ -299,6 +405,25 @@ func (st *Section) queueLoad(data []byte, name string, err error) {
 	}
 }
 
+func (st *Section) queuePrepared(data []byte, name string, err error) {
+	if st.loaded == nil {
+		return
+	}
+	r := loadResult{name: name, err: err}
+	if err == nil {
+		prep, perr := prepareLoad(data)
+		if perr != nil {
+			r = loadResult{isBanner: true, bannerErr: true, banner: "Not a valid HAR file: " + perr.Error()}
+		} else {
+			r.prepared = prep
+		}
+	}
+	select {
+	case st.loaded <- r:
+	default:
+	}
+}
+
 func (st *Section) LoadPathAsync(path string, invalidate func()) {
 	st.ensureLoaded()
 	path = strings.TrimSpace(strings.Trim(path, "\""))
@@ -311,7 +436,7 @@ func (st *Section) LoadPathAsync(path string, invalidate func()) {
 	}
 	go func() {
 		data, err := os.ReadFile(path)
-		st.queueLoad(data, baseName(path), err)
+		st.queuePrepared(data, baseName(path), err)
 		if invalidate != nil {
 			invalidate()
 		}

@@ -7,14 +7,17 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"rete/internal/ui/binview"
 	"rete/internal/ui/theme"
 	"rete/internal/ui/widgets"
 
 	"github.com/nanorele/gio/font"
+	"github.com/nanorele/gio/io/event"
 	"github.com/nanorele/gio/io/pointer"
 	"github.com/nanorele/gio/layout"
+	"github.com/nanorele/gio/op"
 	"github.com/nanorele/gio/op/clip"
 	"github.com/nanorele/gio/op/paint"
 	"github.com/nanorele/gio/text"
@@ -44,16 +47,94 @@ func histColWidth(i int) unit.Dp {
 	}
 }
 
+const (
+	histHostCol   = 2
+	histMoreDp    = 16
+	histMoreBtnDp = 20
+	histGapDp     = 6
+	histHostMin   = 120
+	listRowDp     = 28
+	listHeaderDp  = 32
+)
+
+var rowBtnHover = color.NRGBA{R: 0x88, G: 0x88, B: 0x88, A: 0x44}
+
+func vCentred(gtx layout.Context, h int, w layout.Widget) layout.Dimensions {
+	cgtx := gtx
+	cgtx.Constraints.Min.Y = 0
+	macro := op.Record(gtx.Ops)
+	d := w(cgtx)
+	call := macro.Stop()
+	h = max(h, d.Size.Y)
+	off := op.Offset(image.Pt(0, (h-d.Size.Y)/2)).Push(gtx.Ops)
+	call.Add(gtx.Ops)
+	off.Pop()
+	d.Size.Y = h
+	return d
+}
+
+func rowBand(gtx layout.Context, bg color.NRGBA, minH unit.Dp, content layout.Widget) layout.Dimensions {
+	fullW := gtx.Constraints.Max.X
+	macro := op.Record(gtx.Ops)
+	d := vCentred(gtx, gtx.Dp(minH), content)
+	call := macro.Stop()
+	paint.FillShape(gtx.Ops, bg, clip.Rect{Max: image.Pt(fullW, d.Size.Y)}.Op())
+	call.Add(gtx.Ops)
+	return layout.Dimensions{Size: image.Pt(fullW, d.Size.Y)}
+}
+
+var histDropOrder = [...]int{3, 6, 5, 1, 0}
+
+func listGutter(gtx layout.Context, th *material.Theme, list *widget.List) int {
+	return gtx.Dp(material.Scrollbar(th, &list.Scrollbar).Width())
+}
+
+func overlayList(th *material.Theme, list *widget.List) material.ListStyle {
+	l := material.List(th, list)
+	l.AnchorStrategy = material.Overlay
+	return l
+}
+
+func histVisibleCols(gtx layout.Context, avail int) (vis [len(histCols)]bool) {
+	for i := range vis {
+		vis[i] = true
+	}
+	need := func() int {
+		n := 0
+		for i, v := range vis {
+			if !v {
+				continue
+			}
+			n += gtx.Dp(unit.Dp(histGapDp))
+			if i != histHostCol {
+				n += gtx.Dp(histColWidth(i))
+			}
+		}
+		return n
+	}
+	minHost := gtx.Dp(unit.Dp(histHostMin))
+	for _, drop := range histDropOrder {
+		if avail-need() >= minHost {
+			break
+		}
+		vis[drop] = false
+	}
+	return vis
+}
+
 func (s *UIState) historyView(gtx layout.Context) layout.Dimensions {
 	s.List.Axis = layout.Vertical
 
 	flows := s.filteredFlows()
+	rowW := gtx.Constraints.Max.X - listGutter(gtx, s.host.Theme, &s.List)
+	s.histVis = histVisibleCols(gtx, rowW-2*gtx.Dp(unit.Dp(widgets.TableHInset))-gtx.Dp(unit.Dp(histMoreDp)))
 
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions { return s.historyHeader(gtx) }),
 		layout.Rigid(hLine),
 		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 			if len(flows) == 0 {
+				clear(s.rowLive)
 				return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 					msg := "No traffic captured yet"
 					if s.Store.Len() > 0 {
@@ -64,29 +145,44 @@ func (s *UIState) historyView(gtx layout.Context) layout.Dimensions {
 					return lbl.Layout(gtx)
 				})
 			}
-			for len(s.RowClicks) < len(flows) {
-				s.RowClicks = append(s.RowClicks, &widget.Clickable{})
-			}
-			for len(s.RowMore) < len(flows) {
-				s.RowMore = append(s.RowMore, &widget.Clickable{})
-			}
+			s.RowClicks = resetRowSlots(s.RowClicks, len(flows))
+			s.RowMore = resetRowSlots(s.RowMore, len(flows))
 			// Row events are polled in viewRowEvents (outside the List).
-			return material.List(s.host.Theme, &s.List).Layout(gtx, len(flows), func(gtx layout.Context, i int) layout.Dimensions {
-				return s.flowRow(gtx, flows[i], s.RowClicks[i], s.RowMore[i], s.Selected == flows[i].ID)
+			live := false
+			dims := overlayList(s.host.Theme, &s.List).Layout(gtx, len(flows), func(gtx layout.Context, i int) layout.Dimensions {
+				w := s.flowRowWidgets(flows[i].ID)
+				s.RowClicks[i], s.RowMore[i] = &w.Click, &w.More
+				if flows[i].Live() && !flows[i].Started.IsZero() {
+					live = true
+				}
+				return s.flowRow(gtx, flows[i], w, s.Selected == flows[i].ID)
 			})
+			s.rowLive, s.rowNext = s.rowNext, s.rowLive
+			clear(s.rowNext)
+			if live {
+				gtx.Execute(op.InvalidateCmd{At: gtx.Now.Add(time.Second)})
+			}
+			return dims
 		}),
 	)
 }
 
 // historyHeader is a sortable column header row.
 func (s *UIState) historyHeader(gtx layout.Context) layout.Dimensions {
-	hH := gtx.Dp(unit.Dp(24))
-	paint.FillShape(gtx.Ops, theme.BgDark, clip.Rect{Max: image.Pt(gtx.Constraints.Max.X, hH)}.Op())
+	hH := gtx.Dp(unit.Dp(listHeaderDp))
+	fullW := gtx.Constraints.Max.X
+	paint.FillShape(gtx.Ops, theme.BgDark, clip.Rect{Max: image.Pt(fullW, hH)}.Op())
 	gtx.Constraints.Min.Y = hH
-	return layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(4), Left: unit.Dp(widgets.TableHInset), Right: unit.Dp(widgets.TableHInset)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		children := make([]layout.FlexChild, 0, len(histCols)+1)
+	gtx.Constraints.Max.Y = hH
+	gtx.Constraints.Max.X = max(fullW-listGutter(gtx, s.host.Theme, &s.List), 0)
+	gtx.Constraints.Min.X = min(gtx.Constraints.Min.X, gtx.Constraints.Max.X)
+	layout.Inset{Left: unit.Dp(widgets.TableHInset), Right: unit.Dp(widgets.TableHInset)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		children := make([]layout.FlexChild, 0, 2*len(histCols)+1)
 		for i := range histCols {
 			i := i
+			if !s.histVis[i] {
+				continue
+			}
 			title := histCols[i]
 			if s.SortColumn == title {
 				if s.SortAsc {
@@ -103,11 +199,14 @@ func (s *UIState) historyHeader(gtx layout.Context) layout.Dimensions {
 					}
 					lbl := material.Label(s.host.Theme, unit.Sp(10), title)
 					lbl.Color = theme.FgMuted
+					if s.SortClicks[i].Hovered() {
+						lbl.Color = s.host.Theme.Fg
+					}
 					lbl.Font.Weight = font.Bold
 					lbl.Alignment = al
 					lbl.MaxLines = 1
 					pointer.CursorPointer.Add(gtx.Ops)
-					return lbl.Layout(gtx)
+					return vCentred(gtx, hH, lbl.Layout)
 				})
 			}
 			w := histColWidth(i)
@@ -121,16 +220,18 @@ func (s *UIState) historyHeader(gtx layout.Context) layout.Dimensions {
 					return cell(gtx)
 				}))
 			}
-			children = append(children, layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout))
+			children = append(children, layout.Rigid(layout.Spacer{Width: unit.Dp(histGapDp)}.Layout))
 		}
+		children = append(children, layout.Rigid(layout.Spacer{Width: unit.Dp(histMoreDp)}.Layout))
 		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx, children...)
 	})
+	return layout.Dimensions{Size: image.Pt(fullW, hH)}
 }
 
-func (s *UIState) flowRow(gtx layout.Context, f *Flow, clk, more *widget.Clickable, selected bool) layout.Dimensions {
+func (s *UIState) flowRow(gtx layout.Context, f *Flow, w *rowWidgets, selected bool) layout.Dimensions {
+	clk, more := &w.Click, &w.More
+	gutter := listGutter(gtx, s.host.Theme, &s.List)
 	return clk.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		rowH := gtx.Dp(unit.Dp(22))
-		gtx.Constraints.Min.Y = rowH
 		bg := theme.Bg
 		if hl := highlightColor(f.Highlight); hl != (color.NRGBA{}) {
 			bg = hl
@@ -140,56 +241,76 @@ func (s *UIState) flowRow(gtx layout.Context, f *Flow, clk, more *widget.Clickab
 		} else if clk.Hovered() {
 			bg = theme.BgHover
 		}
-		paint.FillShape(gtx.Ops, bg, clip.Rect{Max: image.Pt(gtx.Constraints.Max.X, rowH)}.Op())
+		fullW := gtx.Constraints.Max.X
+		contentW := max(fullW-gutter, 0)
 		pointer.CursorPointer.Add(gtx.Ops)
+		event.Op(gtx.Ops, &w.ctx)
 		hovered := clk.Hovered()
-		return layout.Inset{Top: unit.Dp(3), Bottom: unit.Dp(3), Left: unit.Dp(widgets.TableHInset), Right: unit.Dp(widgets.TableHInset)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			cells := []func(gtx layout.Context) layout.Dimensions{
-				func(gtx layout.Context) layout.Dimensions {
-					return textCell(s.host.Theme, fmt.Sprintf("%d", f.ID), text.Start, theme.FgMuted, false)(gtx)
-				},
-				methodCell(s.host.Theme, f.Method),
-				hostCell(s.host.Theme, f),
-				srcCell(s.host.Theme, f),
-				statusCell(s.host.Theme, f),
-				func(gtx layout.Context) layout.Dimensions {
-					return textCell(s.host.Theme, humanSize(f.RespSize), text.End, theme.FgMuted, true)(gtx)
-				},
-				func(gtx layout.Context) layout.Dimensions {
-					return textCell(s.host.Theme, humanDuration(f), text.End, theme.FgMuted, true)(gtx)
-				},
-			}
-			children := make([]layout.FlexChild, 0, len(cells)+1)
-			for i := range cells {
-				c := cells[i]
-				w := histColWidth(i)
-				if w == 0 {
-					children = append(children, layout.Flexed(1, c))
-				} else {
-					px := gtx.Dp(w)
-					children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						gtx.Constraints.Min.X = px
-						gtx.Constraints.Max.X = px
-						return c(gtx)
-					}))
+		dims := rowBand(gtx, bg, unit.Dp(listRowDp), func(gtx layout.Context) layout.Dimensions {
+			gtx.Constraints.Max.X = contentW
+			gtx.Constraints.Min.X = min(gtx.Constraints.Min.X, contentW)
+			return layout.Inset{Top: unit.Dp(3), Bottom: unit.Dp(3), Left: unit.Dp(widgets.TableHInset), Right: unit.Dp(widgets.TableHInset)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				cells := []func(gtx layout.Context) layout.Dimensions{
+					func(gtx layout.Context) layout.Dimensions {
+						return textCell(s.host.Theme, fmt.Sprintf("%d", f.ID), text.Start, theme.FgMuted, false)(gtx)
+					},
+					methodCell(s.host.Theme, f.Method),
+					hostCell(s.host.Theme, f),
+					srcCell(s.host.Theme, f),
+					statusCell(s.host.Theme, f),
+					func(gtx layout.Context) layout.Dimensions {
+						return textCell(s.host.Theme, humanSize(f.RespSize), text.End, theme.FgMuted, true)(gtx)
+					},
+					func(gtx layout.Context) layout.Dimensions {
+						return textCell(s.host.Theme, humanDuration(f), text.End, theme.FgMuted, true)(gtx)
+					},
 				}
-				children = append(children, layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout))
-			}
-			children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return more.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					s := gtx.Dp(unit.Dp(16))
-					gtx.Constraints.Min = image.Pt(s, s)
-					gtx.Constraints.Max = gtx.Constraints.Min
-					col := theme.Transparent
-					if hovered || more.Hovered() {
-						col = theme.FgMuted
+				children := make([]layout.FlexChild, 0, 2*len(cells)+1)
+				for i := range cells {
+					if !s.histVis[i] {
+						continue
 					}
-					pointer.CursorPointer.Add(gtx.Ops)
-					return widgets.IconMore.Layout(gtx, col)
-				})
-			}))
-			return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx, children...)
+					c := cells[i]
+					w := histColWidth(i)
+					if w == 0 {
+						children = append(children, layout.Flexed(1, c))
+					} else {
+						px := gtx.Dp(w)
+						children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							gtx.Constraints.Min.X = px
+							gtx.Constraints.Max.X = px
+							return c(gtx)
+						}))
+					}
+					children = append(children, layout.Rigid(layout.Spacer{Width: unit.Dp(histGapDp)}.Layout))
+				}
+				children = append(children, layout.Rigid(layout.Spacer{Width: unit.Dp(histMoreDp)}.Layout))
+				return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx, children...)
+			})
 		})
+		bw := gtx.Dp(unit.Dp(histMoreBtnDp))
+		centre := contentW - gtx.Dp(unit.Dp(widgets.TableHInset)) - gtx.Dp(unit.Dp(histMoreDp))/2
+		st := op.Offset(image.Pt(centre-bw/2, 0)).Push(gtx.Ops)
+		bgtx := gtx
+		bgtx.Constraints = layout.Exact(image.Pt(bw, dims.Size.Y))
+		more.Layout(bgtx, func(gtx layout.Context) layout.Dimensions {
+			col := theme.Transparent
+			if hovered {
+				col = theme.FgMuted
+			}
+			if more.Hovered() {
+				col = s.host.Theme.Fg
+				paint.FillShape(gtx.Ops, rowBtnHover, clip.Rect{Max: gtx.Constraints.Min}.Op())
+			}
+			pointer.CursorPointer.Add(gtx.Ops)
+			return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				sz := gtx.Dp(unit.Dp(histMoreDp))
+				gtx.Constraints = layout.Exact(image.Pt(sz, sz))
+				return widgets.IconMore.Layout(gtx, col)
+			})
+		})
+		st.Pop()
+		return dims
 	})
 }
 
@@ -297,9 +418,13 @@ func statusCell(th *material.Theme, f *Flow) func(layout.Context) layout.Dimensi
 }
 
 func (s *UIState) filteredFlows() []*Flow {
-	flows := s.Store.SnapshotMeta()
 	q := strings.TrimSpace(strings.ToLower(s.Filter.Text()))
 	hideNoise := s.HideNoiseSw.Value
+	key := flowFilterKey{rev: s.Store.Rev(), query: q, hideNoise: hideNoise, col: s.SortColumn, asc: s.SortAsc}
+	if s.flowFilterValid && s.flowFilterKey == key {
+		return s.flowFilterBuf
+	}
+	flows := s.Store.SnapshotMeta()
 
 	var srcFilter, statusFilter, mimeFilter string
 	var textTokens []string
@@ -360,6 +485,8 @@ func (s *UIState) filteredFlows() []*Flow {
 	}
 	s.flowFilterBuf = out
 	sortFlows(out, s.SortColumn, s.SortAsc)
+	s.flowFilterKey = key
+	s.flowFilterValid = true
 	return out
 }
 
@@ -375,6 +502,28 @@ func isNoise(f *Flow) bool {
 			return true
 		}
 	}
+	mime := f.respMime
+	if mime == "" && f.RespHeaders != nil {
+		mime = strings.ToLower(contentType(f.RespHeaders))
+	}
+	return noiseMime(mime)
+}
+
+func noiseMime(mime string) bool {
+	if i := strings.IndexByte(mime, ';'); i >= 0 {
+		mime = mime[:i]
+	}
+	mime = strings.TrimSpace(mime)
+	switch {
+	case mime == "":
+		return false
+	case strings.HasPrefix(mime, "image/"), strings.HasPrefix(mime, "font/"):
+		return true
+	case mime == "text/css", strings.HasSuffix(mime, "javascript"), strings.HasSuffix(mime, "ecmascript"):
+		return true
+	case strings.HasPrefix(mime, "application/font"), strings.HasPrefix(mime, "application/x-font"), mime == "application/vnd.ms-fontobject":
+		return true
+	}
 	return false
 }
 
@@ -384,7 +533,10 @@ func sortFlows(flows []*Flow, col string, asc bool) {
 		case "Method":
 			return a.Method < b.Method
 		case "Host / Path":
-			return a.Host+a.Path < b.Host+b.Path
+			if a.Host != b.Host {
+				return a.Host < b.Host
+			}
+			return a.Path < b.Path
 		case "Src":
 			return a.Src < b.Src
 		case "Status":

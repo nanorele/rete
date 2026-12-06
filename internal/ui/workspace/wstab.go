@@ -50,6 +50,9 @@ type WSDisplayMessage struct {
 	Note    string
 	Error   string
 	Proto   *ProtoView
+
+	preview    string
+	hasPreview bool
 }
 
 type ProtoView struct {
@@ -151,13 +154,15 @@ type WSSession struct {
 	FilterPongBtn  widget.Clickable
 	FilterCloseBtn widget.Clickable
 
-	RowClicks     []*widget.Clickable
-	Selected      int
-	DetailBin     binview.Picker
-	DetailCopyBtn widget.Clickable
-	DetailEditor  widget.Editor
-	DetailSrcID   int
-	DetailSrcMode binview.Mode
+	RowClicks      []*widget.Clickable
+	rowAbs         []int
+	Selected       int
+	DetailBin      binview.Picker
+	DetailCopyBtn  widget.Clickable
+	DetailCloseBtn widget.Clickable
+	DetailEditor   widget.Editor
+	DetailSrcID    int
+	DetailSrcMode  binview.Mode
 
 	SplitRatio    float32
 	SplitDrag     gesture.Drag
@@ -180,6 +185,39 @@ type WSSession struct {
 	statusErr     bool
 	subprotocol   string
 	negotiatedExt ws.ExtParams
+
+	msgBytes int
+	dropped  int
+	clearGen int
+
+	viewIdx     []int
+	viewDone    int
+	viewDropped int
+	viewGen     int
+	viewFilter  WSFilter
+	viewBase    *WSDisplayMessage
+	viewInit    bool
+	viewMsgs    []WSDisplayMessage
+	lastViewLen int
+	lastListH   int
+	followTail  bool
+
+	outMu      sync.Mutex
+	outPending []wsOutJob
+	outBusy    bool
+
+	composerMinW int
+	messagesMinW int
+
+	opcodeMenu menuOrigin
+	filterMenu menuOrigin
+
+	ComposerBox   editorBox
+	DetailBox     editorBox
+	OptionsLabel  gesture.Click
+	HeadersLabel  gesture.Click
+	ComposeLabel  gesture.Click
+	MessagesLabel gesture.Click
 }
 
 func newWSSession() *WSSession {
@@ -191,6 +229,7 @@ func newWSSession() *WSSession {
 		ComposerRatio: 0.5,
 		Selected:      -1,
 		DetailSrcID:   -1,
+		followTail:    true,
 	}
 	s.DetailBin.Mode = binview.ModeText
 	s.ComposerEditor.Submit = false

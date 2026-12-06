@@ -19,6 +19,7 @@ import (
 	"rete/internal/ui/theme"
 	"rete/internal/ui/widgets"
 
+	"github.com/nanorele/gio/f32"
 	"github.com/nanorele/gio/font"
 	"github.com/nanorele/gio/gesture"
 	"github.com/nanorele/gio/io/event"
@@ -67,6 +68,39 @@ func sectionCount(th *material.Theme, n int) layout.Widget {
 	}
 }
 
+type methodColumn struct {
+	rev   uint64
+	ppsp  float32
+	th    *material.Theme
+	width int
+	set   map[string]bool
+	stale bool
+}
+
+var methodColumns = map[*collections.ParsedCollection]*methodColumn{}
+
+func methodColumnWidths(gtx layout.Context, host *Host, measure func(method string) int) map[*collections.ParsedCollection]*methodColumn {
+	next := make(map[*collections.ParsedCollection]*methodColumn, len(*host.Collections))
+	for _, cu := range *host.Collections {
+		if cu == nil || cu.Data == nil || cu.Data.Root == nil {
+			continue
+		}
+		c := methodColumns[cu.Data]
+		if c == nil || c.stale || c.rev != cu.Data.Rev || c.ppsp != gtx.Metric.PxPerSp || c.th != host.Theme {
+			c = &methodColumn{rev: cu.Data.Rev, ppsp: gtx.Metric.PxPerSp, th: host.Theme, set: make(map[string]bool, 4)}
+			collectionMethodSet(cu.Data.Root, c.set)
+			for m := range c.set {
+				if mw := measure(m); mw > c.width {
+					c.width = mw
+				}
+			}
+		}
+		next[cu.Data] = c
+	}
+	methodColumns = next
+	return next
+}
+
 func collectionMethodSet(n *collections.CollectionNode, set map[string]bool) {
 	if n == nil {
 		return
@@ -90,6 +124,183 @@ var DebugBandGeom func(names []string, ys []int, bottom int)
 var DebugStickyScroll func(d, minD, maxD int)
 
 var DebugNodeMenu func(name string, anchorY, rowH int)
+
+var DebugOverlay func(kind string, r image.Rectangle)
+
+func debugOverlay(kind string, r image.Rectangle) {
+	if DebugOverlay != nil {
+		DebugOverlay(kind, r)
+	}
+}
+
+var requestFrame = func(host *Host) {
+	host.Window.Invalidate()
+}
+
+func ghostFill() color.NRGBA {
+	c := theme.BgDragGhost
+	if c.A == 255 {
+		return c
+	}
+	return theme.Composite(c, theme.BgDark)
+}
+
+func rowFill(active, hovered, menuOpen bool) (color.NRGBA, bool) {
+	switch {
+	case active && hovered:
+		if theme.AccentDim.A == 255 {
+			return theme.Mix(theme.AccentDim, theme.BgHover, 0.35), true
+		}
+		return theme.Composite(theme.AccentDim, theme.BgHover), true
+	case active:
+		return theme.AccentDim, true
+	case hovered:
+		return theme.BgHover, true
+	case menuOpen:
+		return menuRowBg(theme.BgDark), true
+	}
+	return color.NRGBA{}, false
+}
+
+func scrollTrackColor(sb *widget.Scrollbar, fade float32) color.NRGBA {
+	if sb == nil || fade <= 0 {
+		return color.NRGBA{}
+	}
+	if !sb.TrackHovered() && !sb.IndicatorHovered() && !sb.Dragging() {
+		return color.NRGBA{}
+	}
+	return fadeAlpha(rowBtnHover, fade*0.5)
+}
+
+type stickyBandGeom struct {
+	list  *widget.List
+	rowH  int
+	rects []image.Rectangle
+}
+
+var lastStickyBand stickyBandGeom
+
+func resetStickyBand(list *widget.List) {
+	if lastStickyBand.list != list {
+		lastStickyBand = stickyBandGeom{list: list}
+		return
+	}
+	lastStickyBand.rects = lastStickyBand.rects[:0]
+}
+
+func inStickyBand(list *widget.List, x, y float32) bool {
+	if lastStickyBand.list != list {
+		return false
+	}
+	p := image.Pt(int(x), int(y))
+	for _, r := range lastStickyBand.rects {
+		if p.In(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func stickyBandRowH(list *widget.List) int {
+	if lastStickyBand.list != list {
+		return 0
+	}
+	return lastStickyBand.rowH
+}
+
+func stickyMaxRows(gtx layout.Context, host *Host) int {
+	maxRows := gtx.Constraints.Max.Y/max(1, gtx.Dp(unit.Dp(24))) - 2
+	if host.Settings != nil && host.Settings.StickyMaxLines > 0 {
+		if maxRows < 1 || host.Settings.StickyMaxLines < maxRows {
+			maxRows = host.Settings.StickyMaxLines
+		}
+	}
+	return maxRows
+}
+
+func renameOverLabel(gtx layout.Context, label, field layout.Widget) layout.Dimensions {
+	lm := op.Record(gtx.Ops)
+	ld := label(gtx)
+	lm.Stop()
+	fm := op.Record(gtx.Ops)
+	fd := field(gtx)
+	fc := fm.Stop()
+	off := op.Offset(image.Pt(0, (ld.Size.Y-fd.Size.Y)/2)).Push(gtx.Ops)
+	fc.Add(gtx.Ops)
+	off.Pop()
+	return layout.Dimensions{Size: image.Pt(fd.Size.X, ld.Size.Y)}
+}
+
+func sectionHeaderTitle(gtx layout.Context, th *material.Theme, click *widget.Clickable, count int, title string) layout.Dimensions {
+	return click.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		gtx.Constraints.Min.Y = gtx.Dp(unit.Dp(26))
+		pointer.CursorPointer.Add(gtx.Ops)
+		m := op.Record(gtx.Ops)
+		d := layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+			layout.Rigid(layout.Spacer{Width: unit.Dp(12)}.Layout),
+			layout.Rigid(sectionCount(th, count)),
+			layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
+			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+				gtx.Constraints.Min.Y = 0
+				lbl := material.Label(th, unit.Sp(12), title)
+				lbl.LineHeightScale = 1.0
+				lbl.MaxLines = 1
+				return lbl.Layout(gtx)
+			}),
+		)
+		c := m.Stop()
+		if click.Hovered() {
+			paint.FillShape(gtx.Ops, theme.BgHover, clip.Rect{Max: d.Size}.Op())
+			debugOverlay("header-hover", image.Rectangle{Max: d.Size})
+		}
+		c.Add(gtx.Ops)
+		return d
+	})
+}
+
+func sectionHeaderRow(gtx layout.Context, th *material.Theme, click *widget.Clickable, count int, title string, add, more *widget.Clickable) layout.Dimensions {
+	return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+			return sectionHeaderTitle(gtx, th, click, count, title)
+		}),
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			return widgets.SquareBtnSized(gtx, add, widgets.IconAdd, th, 26, 16)
+		}),
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			return widgets.SquareBtnSized(gtx, more, widgets.IconMore, th, 26, 16)
+		}),
+	)
+}
+
+func sectionGrip(gtx layout.Context, drag *gesture.Drag, y int) {
+	vis := gtx.Dp(unit.Dp(1))
+	grab := gtx.Dp(unit.Dp(5))
+	top := (vis - grab) / 2
+	off := op.Offset(image.Pt(0, y)).Push(gtx.Ops)
+	hitArea := clip.Rect{Min: image.Pt(0, top), Max: image.Pt(gtx.Constraints.Max.X, top+grab)}.Push(gtx.Ops)
+	pointer.CursorRowResize.Add(gtx.Ops)
+	drag.Add(gtx.Ops)
+	event.Op(gtx.Ops, drag)
+	for {
+		_, ok := gtx.Event(pointer.Filter{Target: drag, Kinds: pointer.Move | pointer.Enter | pointer.Leave})
+		if !ok {
+			break
+		}
+	}
+	hitArea.Pop()
+	off.Pop()
+}
+
+func sectionDividerLine(gtx layout.Context, drag *gesture.Drag) layout.Dimensions {
+	vis := gtx.Dp(unit.Dp(1))
+	w := gtx.Constraints.Max.X
+	lineCol := theme.BorderSubtle
+	if drag.Dragging() {
+		lineCol = theme.Accent
+	}
+	paint.FillShape(gtx.Ops, lineCol, clip.Rect{Max: image.Pt(w, vis)}.Op())
+	return layout.Dimensions{Size: image.Pt(w, vis)}
+}
 
 func recalcDepth(node *collections.CollectionNode, depth int) {
 	if node == nil {
@@ -208,12 +419,22 @@ func paintMenuOutline(gtx layout.Context, size image.Point) {
 	}
 }
 
-func addCtxArea(gtx layout.Context, tag event.Tag, size image.Point) {
-	pass := pointer.PassOp{}.Push(gtx.Ops)
-	cl := clip.Rect{Max: size}.Push(gtx.Ops)
+func layoutRowWithCtx(gtx layout.Context, tag event.Tag, enabled, clickable bool, row layout.Widget) layout.Dimensions {
+	m := op.Record(gtx.Ops)
+	d := row(gtx)
+	c := m.Stop()
+	if !enabled {
+		c.Add(gtx.Ops)
+		return d
+	}
+	area := clip.Rect{Max: d.Size}.Push(gtx.Ops)
+	if clickable {
+		pointer.CursorPointer.Add(gtx.Ops)
+	}
 	event.Op(gtx.Ops, tag)
-	cl.Pop()
-	pass.Pop()
+	c.Add(gtx.Ops)
+	area.Pop()
+	return d
 }
 
 func pollCtxPress(gtx layout.Context, tag event.Tag) (image.Point, bool) {
@@ -234,11 +455,17 @@ func pollCtxPress(gtx layout.Context, tag event.Tag) (image.Point, bool) {
 	return pos, hit
 }
 
-func ctxMenuAnchor(gtx layout.Context, pos image.Point, flip bool) widgets.MenuAnchor {
+func ctxMenuAnchor(gtx layout.Context, host *Host, pos image.Point, flip bool) widgets.MenuAnchor {
+	clampX := gtx.Constraints.Max.X
+	if host.WindowSize != nil {
+		if w := host.WindowSize.X - gtx.Dp(unit.Dp(36)); w > clampX {
+			clampX = w
+		}
+	}
 	return widgets.MenuAnchor{
 		Pt:          pos,
 		AlignBottom: flip,
-		Clamp:       image.Pt(gtx.Constraints.Max.X, 0),
+		Clamp:       image.Pt(clampX, 0),
 	}
 }
 
@@ -259,6 +486,13 @@ func cloneRawExtras(src map[string]json.RawMessage, skip ...string) map[string]j
 func menuZoneHovered(gtx layout.Context, px float32, w int) bool {
 	right := float32(w - gtx.Dp(unit.Dp(10)))
 	return px >= right-float32(gtx.Dp(unit.Dp(18))) && px < right
+}
+
+func releasedInside(p f32.Point, w, h int) bool {
+	if p.X < 0 || p.Y < 0 {
+		return false
+	}
+	return (w <= 0 || p.X < float32(w)) && (h <= 0 || p.Y < float32(h))
 }
 
 func listScrollable(list *widget.List) bool {
@@ -388,43 +622,7 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 			addCollectionSeparator(host, nil)
 		}
 
-		headerDims := layout.Inset{Top: unit.Dp(0), Bottom: unit.Dp(0), Left: unit.Dp(0), Right: unit.Dp(0)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			return layout.Stack{}.Layout(gtx,
-				layout.Expanded(func(gtx layout.Context) layout.Dimensions {
-					if host.ColsHeaderClick.Hovered() {
-						paint.FillShape(gtx.Ops, theme.BgHover, clip.Rect{Max: gtx.Constraints.Min}.Op())
-					}
-					return layout.Dimensions{Size: gtx.Constraints.Min}
-				}),
-				layout.Stacked(func(gtx layout.Context) layout.Dimensions {
-					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-							return host.ColsHeaderClick.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-								gtx.Constraints.Min.Y = gtx.Dp(unit.Dp(26))
-								pointer.CursorPointer.Add(gtx.Ops)
-								return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-									layout.Rigid(layout.Spacer{Width: unit.Dp(12)}.Layout),
-									layout.Rigid(sectionCount(host.Theme, countCollections(*host.Collections))),
-									layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
-									layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-										gtx.Constraints.Min.Y = 0
-										lbl := material.Label(host.Theme, unit.Sp(12), "Collections")
-										lbl.LineHeightScale = 1.0
-										return lbl.Layout(gtx)
-									}),
-								)
-							})
-						}),
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return widgets.SquareBtnSized(gtx, host.AddColBtn, widgets.IconAdd, host.Theme, 26, 16)
-						}),
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return widgets.SquareBtnSized(gtx, host.ColsMenuBtn, widgets.IconMore, host.Theme, 26, 16)
-						}),
-					)
-				}),
-			)
-		})
+		headerDims := sectionHeaderRow(gtx, host.Theme, host.ColsHeaderClick, countCollections(*host.Collections), "Collections", host.AddColBtn, host.ColsMenuBtn)
 
 		if *host.ColsMenuOpen {
 			anchor := image.Pt(headerDims.Size.X, headerDims.Size.Y+gtx.Dp(unit.Dp(2)))
@@ -467,6 +665,12 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 			*host.RenamingNode = nil
 		}
 		host.MarkCollectionDirty(n.Collection)
+		if n.OpenAfterRename {
+			n.OpenAfterRename = false
+			if host.OpenRequestInTab != nil && n.Request != nil {
+				host.OpenRequestInTab(n)
+			}
+		}
 	}
 
 	type bandLineGeom struct {
@@ -479,8 +683,9 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 	var listMenuY, listMenuH int
 
 	var pendingMenu struct {
-		node   *collections.CollectionNode
-		anchor widgets.MenuAnchor
+		node    *collections.CollectionNode
+		anchor  widgets.MenuAnchor
+		flipped widgets.MenuAnchor
 	}
 	drawNodeMenu := func(gtx layout.Context, node *collections.CollectionNode, anchorY, rowH int) {
 		if DebugNodeMenu != nil {
@@ -494,12 +699,19 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 			Pt:         image.Pt(gtx.Constraints.Max.X, menuOffsetY),
 			AlignRight: true,
 		}
+		flipped := widgets.MenuAnchor{
+			Pt:          image.Pt(gtx.Constraints.Max.X, anchorY),
+			AlignRight:  true,
+			AlignBottom: true,
+		}
 		if node.CtxMenu.AtPointer {
 			anchor = widgets.MenuAnchor{
 				Pt: image.Pt(node.CtxMenu.Pos.X, anchorY+node.CtxMenu.Pos.Y),
 			}
+			flipped = anchor
+			flipped.AlignBottom = true
 		}
-		pendingMenu.node, pendingMenu.anchor = node, anchor
+		pendingMenu.node, pendingMenu.anchor, pendingMenu.flipped = node, anchor, flipped
 	}
 
 	openNodeMenu := func(node *collections.CollectionNode, all []*collections.CollectionNode, atPointer bool, pos image.Point) {
@@ -523,14 +735,11 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 		return ok
 	}
 
-	addNodeCtxArea := func(gtx layout.Context, node *collections.CollectionNode, size image.Point) {
-		addCtxArea(gtx, &node.CtxMenu, size)
-	}
-
 	colsBody := func(gtx layout.Context) layout.Dimensions {
 
 		defer clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops).Pop()
 		pointer.CursorDefault.Add(gtx.Ops)
+		host.ColsBodyHover.Add(gtx.Ops)
 
 		anyColMenuOpen := false
 		for _, n := range *host.VisibleCols {
@@ -632,21 +841,9 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 			return x >= float32(n.NameLeftPx) && x <= float32(n.NameLeftPx+n.NameWidthPx)+rightPad
 		}
 
-		colMethodW := make(map[*collections.ParsedCollection]int, len(*host.Collections))
-		for _, cu := range *host.Collections {
-			if cu == nil || cu.Data == nil || cu.Data.Root == nil {
-				continue
-			}
-			set := make(map[string]bool, 4)
-			collectionMethodSet(cu.Data.Root, set)
-			w := 0
-			for m := range set {
-				if mw := measureLabelWidth(gtx, host.Theme, m, false, unit.Sp(10)); mw > w {
-					w = mw
-				}
-			}
-			colMethodW[cu.Data] = w
-		}
+		colMethodW := methodColumnWidths(gtx, host, func(method string) int {
+			return measureLabelWidth(gtx, host.Theme, method, false, unit.Sp(10))
+		})
 
 		renameFieldSized := func(gtx layout.Context, th *material.Theme, ed *widget.Editor, bold bool, sz unit.Sp) layout.Dimensions {
 			txt := ed.Text()
@@ -681,6 +878,17 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 					break
 				}
 				switch e.Kind {
+				case pointer.Press:
+					*host.DraggedNode = dragged
+					*host.DragNodeOriginY = e.Position.Y
+					*host.DragNodeCurrentY = e.Position.Y
+					*host.DragNodeOriginX = e.Position.X
+					*host.DragNodeCurrentX = e.Position.X
+					*host.DragNodeActive = false
+					if host.DragNodeWinOrig != nil {
+						*host.DragNodeWinOrig = widgets.GlobalPointerPos.Sub(e.Position)
+						*host.DragNodeWinPos = widgets.GlobalPointerPos
+					}
 				case pointer.Drag:
 					if *host.DraggedNode != dragged {
 						continue
@@ -746,6 +954,180 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 
 		colsSnapshot := *host.VisibleCols
 
+		revealRow := func(idx int, node *collections.CollectionNode, y int, laidOut bool) {
+			rowH := stickyBandRowH(host.ColList)
+			if rowH <= 0 {
+				if rowH = *host.ColRowH; rowH <= 0 {
+					rowH = gtx.Dp(unit.Dp(24))
+				}
+			}
+			slots := node.Depth
+			if maxRows := stickyMaxRows(gtx, host); maxRows >= 1 && slots > maxRows {
+				slots = maxRows
+			}
+			dock := slots * rowH
+			viewH := gtx.Constraints.Max.Y
+			pos := &host.ColList.Position
+			above := idx < pos.First || (laidOut && y < dock)
+			below := !above && (!laidOut || y+rowH > viewH)
+			switch {
+			case above:
+				pos.First = idx
+				pos.Offset = -dock
+				pos.BeforeEnd = true
+			case below:
+				pos.First = idx
+				pos.Offset = -max(dock, viewH-2*rowH)
+				pos.BeforeEnd = true
+			}
+		}
+		revealNewNode := false
+
+		pollNodeMenu := func(gtx layout.Context, node *collections.CollectionNode) {
+			if !node.MenuOpen {
+				return
+			}
+			for node.AddReqBtn.Clicked(gtx) {
+				commitRename(*host.RenamingNode)
+				newNode := &collections.CollectionNode{
+					Name:            "New Request",
+					Request:         &model.ParsedRequest{Method: "GET"},
+					Depth:           node.Depth + 1,
+					Parent:          node,
+					Collection:      node.Collection,
+					IsRenaming:      true,
+					OpenAfterRename: true,
+				}
+				newNode.NameEditor.SingleLine = true
+				newNode.NameEditor.Submit = true
+				newNode.NameEditor.SetText("New Request")
+				newNode.NameEditor.SetCaret(0, len([]rune(newNode.Name)))
+				node.Children = append(node.Children, newNode)
+				node.Expanded = true
+				node.MenuOpen = false
+				*host.RenamingNode = newNode
+				updateCols = true
+				revealNewNode = true
+				host.MarkCollectionDirty(node.Collection)
+			}
+
+			for node.AddFldBtn.Clicked(gtx) {
+				commitRename(*host.RenamingNode)
+				newNode := &collections.CollectionNode{
+					Name:       "New Folder",
+					IsFolder:   true,
+					Depth:      node.Depth + 1,
+					Parent:     node,
+					Collection: node.Collection,
+					IsRenaming: true,
+				}
+				newNode.NameEditor.SingleLine = true
+				newNode.NameEditor.Submit = true
+				newNode.NameEditor.SetText("New Folder")
+				newNode.NameEditor.SetCaret(0, len([]rune(newNode.Name)))
+				node.Children = append(node.Children, newNode)
+				node.Expanded = true
+				node.MenuOpen = false
+				*host.RenamingNode = newNode
+				updateCols = true
+				revealNewNode = true
+				host.MarkCollectionDirty(node.Collection)
+			}
+
+			for node.EditBtn.Clicked(gtx) {
+				commitRename(*host.RenamingNode)
+				node.IsRenaming = true
+				node.NameEditor.SetText(node.Name)
+				node.MenuOpen = false
+				*host.RenamingNode = node
+				if idx := slices.Index(colsSnapshot, node); idx >= 0 {
+					y, laidOut := (*host.ColRowYs)[idx]
+					if laidOut || idx < host.ColList.Position.First {
+						revealRow(idx, node, y, laidOut)
+					}
+				}
+			}
+
+			for node.DupBtn.Clicked(gtx) {
+				commitRename(*host.RenamingNode)
+				if node.Parent != nil {
+					dup := collections.CloneNode(node, node.Parent)
+					recalcDepth(dup, node.Depth)
+					at := siblingIndex(node) + 1
+					if at <= 0 || at > len(node.Parent.Children) {
+						at = len(node.Parent.Children)
+					}
+					sibs := node.Parent.Children
+					node.Parent.Children = append(sibs[:at:at], append([]*collections.CollectionNode{dup}, sibs[at:]...)...)
+					dup.IsRenaming = true
+					dup.NameEditor.SetText(dup.Name)
+					dup.NameEditor.SetCaret(0, len([]rune(dup.Name)))
+					*host.RenamingNode = dup
+					host.MarkCollectionDirty(node.Collection)
+				} else {
+					newCol := &collections.ParsedCollection{
+						ID:         persist.NewRandomID(),
+						Name:       node.Name + " Copy",
+						InfoExtras: cloneRawExtras(node.Collection.InfoExtras, "_postman_id"),
+						TopExtras:  cloneRawExtras(node.Collection.TopExtras),
+					}
+					dupRoot := collections.CloneNode(node, nil)
+					dupRoot.Collection = newCol
+					newCol.Root = dupRoot
+					collections.AssignParents(dupRoot, nil, newCol)
+					recalcDepth(dupRoot, 0)
+					at := len(*host.Collections)
+					for i, c := range *host.Collections {
+						if c != nil && c.Data == node.Collection {
+							at = i + 1
+							break
+						}
+					}
+					cols := *host.Collections
+					*host.Collections = append(cols[:at:at], append([]*collections.CollectionUI{{Data: newCol}}, cols[at:]...)...)
+					dupRoot.IsRenaming = true
+					dupRoot.NameEditor.SetText(dupRoot.Name)
+					dupRoot.NameEditor.SetCaret(0, len([]rune(dupRoot.Name)))
+					*host.RenamingNode = dupRoot
+					host.MarkCollectionDirty(newCol)
+					host.SaveState()
+				}
+				node.MenuOpen = false
+				updateCols = true
+				revealNewNode = true
+			}
+
+			for i := range node.ExportVerBtn {
+				for node.ExportVerBtn[i].Clicked(gtx) {
+					exportCollection(host, node.Collection, collections.PostmanVersions[i])
+					node.MenuOpen = false
+				}
+			}
+
+			for node.SepBtn.Clicked(gtx) {
+				commitRename(*host.RenamingNode)
+				node.MenuOpen = false
+				addCollectionSeparator(host, node.Collection)
+				updateCols = true
+			}
+
+			for node.DelBtn.Clicked(gtx) {
+				node.MenuOpen = false
+				title, detail, ask := nodeDeletePrompt(node)
+				node := node
+				do := func() { deleteNode(host, node) }
+				if ask {
+					confirmDelete(host, title, detail, do)
+				} else {
+					do()
+				}
+				updateCols = true
+			}
+		}
+		for _, n := range colsSnapshot {
+			pollNodeMenu(gtx, n)
+		}
+
 		scrollBarWheel(gtx, host.ColBarScroll, host.ColList)
 
 		for _, n := range colsSnapshot {
@@ -756,7 +1138,7 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 			pos := host.ColsBodyHover.Pos()
 			colsScrollable := host.ColList.Position.First > 0 || host.ColList.Position.OffsetLast < 0
 			overScrollbar := colsScrollable && scrollbarZoneHovered(gtx, pos.X, gtx.Constraints.Max.X)
-			if !overScrollbar && pos.Y >= float32(*host.StickyBandH) {
+			if !overScrollbar && !inStickyBand(host.ColList, pos.X, pos.Y) {
 				y := float32(-host.ColList.Position.Offset)
 				for idx := host.ColList.Position.First; idx >= 0 && idx < len(colsSnapshot); idx++ {
 					h := colsSnapshot[idx].RowHeightPx
@@ -791,7 +1173,6 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 		}
 		*host.ColAfterLastY = trackY
 
-		colBarW := sidebarBarWidth(gtx, host.Theme, host.ColList)
 		dim := host.ColList.List.Layout(gtx, len(colsSnapshot), func(gtx layout.Context, i int) layout.Dimensions {
 			node := colsSnapshot[i]
 
@@ -917,166 +1298,9 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 				updateCols = true
 			}
 
-			if node.MenuOpen {
-				for node.AddReqBtn.Clicked(gtx) {
-					commitRename(*host.RenamingNode)
-					newNode := &collections.CollectionNode{
-						Name:       "New Request",
-						Request:    &model.ParsedRequest{Method: "GET"},
-						Depth:      node.Depth + 1,
-						Parent:     node,
-						Collection: node.Collection,
-						IsRenaming: true,
-					}
-					newNode.NameEditor.SingleLine = true
-					newNode.NameEditor.Submit = true
-					newNode.NameEditor.SetText("New Request")
-					newNode.NameEditor.SetCaret(0, len([]rune(newNode.Name)))
-					node.Children = append(node.Children, newNode)
-					node.Expanded = true
-					node.MenuOpen = false
-					*host.RenamingNode = newNode
-					updateCols = true
-					host.MarkCollectionDirty(node.Collection)
-				}
-
-				for node.AddFldBtn.Clicked(gtx) {
-					commitRename(*host.RenamingNode)
-					newNode := &collections.CollectionNode{
-						Name:       "New Folder",
-						IsFolder:   true,
-						Depth:      node.Depth + 1,
-						Parent:     node,
-						Collection: node.Collection,
-						IsRenaming: true,
-					}
-					newNode.NameEditor.SingleLine = true
-					newNode.NameEditor.Submit = true
-					newNode.NameEditor.SetText("New Folder")
-					newNode.NameEditor.SetCaret(0, len([]rune(newNode.Name)))
-					node.Children = append(node.Children, newNode)
-					node.Expanded = true
-					node.MenuOpen = false
-					*host.RenamingNode = newNode
-					updateCols = true
-					host.MarkCollectionDirty(node.Collection)
-				}
-
-				for node.EditBtn.Clicked(gtx) {
-					commitRename(*host.RenamingNode)
-					node.IsRenaming = true
-					node.NameEditor.SetText(node.Name)
-					node.MenuOpen = false
-					*host.RenamingNode = node
-				}
-
-				for node.DupBtn.Clicked(gtx) {
-					commitRename(*host.RenamingNode)
-					if node.Parent != nil {
-						dup := collections.CloneNode(node, node.Parent)
-						recalcDepth(dup, node.Depth)
-						at := siblingIndex(node) + 1
-						if at <= 0 || at > len(node.Parent.Children) {
-							at = len(node.Parent.Children)
-						}
-						sibs := node.Parent.Children
-						node.Parent.Children = append(sibs[:at:at], append([]*collections.CollectionNode{dup}, sibs[at:]...)...)
-						dup.IsRenaming = true
-						dup.NameEditor.SetText(dup.Name)
-						dup.NameEditor.SetCaret(0, len([]rune(dup.Name)))
-						*host.RenamingNode = dup
-						host.MarkCollectionDirty(node.Collection)
-					} else {
-						newCol := &collections.ParsedCollection{
-							ID:         persist.NewRandomID(),
-							Name:       node.Name + " Copy",
-							InfoExtras: cloneRawExtras(node.Collection.InfoExtras, "_postman_id"),
-							TopExtras:  cloneRawExtras(node.Collection.TopExtras),
-						}
-						dupRoot := collections.CloneNode(node, nil)
-						dupRoot.Collection = newCol
-						newCol.Root = dupRoot
-						collections.AssignParents(dupRoot, nil, newCol)
-						recalcDepth(dupRoot, 0)
-						at := len(*host.Collections)
-						for i, c := range *host.Collections {
-							if c != nil && c.Data == node.Collection {
-								at = i + 1
-								break
-							}
-						}
-						cols := *host.Collections
-						*host.Collections = append(cols[:at:at], append([]*collections.CollectionUI{{Data: newCol}}, cols[at:]...)...)
-						dupRoot.IsRenaming = true
-						dupRoot.NameEditor.SetText(dupRoot.Name)
-						dupRoot.NameEditor.SetCaret(0, len([]rune(dupRoot.Name)))
-						*host.RenamingNode = dupRoot
-						host.MarkCollectionDirty(newCol)
-						host.SaveState()
-					}
-					node.MenuOpen = false
-					updateCols = true
-				}
-
-				for i := range node.ExportVerBtn {
-					for node.ExportVerBtn[i].Clicked(gtx) {
-						exportCollection(host, node.Collection, collections.PostmanVersions[i])
-						node.MenuOpen = false
-					}
-				}
-
-				for node.SepBtn.Clicked(gtx) {
-					commitRename(*host.RenamingNode)
-					node.MenuOpen = false
-					addCollectionSeparator(host, node.Collection)
-					updateCols = true
-				}
-
-				for node.DelBtn.Clicked(gtx) {
-					if *host.RenamingNode != nil {
-						if _, isRemoved := collections.CollectSubtree(node)[*host.RenamingNode]; isRemoved {
-							*host.RenamingNode = nil
-						}
-					}
-					removed := collections.CollectSubtree(node)
-					if node.Parent != nil {
-						for idx, c := range node.Parent.Children {
-							if c == node {
-								node.Parent.Children = append(node.Parent.Children[:idx], node.Parent.Children[idx+1:]...)
-								break
-							}
-						}
-						host.MarkCollectionDirty(node.Collection)
-					} else {
-						colID := node.Collection.ID
-						for idx, c := range *host.Collections {
-							if c.Data == node.Collection {
-								*host.Collections = append((*host.Collections)[:idx], (*host.Collections)[idx+1:]...)
-								break
-							}
-						}
-						host.DeleteCollection(colID)
-						host.SaveState()
-					}
-					for i := len((*host.Tabs)) - 1; i >= 0; i-- {
-						if _, ok := removed[(*host.Tabs)[i].LinkedNode]; ok {
-							host.CloseTab(i)
-						}
-					}
-					for n := range removed {
-						widgets.ResetEditorHScroll(&n.NameEditor)
-					}
-					node.MenuOpen = false
-					updateCols = true
-				}
-			}
-
 			isPlaceholder := draggingNode && node == *host.DraggedNode
 
-			rowDim := layout.Inset{
-				Top: unit.Dp(0), Bottom: unit.Dp(0),
-				Left: unit.Dp(0), Right: unit.Dp(0),
-			}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			rowDim := layoutRowWithCtx(gtx, &node.CtxMenu, !isPlaceholder, !node.IsSeparator && !node.IsRenaming, func(gtx layout.Context) layout.Dimensions {
 				isActiveNode := false
 				if !flowsMode && len((*host.Tabs)) > 0 && *host.ActiveIdx >= 0 && *host.ActiveIdx < len((*host.Tabs)) {
 					isActiveNode = (*host.Tabs)[*host.ActiveIdx].LinkedNode == node
@@ -1090,13 +1314,8 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 						if isPlaceholder {
 							paint.FillShape(gtx.Ops, theme.BgDark, clip.Rect{Max: surf}.Op())
 						} else {
-							switch {
-							case isActiveNode:
-								paint.FillShape(gtx.Ops, theme.AccentDim, clip.Rect{Max: surf}.Op())
-							case nodeHovered:
-								paint.FillShape(gtx.Ops, theme.BgHover, clip.Rect{Max: surf}.Op())
-							case node.MenuOpen:
-								paint.FillShape(gtx.Ops, menuRowBg(theme.BgDark), clip.Rect{Max: surf}.Op())
+							if bg, ok := rowFill(isActiveNode, nodeHovered, node.MenuOpen); ok {
+								paint.FillShape(gtx.Ops, bg, clip.Rect{Max: surf}.Op())
 							}
 							if node.Depth > 0 && fade > 0 {
 								indent := gtx.Dp(unit.Dp(12))
@@ -1142,10 +1361,16 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 								}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 									methodColW := 0
 									if node.IsFolder {
-										node.NameLeftPx = gtx.Dp(unit.Dp(float32(node.Depth*12 + 18 + 4)))
+										node.NameLeftPx = gtx.Dp(unit.Dp(float32(node.Depth*12 + 18)))
 										node.NameWidthPx = measureLabelWidth(gtx, host.Theme, node.Name, node.Depth == 0, unit.Sp(12))
 									} else if node.Request != nil {
-										methodColW = colMethodW[node.Collection]
+										if col := colMethodW[node.Collection]; col != nil {
+											methodColW = col.width
+											if !col.set[abbrevMethod(node.Request.Method)] && !col.stale {
+												col.stale = true
+												host.Window.Invalidate()
+											}
+										}
 										if methodColW <= 0 {
 											methodColW = measureLabelWidth(gtx, host.Theme, abbrevMethod(node.Request.Method), false, unit.Sp(10))
 										}
@@ -1166,18 +1391,23 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 										}))
 										children = append(children, layout.Rigid(layout.Spacer{Width: unit.Dp(4)}.Layout))
 										children = append(children, layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+											nameLabel := func(gtx layout.Context) layout.Dimensions {
+												lbl := material.Label(host.Theme, unit.Sp(12), node.Name)
+												lbl.Alignment = text.Start
+												lbl.MaxLines = 2
+												lbl.Truncator = "…"
+												lbl.LineHeightScale = 1.0
+												if node.Depth == 0 {
+													lbl.Font.Weight = font.Bold
+												}
+												return layout.W.Layout(gtx, lbl.Layout)
+											}
 											if node.IsRenaming {
-												return renameFieldSized(gtx, host.Theme, &node.NameEditor, node.Depth == 0, unit.Sp(12))
+												return renameOverLabel(gtx, nameLabel, func(gtx layout.Context) layout.Dimensions {
+													return renameFieldSized(gtx, host.Theme, &node.NameEditor, node.Depth == 0, unit.Sp(12))
+												})
 											}
-											lbl := material.Label(host.Theme, unit.Sp(12), node.Name)
-											lbl.Alignment = text.Start
-											lbl.MaxLines = 2
-											lbl.Truncator = "…"
-											lbl.LineHeightScale = 1.0
-											if node.Depth == 0 {
-												lbl.Font.Weight = font.Bold
-											}
-											return layout.W.Layout(gtx, lbl.Layout)
+											return nameLabel(gtx)
 										}))
 									} else if node.Request != nil {
 										children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -1192,15 +1422,20 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 										}))
 										children = append(children, layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout))
 										children = append(children, layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-											if node.IsRenaming {
-												return renameFieldSized(gtx, host.Theme, &node.NameEditor, false, unit.Sp(12))
+											nameLabel := func(gtx layout.Context) layout.Dimensions {
+												lbl := material.Label(host.Theme, unit.Sp(12), node.Name)
+												lbl.Alignment = text.Start
+												lbl.MaxLines = 2
+												lbl.Truncator = "…"
+												lbl.LineHeightScale = 1.0
+												return layout.W.Layout(gtx, lbl.Layout)
 											}
-											lbl := material.Label(host.Theme, unit.Sp(12), node.Name)
-											lbl.Alignment = text.Start
-											lbl.MaxLines = 2
-											lbl.Truncator = "…"
-											lbl.LineHeightScale = 1.0
-											return layout.W.Layout(gtx, lbl.Layout)
+											if node.IsRenaming {
+												return renameOverLabel(gtx, nameLabel, func(gtx layout.Context) layout.Dimensions {
+													return renameFieldSized(gtx, host.Theme, &node.NameEditor, false, unit.Sp(12))
+												})
+											}
+											return nameLabel(gtx)
 										}))
 									} else if node.IsSeparator {
 										children = append(children, layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
@@ -1229,7 +1464,6 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 						contentCall := contentMacro.Stop()
 						if !isPlaceholder {
 							contentCall.Add(gtx.Ops)
-							addNodeCtxArea(gtx, node, contentDim.Size)
 						}
 						return contentDim
 					}),
@@ -1259,8 +1493,12 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 			if idx >= len(colsSnapshot) {
 				return *host.ColAfterLastY
 			}
+			if firstY, ok := (*host.ColRowYs)[listFirst]; ok {
+				return firstY + (idx-listFirst)**host.ColRowH
+			}
 			return idx * *host.ColRowH
 		}
+		overlayTop := *host.StickyBandH
 
 		if draggingNode && *host.ColRowH > 0 && draggedNodeVisibleIdx >= 0 && *host.DraggedNode != nil {
 			rowW := dim.Size.X
@@ -1287,11 +1525,11 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 			op.Defer(gtx.Ops, hitMacro.Stop())
 
 			ghostY := srcOverlayY + int(*host.DragNodeCurrentY-*host.DragNodeOriginY)
-			if ghostY < 0 {
-				ghostY = 0
-			}
 			if maxGhost := dim.Size.Y - draggedRowH; maxGhost > 0 && ghostY > maxGhost {
 				ghostY = maxGhost
+			}
+			if ghostY < overlayTop {
+				ghostY = overlayTop
 			}
 			ghostMacro := op.Record(gtx.Ops)
 			ghostOff := op.Offset(image.Pt(0, ghostY)).Push(gtx.Ops)
@@ -1301,6 +1539,7 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 			renderNodeGhost(ghostGtx, host.Theme, *host.DraggedNode)
 			ghostOff.Pop()
 			op.Defer(gtx.Ops, ghostMacro.Stop())
+			debugOverlay("node-ghost", image.Rect(0, ghostY, rowW, ghostY+draggedRowH))
 
 			if drop, ok := dragNodeDrop(host, gtx.Metric); ok && !flowsMode {
 				if drop.intoNode != nil {
@@ -1323,11 +1562,18 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 						} else if h := *host.ColAfterLastY - hY; h > 0 {
 							hH = h
 						}
-						hMacro := op.Record(gtx.Ops)
-						hOff := op.Offset(image.Pt(0, hY)).Push(gtx.Ops)
-						paint.FillShape(gtx.Ops, theme.AccentDim, clip.Rect{Max: image.Pt(rowW, hH)}.Op())
-						hOff.Pop()
-						op.Defer(gtx.Ops, hMacro.Stop())
+						if cut := overlayTop - hY; cut > 0 {
+							hY += cut
+							hH -= cut
+						}
+						if hH > 0 {
+							hMacro := op.Record(gtx.Ops)
+							hOff := op.Offset(image.Pt(0, hY)).Push(gtx.Ops)
+							paint.FillShape(gtx.Ops, theme.AccentDim, clip.Rect{Max: image.Pt(rowW, hH)}.Op())
+							hOff.Pop()
+							op.Defer(gtx.Ops, hMacro.Stop())
+							debugOverlay("node-drop", image.Rect(0, hY, rowW, hY+hH))
+						}
 					}
 				} else {
 					dropY := rowYAt(drop.lineIdx)
@@ -1336,11 +1582,11 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 						lineH = 1
 					}
 					lineTop := dropY - lineH/2
-					if lineTop < 0 {
-						lineTop = 0
-					}
 					if maxLine := dim.Size.Y - lineH; maxLine > 0 && lineTop > maxLine {
 						lineTop = maxLine
+					}
+					if lineTop < overlayTop {
+						lineTop = overlayTop
 					}
 					lineLeft := gtx.Dp(unit.Dp(float32(drop.lineDepth * 12)))
 					if lineLeft >= rowW {
@@ -1351,6 +1597,7 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 					paint.FillShape(gtx.Ops, theme.Accent, clip.Rect{Max: image.Pt(rowW-lineLeft, lineH)}.Op())
 					lineOff.Pop()
 					op.Defer(gtx.Ops, lineMacro.Stop())
+					debugOverlay("node-line", image.Rect(lineLeft, lineTop, rowW, lineTop+lineH))
 				}
 			}
 		}
@@ -1359,14 +1606,16 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 			host.UpdateVisibleCols()
 			host.Window.Invalidate()
 		}
-
-		pass := pointer.PassOp{}.Push(gtx.Ops)
-		ov := clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops)
-		host.ColsBodyHover.Add(gtx.Ops)
-		ov.Pop()
-		pass.Pop()
-
-		addScrollBarStrip(gtx, host.ColBarScroll, dim.Size, colBarW)
+		if rn := *host.RenamingNode; revealNewNode && rn != nil {
+			if idx := slices.Index(*host.VisibleCols, rn); idx > 0 {
+				prev := (*host.VisibleCols)[idx-1]
+				prevY, laidOut := (*host.ColRowYs)[idx-1]
+				if slices.Index(colsSnapshot, prev) != idx-1 {
+					laidOut = false
+				}
+				revealRow(idx, rn, prevY+prev.RowHeightPx, laidOut)
+			}
+		}
 
 		return dim
 	}
@@ -1377,6 +1626,7 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 		bandLines = bandLines[:0]
 		*host.StickyBandH = 0
 		stickySolidH = 0
+		resetStickyBand(host.ColList)
 
 		snap := *host.VisibleCols
 		first := host.ColList.Position.First
@@ -1497,12 +1747,7 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 			return body(gtx)
 		}
 
-		maxRows := gtx.Constraints.Max.Y/max(1, gtx.Dp(unit.Dp(24))) - 2
-		if host.Settings != nil && host.Settings.StickyMaxLines > 0 {
-			if maxRows < 1 || host.Settings.StickyMaxLines < maxRows {
-				maxRows = host.Settings.StickyMaxLines
-			}
-		}
+		maxRows := stickyMaxRows(gtx, host)
 
 		bandFor := func(i int) []*collections.CollectionNode {
 			a := ancestorsOf(snap[i])
@@ -1522,6 +1767,7 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 		if bandRowH <= 0 {
 			bandRowH = gtx.Dp(unit.Dp(24))
 		}
+		lastStickyBand.rowH = bandRowH
 		listRowH := func(i int) int {
 			if i >= 0 && i < len(snap) {
 				if h := snap[i].RowHeightPx; h > 0 {
@@ -1701,6 +1947,20 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 			}
 		}
 
+		shown := lines[:0]
+		for _, ln := range lines {
+			if ln.node.IsRenaming {
+				if i := idxOf(ln.node); i >= 0 && screenAt(i) >= ln.y {
+					continue
+				}
+			}
+			shown = append(shown, ln)
+		}
+		lines = shown
+		if len(lines) == 0 {
+			return layout.Dimensions{}
+		}
+
 		for k := range lines {
 			ln := &lines[k]
 			ln.h = bandRowH
@@ -1798,10 +2058,6 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 
 		rg := gtx
 		rg.Constraints.Min.Y = 0
-		bandClip := clip.Rect{Max: image.Pt(w, bandTotalH)}.Push(gtx.Ops)
-		if host.StickyScroll != nil {
-			host.StickyScroll.Add(gtx.Ops)
-		}
 		if solidH > 0 {
 			paint.FillShape(gtx.Ops, theme.BgDark, clip.Rect{Max: image.Pt(w, solidH)}.Op())
 		}
@@ -1831,19 +2087,28 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 				if ln.slot != s {
 					continue
 				}
+				lineClip := clip.Rect{Min: image.Pt(0, max(0, ln.y)), Max: image.Pt(w, ln.y+ln.h)}.Push(gtx.Ops)
+				pointer.CursorPointer.Add(gtx.Ops)
+				host.ColsBodyHover.Add(gtx.Ops)
 				ro := op.Offset(image.Pt(0, ln.y)).Push(gtx.Ops)
-				rowDim := renderRow(rg, ln.node, true, ln.node == bandHovNode, ln.node == bandHovNode && bandMenuHov, ln.h)
-				addNodeCtxArea(gtx, ln.node, rowDim.Size)
+				rowClip := clip.Rect{Max: image.Pt(w, ln.h)}.Push(gtx.Ops)
+				if host.StickyScroll != nil {
+					host.StickyScroll.Add(gtx.Ops)
+				}
+				event.Op(gtx.Ops, &ln.node.CtxMenu)
+				renderRow(rg, ln.node, true, ln.node == bandHovNode, ln.node == bandHovNode && bandMenuHov, ln.h)
+				rowClip.Pop()
 				ro.Pop()
+				lineClip.Pop()
 			}
 		}
 		for _, ln := range lines {
 			bandLines = append(bandLines, bandLineGeom{node: ln.node, y: ln.y, h: ln.h})
+			lastStickyBand.rects = append(lastStickyBand.rects, image.Rect(0, max(0, ln.y), w, ln.y+ln.h))
 		}
 		bo := op.Offset(image.Pt(0, bandBottom)).Push(gtx.Ops)
 		paint.FillShape(gtx.Ops, theme.BorderSubtle, clip.Rect{Max: image.Pt(w, borderH)}.Op())
 		bo.Pop()
-		bandClip.Pop()
 
 		if stickyUpdateCols {
 			host.UpdateVisibleCols()
@@ -1888,11 +2153,6 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 			DebugBandGeom(names, ys, bandBottom)
 		}
 
-		sp := pointer.PassOp{}.Push(gtx.Ops)
-		hc := clip.Rect{Max: dims.Size}.Push(gtx.Ops)
-		host.ColsBodyHover.Add(gtx.Ops)
-		hc.Pop()
-		sp.Pop()
 		return dims
 	}
 
@@ -1912,12 +2172,9 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 		bandDim := stickyHeaders(bgtx)
 		bandCall := bandMacro.Stop()
 
-		sbMacro := op.Record(gtx.Ops)
-		layoutSidebarScrollbar(gtx, host.Theme, host.ColList, len(*host.VisibleCols), listDim.Size.Y, host.ColsBodyFade.Value())
-		op.Defer(gtx.Ops, sbMacro.Stop())
-
 		listCall.Add(gtx.Ops)
 		bandCall.Add(gtx.Ops)
+		layoutSidebarScrollbar(gtx, host, host.ColList, len(*host.VisibleCols), listDim.Size.Y, host.ColsBodyFade.Value(), host.ColBarScroll)
 
 		menuDrawn := false
 		for _, bl := range bandLines {
@@ -1972,47 +2229,11 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 			addEnvSeparator(host, nil)
 		}
 
-		headerDims := layout.Inset{Top: unit.Dp(0), Bottom: unit.Dp(0), Left: unit.Dp(0), Right: unit.Dp(0)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			return layout.Stack{}.Layout(gtx,
-				layout.Expanded(func(gtx layout.Context) layout.Dimensions {
-					if host.EnvsHeaderClick.Hovered() {
-						paint.FillShape(gtx.Ops, theme.BgHover, clip.Rect{Max: gtx.Constraints.Min}.Op())
-					}
-					return layout.Dimensions{Size: gtx.Constraints.Min}
-				}),
-				layout.Stacked(func(gtx layout.Context) layout.Dimensions {
-					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-							return host.EnvsHeaderClick.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-								gtx.Constraints.Min.Y = gtx.Dp(unit.Dp(26))
-								pointer.CursorPointer.Add(gtx.Ops)
-								return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-									layout.Rigid(layout.Spacer{Width: unit.Dp(12)}.Layout),
-									layout.Rigid(sectionCount(host.Theme, countEnvironments(*host.Environments))),
-									layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
-									layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-										gtx.Constraints.Min.Y = 0
-										lbl := material.Label(host.Theme, unit.Sp(12), "Environments")
-										lbl.LineHeightScale = 1.0
-										return lbl.Layout(gtx)
-									}),
-								)
-							})
-						}),
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return widgets.SquareBtnSized(gtx, host.AddEnvBtn, widgets.IconAdd, host.Theme, 26, 16)
-						}),
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return widgets.SquareBtnSized(gtx, host.EnvsMenuBtn, widgets.IconMore, host.Theme, 26, 16)
-						}),
-					)
-				}),
-			)
-		})
+		headerDims := sectionHeaderRow(gtx, host.Theme, host.EnvsHeaderClick, countEnvironments(*host.Environments), "Environments", host.AddEnvBtn, host.EnvsMenuBtn)
 
 		if *host.EnvsMenuOpen {
-			anchor := image.Pt(headerDims.Size.X, headerDims.Size.Y+gtx.Dp(unit.Dp(2)))
-			widgets.DeferMenu(gtx, host.Theme, host.EnvsMenuOpen, anchor, widgets.MenuMinWidthDp, []widgets.MenuItem{
+			headerTop := *host.EnvDividerY + gtx.Dp(unit.Dp(1))
+			deferHeaderMenu(gtx, host, host.EnvsMenuOpen, headerDims.Size, headerTop, size.Y, []widgets.MenuItem{
 				{Label: "Import", Click: host.ImportEnvBtn, Icon: widgets.IconDownload},
 				{Separator: true},
 				{Label: "Add separator", Click: host.EnvsAddSepBtn},
@@ -2026,6 +2247,7 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 
 		defer clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops).Pop()
 		pointer.CursorDefault.Add(gtx.Ops)
+		host.EnvsBodyHover.Add(gtx.Ops)
 
 		anyEnvMenuOpen := false
 		anyEnvPopupOpen := false
@@ -2064,9 +2286,15 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 				env.InlineNameEd.Submit = true
 				env.InlineNameEd.SetText(env.Data.Name)
 				env.LastClickAt = time.Time{}
+				if *host.ActiveEnvID != env.ActiveBeforeTap {
+					*host.ActiveEnvID = env.ActiveBeforeTap
+					*host.ActiveEnvDirty = true
+					host.SaveState()
+				}
 				return
 			}
 			env.LastClickAt = gtx.Now
+			env.ActiveBeforeTap = *host.ActiveEnvID
 			if *host.ActiveEnvID == env.Data.ID {
 				*host.ActiveEnvID = ""
 			} else {
@@ -2080,11 +2308,16 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 		preEnvSlop := float32(gtx.Dp(unit.Dp(4)))
 		if dragged := *host.DraggedEnv; dragged != nil {
 			for {
-				e, ok := dragged.Drag.Update(gtx.Metric, gtx.Source, gesture.Vertical)
+				e, ok := dragged.Drag.Update(gtx.Metric, gtx.Source, gesture.Both)
 				if !ok {
 					break
 				}
 				switch e.Kind {
+				case pointer.Press:
+					*host.DraggedEnv = dragged
+					*host.DragEnvOriginY = e.Position.Y
+					*host.DragEnvCurrentY = e.Position.Y
+					*host.DragEnvActive = false
 				case pointer.Drag:
 					if *host.DraggedEnv != dragged {
 						continue
@@ -2103,7 +2336,7 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 						if *host.DragEnvActive {
 							*host.DragEnvCurrentY = e.Position.Y
 							commitEnvDrop(host, dragged)
-						} else {
+						} else if releasedInside(e.Position, gtx.Constraints.Max.X, *host.EnvRowH) {
 							envClickFn(dragged)
 						}
 						*host.DraggedEnv = nil
@@ -2158,8 +2391,6 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 		}
 
 		var envToDelete *environments.EnvironmentUI
-		envBarW := sidebarBarWidth(gtx, host.Theme, host.EnvList)
-		listMacro := op.Record(gtx.Ops)
 		dim := host.EnvList.List.Layout(gtx, len(envSnapshot), func(gtx layout.Context, idx int) layout.Dimensions {
 			if idx >= len(envSnapshot) {
 				return layout.Dimensions{}
@@ -2173,7 +2404,7 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 
 			dragSlop := float32(gtx.Dp(unit.Dp(4)))
 			for {
-				e, ok := env.Drag.Update(gtx.Metric, gtx.Source, gesture.Vertical)
+				e, ok := env.Drag.Update(gtx.Metric, gtx.Source, gesture.Both)
 				if !ok {
 					break
 				}
@@ -2199,7 +2430,7 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 					if *host.DraggedEnv == env {
 						if *host.DragEnvActive {
 							commitEnvDrop(host, env)
-						} else {
+						} else if releasedInside(e.Position, gtx.Constraints.Max.X, *host.EnvRowH) {
 							envClick()
 						}
 					}
@@ -2213,16 +2444,19 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 
 			isEnvPlaceholder := draggingEnv && env == *host.DraggedEnv
 
-			rowDim := layout.Inset{Top: unit.Dp(0), Bottom: unit.Dp(0), Left: unit.Dp(0), Right: unit.Dp(0)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			rowDim := layoutRowWithCtx(gtx, &env.CtxMenu, !isEnvPlaceholder, !env.IsSeparator && !env.IsRenaming, func(gtx layout.Context) layout.Dimensions {
 				gtx.Constraints.Min.X = gtx.Constraints.Max.X
 
 				commitEnvRename := func(e *environments.EnvironmentUI) {
 					if !e.IsRenaming {
 						return
 					}
-					name := e.InlineNameEd.Text()
+					name := strings.TrimSpace(e.InlineNameEd.Text())
 					if name != "" {
 						e.Data.Name = name
+						if *host.EditingEnv == e {
+							e.NameEditor.SetText(name)
+						}
 						_ = persist.SaveEnvironment(e.Data)
 					}
 					e.IsRenaming = false
@@ -2396,7 +2630,6 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 									menuBtnRow,
 								)
 							})
-							addCtxArea(gtx, &env.CtxMenu, d.Size)
 							return d
 						}
 						d := layout.Inset{Right: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -2452,30 +2685,11 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 								menuBtnRow,
 							)
 						})
-						addCtxArea(gtx, &env.CtxMenu, d.Size)
 						return d
 					}),
 					layout.Stacked(func(gtx layout.Context) layout.Dimensions {
 						if !env.MenuOpen {
 							return layout.Dimensions{}
-						}
-						menuHeight := gtx.Dp(unit.Dp(210))
-						if env.IsSeparator {
-							menuHeight = gtx.Dp(unit.Dp(40))
-						}
-						menuY := gtx.Dp(unit.Dp(24))
-						windowH := host.WindowSize.Y
-						flip := windowH > 0 && int(env.MenuClickY)+menuHeight > windowH
-						if flip {
-							menuY = -menuHeight - gtx.Dp(unit.Dp(4))
-						}
-						anchor := widgets.MenuAnchor{
-							Pt:         image.Pt(gtx.Constraints.Max.X, menuY),
-							AlignRight: true,
-							Clamp:      image.Pt(gtx.Constraints.Max.X, 0),
-						}
-						if env.CtxMenu.AtPointer {
-							anchor = ctxMenuAnchor(gtx, env.CtxMenu.Pos, flip)
 						}
 						items := []widgets.MenuItem{
 							{Label: "Edit", Click: &env.EditBtn, Icon: widgets.IconSettings},
@@ -2490,7 +2704,7 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 						if env.IsSeparator {
 							items = separatorMenuItems(&env.DelBtn)
 						}
-						widgets.DeferMenuAt(gtx, host.Theme, &env.MenuOpen, anchor, widgets.MenuMinWidthDp, items)
+						deferRowMenu(gtx, host, &env.MenuOpen, env.CtxMenu.AtPointer, env.CtxMenu.Pos, env.MenuClickY, items)
 						return layout.Dimensions{}
 					}),
 				)
@@ -2500,11 +2714,7 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 			}
 			return rowDim
 		})
-		listCall := listMacro.Stop()
-		sbMacro := op.Record(gtx.Ops)
-		layoutSidebarScrollbar(gtx, host.Theme, host.EnvList, len(envSnapshot), dim.Size.Y, host.EnvsBodyFade.Value())
-		op.Defer(gtx.Ops, sbMacro.Stop())
-		listCall.Add(gtx.Ops)
+		layoutSidebarScrollbar(gtx, host, host.EnvList, len(envSnapshot), dim.Size.Y, host.EnvsBodyFade.Value(), host.EnvBarScroll)
 		if draggingEnv && *host.EnvRowH > 0 && draggedSrcIdx >= 0 && *host.DraggedEnv != nil {
 			rowW := dim.Size.X
 			if rowW <= 0 {
@@ -2531,9 +2741,10 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 			ghostGtx := gtx
 			ghostGtx.Constraints.Min = image.Pt(rowW, 0)
 			ghostGtx.Constraints.Max = image.Pt(rowW, *host.EnvRowH)
-			renderEnvGhost(ghostGtx, host.Theme, *host.DraggedEnv)
+			renderEnvGhostRow(ghostGtx, host.Theme, *host.DraggedEnv, *host.ActiveEnvID == (*host.DraggedEnv).Data.ID)
 			ghostOff.Pop()
 			op.Defer(gtx.Ops, ghostMacro.Stop())
+			debugOverlay("env-ghost", image.Rect(0, ghostY, rowW, ghostY+*host.EnvRowH))
 
 			if target := dragEnvDropTargetIdx(host); target >= 0 {
 				var dropY int
@@ -2542,6 +2753,7 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 				} else {
 					dropY = (target + 1) * *host.EnvRowH
 				}
+				dropY -= host.EnvList.Position.First**host.EnvRowH + host.EnvList.Position.Offset
 				lineH := gtx.Dp(unit.Dp(2))
 				if lineH < 1 {
 					lineH = 1
@@ -2558,45 +2770,26 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 				paint.FillShape(gtx.Ops, theme.Accent, clip.Rect{Max: image.Pt(rowW, lineH)}.Op())
 				lineOff.Pop()
 				op.Defer(gtx.Ops, lineMacro.Stop())
+				debugOverlay("env-line", image.Rect(0, lineTop, rowW, lineTop+lineH))
 			}
 		}
 		if envToDelete != nil {
-			deleteEnvironment(host, envToDelete)
+			env := envToDelete
+			do := func() { deleteEnvironment(host, env) }
+			if title, detail, ask := envDeletePrompt(env); ask {
+				confirmDelete(host, title, detail, do)
+			} else {
+				do()
+			}
 		}
-
-		pass := pointer.PassOp{}.Push(gtx.Ops)
-		ov := clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops)
-		host.EnvsBodyHover.Add(gtx.Ops)
-		ov.Pop()
-		pass.Pop()
-
-		addScrollBarStrip(gtx, host.EnvBarScroll, dim.Size, envBarW)
 
 		return dim
 	}
 
+	envGrip, scriptsGrip := false, false
 	envDivider := func(gtx layout.Context) layout.Dimensions {
-		vis := gtx.Dp(unit.Dp(1))
-		grab := gtx.Dp(unit.Dp(6))
-		w := gtx.Constraints.Max.X
-		lineCol := theme.BorderSubtle
-		if host.SidebarEnvDrag.Dragging() {
-			lineCol = theme.Accent
-		}
-		paint.FillShape(gtx.Ops, lineCol, clip.Rect{Max: image.Pt(w, vis)}.Op())
-
-		hitArea := clip.Rect{Min: image.Pt(0, vis-grab), Max: image.Pt(w, vis)}.Push(gtx.Ops)
-		pointer.CursorRowResize.Add(gtx.Ops)
-		host.SidebarEnvDrag.Add(gtx.Ops)
-		event.Op(gtx.Ops, host.SidebarEnvDrag)
-		for {
-			_, ok := gtx.Event(pointer.Filter{Target: host.SidebarEnvDrag, Kinds: pointer.Move | pointer.Enter | pointer.Leave})
-			if !ok {
-				break
-			}
-		}
-		hitArea.Pop()
-		return layout.Dimensions{Size: image.Pt(w, vis)}
+		envGrip = true
+		return sectionDividerLine(gtx, host.SidebarEnvDrag)
 	}
 
 	scriptRowH := *host.ScriptRowH
@@ -2774,27 +2967,8 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 	}
 	fit()
 	scriptsDivider := func(gtx layout.Context) layout.Dimensions {
-		vis := gtx.Dp(unit.Dp(1))
-		grab := gtx.Dp(unit.Dp(6))
-		w := gtx.Constraints.Max.X
-		lineCol := theme.BorderSubtle
-		if host.ScriptsDrag.Dragging() {
-			lineCol = theme.Accent
-		}
-		paint.FillShape(gtx.Ops, lineCol, clip.Rect{Max: image.Pt(w, vis)}.Op())
-
-		hitArea := clip.Rect{Min: image.Pt(0, vis-grab), Max: image.Pt(w, vis)}.Push(gtx.Ops)
-		pointer.CursorRowResize.Add(gtx.Ops)
-		host.ScriptsDrag.Add(gtx.Ops)
-		event.Op(gtx.Ops, host.ScriptsDrag)
-		for {
-			_, ok := gtx.Event(pointer.Filter{Target: host.ScriptsDrag, Kinds: pointer.Move | pointer.Enter | pointer.Leave})
-			if !ok {
-				break
-			}
-		}
-		hitArea.Pop()
-		return layout.Dimensions{Size: image.Pt(w, vis)}
+		scriptsGrip = true
+		return sectionDividerLine(gtx, host.ScriptsDrag)
 	}
 	var vChildH []int
 	rg := func(w layout.Widget) layout.FlexChild {
@@ -2824,7 +2998,7 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 			out = append(out, rg(borderLine))
 		}
 		out = append(out, rg(func(gtx layout.Context) layout.Dimensions {
-			return scriptsHeader(gtx, host)
+			return scriptsHeader(gtx, host, size.Y)
 		}))
 		if *host.ScriptsExpanded {
 			out = append(out, rg(func(gtx layout.Context) layout.Dimensions {
@@ -2995,13 +3169,6 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 		}
 	}
 
-	dims := layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
-		layout.Rigid(gutter),
-		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-			return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
-		}),
-	)
-
 	prefix := func(n int) int {
 		s := 0
 		for i := 0; i < n && i < len(vChildH); i++ {
@@ -3009,6 +3176,19 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 		}
 		return s
 	}
+	dims := layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
+		layout.Rigid(gutter),
+		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+			d := layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
+			if scriptsGrip {
+				sectionGrip(gtx, host.ScriptsDrag, prefix(scriptsStartIdx))
+			}
+			if envGrip {
+				sectionGrip(gtx, host.SidebarEnvDrag, prefix(varsStartIdx))
+			}
+			return d
+		}),
+	)
 	if !netlimitMode && !mitmMode {
 		*host.ScriptsDividerY = prefix(scriptsStartIdx)
 		*host.EnvDividerY = prefix(varsStartIdx)
@@ -3033,16 +3213,38 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 	}
 	sideClip.Pop()
 	if node := pendingMenu.node; node != nil && node.MenuOpen && !netlimitMode && !mitmMode {
-		anchor := pendingMenu.anchor
-		anchor.Pt = anchor.Pt.Add(image.Pt(gtx.Dp(unit.Dp(36)), prefix(2)))
+		origin := image.Pt(gtx.Dp(unit.Dp(36)), prefix(2))
 		clampX := size.X
 		if host.WindowSize != nil && host.WindowSize.X > clampX {
 			clampX = host.WindowSize.X
 		}
-		anchor.Clamp = image.Pt(clampX, size.Y)
-		widgets.DeferMenuTreeAt(gtx, host.Theme, &node.MenuOpen, anchor, widgets.MenuMinWidthDp, nodeMenuItems(node), &node.SubMenu)
+		anchor, flipped := pendingMenu.anchor, pendingMenu.flipped
+		anchor.Pt = anchor.Pt.Add(origin)
+		flipped.Pt = flipped.Pt.Add(origin)
+		anchor.Clamp = image.Pt(clampX, 0)
+		flipped.Clamp = anchor.Clamp
+		items := nodeMenuItems(node)
+		probe := op.Record(gtx.Ops)
+		menuSize := widgets.DeferMenuTreeAt(gtx, host.Theme, &node.MenuOpen, anchor, widgets.MenuMinWidthDp, items, &node.SubMenu).Size
+		probe.Stop()
+		if over := anchor.Resolve(menuSize).Y + menuSize.Y - size.Y; over > 0 {
+			if alt := flipped.Resolve(menuSize); -alt.Y < over {
+				anchor = flipped
+			}
+		}
+		anchor.Clamp.Y = size.Y
+		widgets.DeferMenuTreeAt(gtx, host.Theme, &node.MenuOpen, anchor, widgets.MenuMinWidthDp, items, &node.SubMenu)
 	}
 	return dims
+}
+
+func ghostSurface(gtx layout.Context, size image.Point) {
+	paint.FillShape(gtx.Ops, ghostFill(), clip.Rect{Max: size}.Op())
+	widgets.PaintBorder1px(gtx, size, theme.Accent)
+}
+
+func ghostMoreIcon(gtx layout.Context, h int) layout.Dimensions {
+	return rowIconBtn(gtx, nil, false, h, 1, rowIcon(widgets.IconMore, theme.FgMuted))
 }
 
 func renderNodeGhost(gtx layout.Context, th *material.Theme, node *collections.CollectionNode) layout.Dimensions {
@@ -3055,9 +3257,7 @@ func renderNodeGhost(gtx layout.Context, th *material.Theme, node *collections.C
 	if size.Y <= 0 {
 		size.Y = gtx.Dp(unit.Dp(16))
 	}
-	rect := clip.UniformRRect(image.Rectangle{Max: size}, 4)
-	paint.FillShape(gtx.Ops, theme.BgDragGhost, rect.Op(gtx.Ops))
-	widgets.PaintBorder1px(gtx, size, theme.Accent)
+	ghostSurface(gtx, size)
 	gtx.Constraints.Min = size
 	gtx.Constraints.Max = size
 	leftDp := float32(node.Depth * 12)
@@ -3067,101 +3267,141 @@ func renderNodeGhost(gtx layout.Context, th *material.Theme, node *collections.C
 	if node.IsSeparator {
 		leftDp += 8
 	}
-	return layout.Inset{
-		Top: unit.Dp(4), Bottom: unit.Dp(4),
-		Left:  unit.Dp(leftDp),
-		Right: unit.Dp(4),
-	}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		children := make([]layout.FlexChild, 0, 3)
-		if node.IsSeparator {
-			children = append(children, layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-				lbl := material.Label(th, unit.Sp(12), "")
-				lbl.LineHeightScale = 1.0
-				return separatorContent(gtx, lbl)
-			}))
-		} else if node.IsFolder {
-			children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				ic := widgets.IconChevronR
-				if node.Expanded {
-					ic = widgets.IconChevronD
-				}
-				sz := gtx.Dp(unit.Dp(14))
-				gtx.Constraints.Min = image.Pt(sz, sz)
-				gtx.Constraints.Max = gtx.Constraints.Min
-				return ic.Layout(gtx, theme.FgMuted)
-			}))
-			children = append(children, layout.Rigid(layout.Spacer{Width: unit.Dp(4)}.Layout))
-			children = append(children, layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-				lbl := material.Label(th, unit.Sp(12), node.Name)
-				lbl.Alignment = text.Start
-				lbl.MaxLines = 2
-				lbl.Truncator = "…"
-				lbl.LineHeightScale = 1.0
-				if node.Depth == 0 {
-					lbl.Font.Weight = font.Bold
-				}
-				return layout.W.Layout(gtx, lbl.Layout)
-			}))
-		} else if node.Request != nil {
-			children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				lbl := material.Label(th, unit.Sp(10), abbrevMethod(node.Request.Method))
-				lbl.Color = theme.MethodColor(node.Request.Method)
-				lbl.LineHeightScale = 1.0
-				return lbl.Layout(gtx)
-			}))
-			children = append(children, layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout))
-			children = append(children, layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-				lbl := material.Label(th, unit.Sp(12), node.Name)
-				lbl.Alignment = text.Start
-				lbl.MaxLines = 2
-				lbl.Truncator = "…"
-				lbl.LineHeightScale = 1.0
-				return layout.W.Layout(gtx, lbl.Layout)
-			}))
-		}
-		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx, children...)
-	})
+	content := func(gtx layout.Context) layout.Dimensions {
+		gtx.Constraints.Min.Y = 0
+		return layout.Inset{
+			Top: unit.Dp(4), Bottom: unit.Dp(4),
+			Left:  unit.Dp(leftDp),
+			Right: unit.Dp(4),
+		}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			children := make([]layout.FlexChild, 0, 3)
+			if node.IsSeparator {
+				children = append(children, layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+					lbl := material.Label(th, unit.Sp(12), "")
+					lbl.MaxLines = 1
+					lbl.LineHeightScale = 1.0
+					return separatorContent(gtx, lbl)
+				}))
+			} else if node.IsFolder {
+				children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					ic := widgets.IconChevronR
+					if node.Expanded {
+						ic = widgets.IconChevronD
+					}
+					sz := gtx.Dp(unit.Dp(14))
+					gtx.Constraints.Min = image.Pt(sz, sz)
+					gtx.Constraints.Max = gtx.Constraints.Min
+					return ic.Layout(gtx, theme.FgMuted)
+				}))
+				children = append(children, layout.Rigid(layout.Spacer{Width: unit.Dp(4)}.Layout))
+				children = append(children, layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+					lbl := material.Label(th, unit.Sp(12), node.Name)
+					lbl.Alignment = text.Start
+					lbl.MaxLines = 2
+					lbl.Truncator = "…"
+					lbl.LineHeightScale = 1.0
+					if node.Depth == 0 {
+						lbl.Font.Weight = font.Bold
+					}
+					return layout.W.Layout(gtx, lbl.Layout)
+				}))
+			} else if node.Request != nil {
+				children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					lbl := material.Label(th, unit.Sp(10), abbrevMethod(node.Request.Method))
+					lbl.Color = theme.MethodColor(node.Request.Method)
+					lbl.Alignment = text.Start
+					lbl.MaxLines = 1
+					lbl.LineHeightScale = 1.0
+					if col := methodColumns[node.Collection]; col != nil && col.width > 0 {
+						gtx.Constraints.Min.X = col.width
+						gtx.Constraints.Max.X = col.width
+					}
+					return lbl.Layout(gtx)
+				}))
+				children = append(children, layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout))
+				children = append(children, layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+					lbl := material.Label(th, unit.Sp(12), node.Name)
+					lbl.Alignment = text.Start
+					lbl.MaxLines = 2
+					lbl.Truncator = "…"
+					lbl.LineHeightScale = 1.0
+					return layout.W.Layout(gtx, lbl.Layout)
+				}))
+			}
+			return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx, children...)
+		})
+	}
+	layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+		layout.Flexed(1, content),
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			return ghostMoreIcon(gtx, size.Y)
+		}),
+		layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
+	)
+	return layout.Dimensions{Size: size}
 }
 
 func renderEnvGhost(gtx layout.Context, th *material.Theme, env *environments.EnvironmentUI) layout.Dimensions {
+	return renderEnvGhostRow(gtx, th, env, false)
+}
+
+func renderEnvGhostRow(gtx layout.Context, th *material.Theme, env *environments.EnvironmentUI, active bool) layout.Dimensions {
 	gtx.Constraints.Min.X = gtx.Constraints.Max.X
 	rowH := gtx.Constraints.Max.Y
 	if rowH <= 0 {
 		rowH = gtx.Dp(unit.Dp(30))
 	}
 	size := image.Pt(gtx.Constraints.Max.X, rowH)
-	rect := clip.UniformRRect(image.Rectangle{Max: size}, 4)
-	paint.FillShape(gtx.Ops, theme.BgDragGhost, rect.Op(gtx.Ops))
-	widgets.PaintBorder1px(gtx, size, theme.Accent)
+	ghostSurface(gtx, size)
+	if active && !env.IsSeparator {
+		paint.FillShape(gtx.Ops, environments.HighlightColor(env.Data), clip.Rect{Max: image.Pt(gtx.Dp(unit.Dp(2)), size.Y)}.Op())
+	}
 	gtx.Constraints.Min = size
 	gtx.Constraints.Max = size
-	return layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-				return layout.Inset{Left: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					lbl := material.Label(th, unit.Sp(12), env.Data.Name)
-					lbl.MaxLines = 1
-					if env.IsSeparator {
-						return separatorContent(gtx, lbl)
-					}
-					return layout.W.Layout(gtx, lbl.Layout)
+	name := func(gtx layout.Context) layout.Dimensions {
+		gtx.Constraints.Min.Y = 0
+		return layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(4), Left: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			lbl := material.Label(th, unit.Sp(12), env.Data.Name)
+			lbl.MaxLines = 1
+			if env.IsSeparator {
+				lbl.Text = ""
+				return separatorContent(gtx, lbl)
+			}
+			if active {
+				lbl.Font.Weight = font.Bold
+			}
+			return layout.W.Layout(gtx, lbl.Layout)
+		})
+	}
+	gap := layout.Rigid(layout.Spacer{Width: unit.Dp(4)}.Layout)
+	more := layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+		return ghostMoreIcon(gtx, size.Y)
+	})
+	children := []layout.FlexChild{layout.Flexed(1, name), gap}
+	if !env.IsSeparator {
+		children = append(children,
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return rowIconBtn(gtx, nil, false, size.Y, 1, rowIcon(widgets.IconSettings, theme.FgMuted))
+			}),
+			gap,
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return rowIconBtn(gtx, nil, false, size.Y, 1, func(gtx layout.Context) layout.Dimensions {
+					sw := gtx.Dp(unit.Dp(14))
+					gtx.Constraints.Min = image.Pt(sw, sw)
+					gtx.Constraints.Max = gtx.Constraints.Min
+					border := max(1, gtx.Dp(unit.Dp(1)))
+					paint.FillShape(gtx.Ops, theme.BorderLight, clip.Rect{Max: gtx.Constraints.Min}.Op())
+					inner := image.Rect(border, border, sw-border, sw-border)
+					paint.FillShape(gtx.Ops, environments.HighlightColor(env.Data), clip.Rect(inner).Op())
+					return layout.Dimensions{Size: gtx.Constraints.Min}
 				})
 			}),
-			layout.Rigid(layout.Spacer{Width: unit.Dp(4)}.Layout),
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				sw := gtx.Dp(18)
-				gtx.Constraints.Min = image.Pt(sw, sw)
-				gtx.Constraints.Max = gtx.Constraints.Min
-				border := gtx.Dp(unit.Dp(1))
-				if border < 1 {
-					border = 1
-				}
-				paint.FillShape(gtx.Ops, theme.BorderLight, clip.UniformRRect(image.Rectangle{Max: gtx.Constraints.Min}, 3).Op(gtx.Ops))
-				inner := image.Rect(border, border, sw-border, sw-border)
-				paint.FillShape(gtx.Ops, environments.HighlightColor(env.Data), clip.UniformRRect(inner, 2).Op(gtx.Ops))
-				return layout.Dimensions{Size: gtx.Constraints.Min}
-			}),
-			layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
+			gap,
 		)
+	}
+	children = append(children, more)
+	layout.Inset{Right: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx, children...)
 	})
+	return layout.Dimensions{Size: size}
 }

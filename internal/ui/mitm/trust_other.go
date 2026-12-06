@@ -15,3 +15,5 @@ func UninstallTrust() error {
 }
 
 func TrustInstalled() bool { return false }
+
+func TrustInstalledFor(*CA) bool { return false }

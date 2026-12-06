@@ -36,12 +36,16 @@ type TabRequest struct {
 func (ed *Editor) AddRequestNode(req TabRequest) *Node {
 	ed.pushHistory()
 	c := ed.viewCenterWorld()
-	off := float32(len(ed.Scenario.Nodes)%5) * 24
 	kind := req.Kind
 	if !kind.IsRequest() {
 		kind = KindRequest
 	}
-	n := ed.newNodeAt(kind, c.X-ed.nodeW/2+off, c.Y-ed.nodeH/2+off)
+	n := ed.newNodeAt(kind, c.X, c.Y)
+	dw, dh := ed.defSizes()
+	w, h := nodeSizeWorld(n, dw, dh)
+	n.X -= w / 2
+	n.Y -= h / 2
+	ed.placeFree(n)
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
 		name = kind.Title()

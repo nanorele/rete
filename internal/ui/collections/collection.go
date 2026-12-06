@@ -46,6 +46,7 @@ type CollectionNode struct {
 	SubMenu      widgets.MenuTreeState
 
 	IsRenaming      bool
+	OpenAfterRename bool
 	RenamingFocused bool
 	NameEditor      widget.Editor
 
@@ -81,6 +82,8 @@ type ParsedCollection struct {
 	InfoExtras map[string]json.RawMessage
 
 	TopExtras map[string]json.RawMessage
+
+	Rev uint64
 }
 
 type CollectionUI struct {

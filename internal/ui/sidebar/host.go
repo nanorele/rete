@@ -122,6 +122,8 @@ type Host struct {
 	RenameScript    func(id, name string)
 	DuplicateScript func(id string)
 	DeleteScript    func(id string)
+	ScriptIsEmpty   func(id string) bool
+	Confirm         func(title, detail string, do func())
 	ImportScript    func(data []byte)
 	ReorderScripts  func(ids []string)
 	AddScriptSep    func(afterID string)

@@ -66,11 +66,16 @@ func (p *Proxy) handleReverseHTTP(c net.Conn, br *bufio.Reader, req *http.Reques
 	body = newBody
 
 	if tg.Delay > 0 {
-		time.Sleep(tg.Delay)
+		delay := time.NewTimer(tg.Delay)
+		select {
+		case <-delay.C:
+		case <-p.ctx().Done():
+			delay.Stop()
+		}
 	}
 
 	outURL := "http://" + upstreamAddr + requestURI
-	out, err := http.NewRequest(method, outURL, bytes.NewReader(body))
+	out, err := http.NewRequestWithContext(p.ctx(), method, outURL, bytes.NewReader(body))
 	if err != nil {
 		p.Store.Update(flow, func() { flow.Error = err.Error(); flow.StatusCode = 500; flow.Ended = time.Now() })
 		writeStatus(c, 500, "bad reverse request: "+err.Error())
@@ -154,7 +159,7 @@ func (p *Proxy) resolveUpstream(tg *Target, host, port string) (string, error) {
 	}
 	// auto: resolve the real IP via DoH so we don't loop back through the
 	// user's 127.0.0.1 hosts entry.
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(p.ctx(), 10*time.Second)
 	defer cancel()
 	ip := resolveDoH(ctx, host)
 	if ip == "" {

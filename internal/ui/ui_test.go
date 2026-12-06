@@ -1282,19 +1282,19 @@ func TestSetSidebarSection_HARHidesAndRestores(t *testing.T) {
 	ui.Settings.HideSidebar = false
 
 	ui.SetSidebarSection("har")
-	if !ui.Settings.HideSidebar {
+	if !ui.hideSidebar() {
 		t.Error("entering har did not hide sidebar")
+	}
+	if ui.Settings.HideSidebar {
+		t.Error("the har view must not overwrite the user's Hide sidebar preference")
 	}
 	if ui.SidebarSection != "har" {
 		t.Errorf("SidebarSection = %q, want har", ui.SidebarSection)
 	}
 
 	ui.SetSidebarSection("requests")
-	if ui.Settings.HideSidebar {
+	if ui.hideSidebar() {
 		t.Error("leaving har did not restore sidebar visibility")
-	}
-	if ui.sidebarHideSavedSet {
-		t.Error("saved-flag still set after restore")
 	}
 }
 
@@ -1304,12 +1304,24 @@ func TestSetSidebarSection_PreservesHiddenPreference(t *testing.T) {
 	ui.Settings.HideSidebar = true
 
 	ui.SetSidebarSection("har")
-	if !ui.Settings.HideSidebar {
+	if !ui.hideSidebar() {
 		t.Error("har should keep sidebar hidden")
 	}
 	ui.SetSidebarSection("requests")
+	if !ui.hideSidebar() || !ui.Settings.HideSidebar {
+		t.Error("the hidden preference was lost after visiting har")
+	}
+}
+
+func TestHideSidebarSettingEditableWhileHARIsShown(t *testing.T) {
+	ui := &AppUI{}
+	ui.SidebarSection = "requests"
+	ui.Settings.HideSidebar = false
+	ui.SetSidebarSection("har")
+	ui.Settings.HideSidebar = true
+	ui.SetSidebarSection("requests")
 	if !ui.Settings.HideSidebar {
-		t.Error("user preference for hidden sidebar was lost")
+		t.Error("a Hide sidebar change made while the har view was open was discarded")
 	}
 }
 

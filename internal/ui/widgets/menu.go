@@ -74,6 +74,15 @@ func DeferMenuAt(gtx layout.Context, th *material.Theme, tag event.Tag, anchor M
 	return menuStyle(th, minWidthDp).deferAt(gtx, tag, anchor, items)
 }
 
+func DeferMenuFlipAt(gtx layout.Context, th *material.Theme, tag event.Tag, anchor, flipped MenuAnchor, limitY int, minWidthDp int, items []MenuItem) layout.Dimensions {
+	return DeferMenuFlipBetween(gtx, th, tag, anchor, flipped, -1<<30, limitY, minWidthDp, items)
+}
+
+func DeferMenuFlipBetween(gtx layout.Context, th *material.Theme, tag event.Tag, anchor, flipped MenuAnchor, topY, limitY int, minWidthDp int, items []MenuItem) layout.Dimensions {
+	m := menuStyle(th, minWidthDp)
+	return m.deferFlipAt(gtx, tag, anchor, flipped, topY, limitY, m.itemsContent(items))
+}
+
 func DeferMenu(gtx layout.Context, th *material.Theme, tag event.Tag, anchor image.Point, minWidthDp int, items []MenuItem) layout.Dimensions {
 	return DeferMenuAt(gtx, th, tag, MenuAnchor{Pt: anchor, Clamp: gtx.Constraints.Max}, minWidthDp, items)
 }

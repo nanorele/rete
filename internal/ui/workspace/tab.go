@@ -7,6 +7,7 @@ import (
 	"image"
 	"image/color"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -51,8 +52,9 @@ const methodMinWidthRef = "POST"
 var protocols = []string{"HTTP", "WS", "GraphQL"}
 
 var (
-	iconCopy *widget.Icon
-	iconWrap *widget.Icon
+	iconCopy       *widget.Icon
+	iconWrap       *widget.Icon
+	iconErrDetails *widget.Icon
 )
 
 var streamBufPool = sync.Pool{
@@ -67,6 +69,7 @@ var bodyReplacer = strings.NewReplacer("\u2003", "\t", "\uFEFF", "")
 func init() {
 	iconCopy, _ = widget.NewIcon(icons.ContentContentCopy)
 	iconWrap, _ = widget.NewIcon(icons.EditorWrapText)
+	iconErrDetails, _ = widget.NewIcon(icons.AlertErrorOutline)
 }
 
 type HeaderItem struct {
@@ -80,6 +83,12 @@ type HeaderItem struct {
 	splitLastX  float32
 	RowHover    widgets.Hover
 	RowFade     widgets.Fade
+}
+
+func (h *HeaderItem) adoptIfEdited() {
+	if h.IsGenerated && (h.Key.Text() != h.LastAutoKey || h.Value.Text() != h.LastAutoVal) {
+		h.IsGenerated = false
+	}
 }
 
 type tabResponse struct {
@@ -290,6 +299,15 @@ type RequestTab struct {
 	cleanTitle    string
 	cleanTitleSrc string
 
+	focusNext      *widget.Editor
+	focusFrames    int
+	suppressedAuto map[string]bool
+	kvRowExtraDp   int
+
+	ReqLabel     gesture.Click
+	RespLabel    gesture.Click
+	HeadersLabel gesture.Click
+
 	BodyType        model.BodyType
 	FormParts       []*FormDataPart
 	URLEncoded      []*URLEncodedPart
@@ -297,9 +315,17 @@ type RequestTab struct {
 	BinaryFileSize  int64
 	BodyTypeBtn     widget.Clickable
 	BodyTypeOpen    bool
+	bodyTypeMenu    menuOrigin
+	protocolMenu    menuOrigin
+	methodMenu      menuOrigin
+	kvRowW          int
+	authTypeMenu    menuOrigin
+	exampleMenu     menuOrigin
 	BodyTypeChoices [5]widget.Clickable
 	AddFormPartBtn  widget.Clickable
 	AddUEPartBtn    widget.Clickable
+	FormList        widget.List
+	UEList          widget.List
 	ChooseBinaryBtn widget.Clickable
 
 	formPartFileChan chan formPartFileResult
@@ -359,6 +385,8 @@ func NewRequestTab(title string) *RequestTab {
 	t.HeadersList.Axis = layout.Vertical
 	t.ParamsList.Axis = layout.Vertical
 	t.CookiesList.Axis = layout.Vertical
+	t.FormList.Axis = layout.Vertical
+	t.UEList.Axis = layout.Vertical
 	t.RespListH.Axis = layout.Horizontal
 	t.ReqListH.Axis = layout.Horizontal
 	t.ReqSearch.Editor.SingleLine = true
@@ -404,6 +432,7 @@ const (
 func (t *RequestTab) layoutBodyTypeSelector(gtx layout.Context, th *material.Theme) layout.Dimensions {
 	for t.BodyTypeBtn.Clicked(gtx) {
 		t.BodyTypeOpen = !t.BodyTypeOpen
+		t.bodyTypeMenu.capture(&t.BodyTypeBtn)
 	}
 	for i := range t.BodyTypeChoices {
 		for t.BodyTypeChoices[i].Clicked(gtx) {
@@ -417,53 +446,45 @@ func (t *RequestTab) layoutBodyTypeSelector(gtx layout.Context, th *material.The
 		}
 	}
 
-	return layout.Stack{Alignment: layout.NW}.Layout(gtx,
-		layout.Stacked(func(gtx layout.Context) layout.Dimensions {
-			if !t.BodyTypeOpen {
-				return layout.Dimensions{}
+	dims := material.Clickable(gtx, &t.BodyTypeBtn, func(gtx layout.Context) layout.Dimensions {
+		pointer.CursorPointer.Add(gtx.Ops)
+		macro := op.Record(gtx.Ops)
+		dim := layout.Inset{Top: unit.Dp(7), Bottom: unit.Dp(7), Left: unit.Dp(8), Right: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					lbl := widgets.MonoLabel(th, unit.Sp(11), t.BodyType.String())
+					lbl.Font.Weight = font.Bold
+					return lbl.Layout(gtx)
+				}),
+				layout.Rigid(layout.Spacer{Width: unit.Dp(4)}.Layout),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					s := gtx.Dp(unit.Dp(12))
+					gtx.Constraints.Min = image.Pt(s, s)
+					gtx.Constraints.Max = gtx.Constraints.Min
+					return widgets.IconDropDown.Layout(gtx, theme.FgMuted)
+				}),
+			)
+		})
+		call := macro.Stop()
+		if t.BodyTypeBtn.Hovered() {
+			paint.FillShape(gtx.Ops, theme.BgHover, clip.Rect{Max: dim.Size}.Op())
+		}
+		call.Add(gtx.Ops)
+		return dim
+	})
+	if t.BodyTypeOpen {
+		items := make([]widgets.MenuItem, len(bodyTypeChoices))
+		for i, bt := range bodyTypeChoices {
+			items[i] = widgets.MenuItem{
+				Label:   bt.String(),
+				Click:   &t.BodyTypeChoices[i],
+				Checked: t.BodyType == bt,
+				Mono:    true,
 			}
-			items := make([]widgets.MenuItem, len(bodyTypeChoices))
-			for i, bt := range bodyTypeChoices {
-				items[i] = widgets.MenuItem{
-					Label:   bt.String(),
-					Click:   &t.BodyTypeChoices[i],
-					Checked: t.BodyType == bt,
-					Mono:    true,
-				}
-			}
-			anchor := widgets.MenuAnchor{Pt: image.Pt(0, gtx.Dp(unit.Dp(28)))}
-			widgets.DeferMenuAt(gtx, th, &t.BodyTypeOpen, anchor, 180, items)
-			return layout.Dimensions{}
-		}),
-		layout.Stacked(func(gtx layout.Context) layout.Dimensions {
-			return material.Clickable(gtx, &t.BodyTypeBtn, func(gtx layout.Context) layout.Dimensions {
-				pointer.CursorPointer.Add(gtx.Ops)
-				macro := op.Record(gtx.Ops)
-				dim := layout.Inset{Top: unit.Dp(7), Bottom: unit.Dp(7), Left: unit.Dp(8), Right: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							lbl := widgets.MonoLabel(th, unit.Sp(11), t.BodyType.String())
-							lbl.Font.Weight = font.Bold
-							return lbl.Layout(gtx)
-						}),
-						layout.Rigid(layout.Spacer{Width: unit.Dp(4)}.Layout),
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							s := gtx.Dp(unit.Dp(12))
-							gtx.Constraints.Min = image.Pt(s, s)
-							gtx.Constraints.Max = gtx.Constraints.Min
-							return widgets.IconDropDown.Layout(gtx, theme.FgMuted)
-						}),
-					)
-				})
-				call := macro.Stop()
-				if t.BodyTypeBtn.Hovered() {
-					paint.FillShape(gtx.Ops, theme.BgHover, clip.Rect{Max: dim.Size}.Op())
-				}
-				call.Add(gtx.Ops)
-				return dim
-			})
-		}),
-	)
+		}
+		deferPlacedMenu(gtx, th, &t.BodyTypeOpen, t.bodyTypeMenu, dims.Size, true, 180, items)
+	}
+	return dims
 }
 
 func (t *RequestTab) layoutModeBarHeight(gtx layout.Context) int {
@@ -497,6 +518,57 @@ func collapseChevron(gtx layout.Context, th *material.Theme, btn *widget.Clickab
 		icon = widgets.IconExpandMore
 	}
 	return widgets.SquareBtn(gtx, btn, icon, th)
+}
+
+func paneLabelClicked(gtx layout.Context, c *gesture.Click) bool {
+	clicked := false
+	for {
+		e, ok := c.Update(gtx.Source)
+		if !ok {
+			break
+		}
+		if e.Kind == gesture.KindClick {
+			clicked = true
+		}
+	}
+	return clicked
+}
+
+func takeFlag(b *bool) bool {
+	v := *b
+	*b = false
+	return v
+}
+
+func paneToggleLabel(gtx layout.Context, c *gesture.Click, chevron *widget.Clickable, w layout.Widget) layout.Dimensions {
+	cgtx := gtx
+	cgtx.Constraints.Min = image.Point{}
+	macro := op.Record(gtx.Ops)
+	d := w(cgtx)
+	call := macro.Stop()
+	size := image.Pt(d.Size.X+gtx.Dp(unit.Dp(8)), max(d.Size.Y, gtx.Dp(unit.Dp(28))))
+	if size.X > gtx.Constraints.Max.X {
+		size.X = gtx.Constraints.Max.X
+	}
+	if c.Hovered() || chevron.Hovered() {
+		paint.FillShape(gtx.Ops, theme.BgHover, clip.Rect{Max: size}.Op())
+	}
+	st := op.Offset(image.Pt(0, (size.Y-d.Size.Y)/2)).Push(gtx.Ops)
+	call.Add(gtx.Ops)
+	st.Pop()
+	cl := clip.Rect{Max: size}.Push(gtx.Ops)
+	pointer.CursorPointer.Add(gtx.Ops)
+	c.Add(gtx.Ops)
+	cl.Pop()
+	return layout.Dimensions{Size: size}
+}
+
+func linkedChevron(gtx layout.Context, th *material.Theme, btn *widget.Clickable, label *gesture.Click, collapsed bool) layout.Dimensions {
+	if label.Hovered() && !btn.Hovered() {
+		s := gtx.Dp(unit.Dp(28))
+		paint.FillShape(gtx.Ops, theme.BgHover, clip.Rect{Max: image.Pt(s, s)}.Op())
+	}
+	return collapseChevron(gtx, th, btn, collapsed)
 }
 
 func (t *RequestTab) reqHeaderRowPx(gtx layout.Context) int {
@@ -586,18 +658,29 @@ func (t *RequestTab) stackedReqPaneMinPx(gtx layout.Context) int {
 	return h
 }
 
-func (t *RequestTab) headersFitDp(activeKV []*HeaderItem) int {
-	if t.ReqSubTab == reqSubAuth {
-		if t.AuthType == authBasic {
-			return 150
-		}
-		return 100
+func kvRowExtraDp(gtx layout.Context, th *material.Theme) int {
+	extra := widgets.KVRowHeight(gtx, th) - gtx.Dp(unit.Dp(26))
+	if extra <= 0 || gtx.Metric.PxPerDp <= 0 {
+		return 0
 	}
-	rows := len(activeKV)
+	return int(math.Ceil(float64(float32(extra) / gtx.Metric.PxPerDp)))
+}
+
+func (t *RequestTab) kvFitDp(rows int) int {
 	if rows < 1 {
 		rows = 1
 	}
-	return rows*28 + 4
+	return rows*(28+t.kvRowExtraDp) + 4
+}
+
+func (t *RequestTab) headersFitDp(activeKV []*HeaderItem) int {
+	if t.ReqSubTab == reqSubAuth {
+		if t.AuthType == authBasic {
+			return 150 + 3*t.kvRowExtraDp
+		}
+		return 100 + 2*t.kvRowExtraDp
+	}
+	return t.kvFitDp(len(activeKV))
 }
 
 func paintLayoutSplitIcon(gtx layout.Context, sz int, color color.NRGBA, vertical bool) {
@@ -614,24 +697,103 @@ func paintLayoutSplitIcon(gtx layout.Context, sz int, color color.NRGBA, vertica
 	}
 }
 
-func (t *RequestTab) layoutModeBtn(gtx layout.Context, btn *widget.Clickable, vertical bool, active bool) layout.Dimensions {
-	return material.Clickable(gtx, btn, func(gtx layout.Context) layout.Dimensions {
+func layoutModeBtnLook(mode int, vertical, stacked bool) (active, pinned bool) {
+	pinnedMode := LayoutModeHoriz
+	if vertical {
+		pinnedMode = LayoutModeVert
+	}
+	return vertical == stacked, mode == pinnedMode
+}
+
+func (t *RequestTab) layoutModeBtn(gtx layout.Context, btn *widget.Clickable, vertical bool, stacked bool) layout.Dimensions {
+	active, pinned := layoutModeBtnLook(t.LayoutMode, vertical, stacked)
+	gtx.Constraints.Min = image.Point{}
+	return btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		s := gtx.Dp(unit.Dp(22))
 		gtx.Constraints.Min = image.Pt(s, s)
 		gtx.Constraints.Max = gtx.Constraints.Min
-		switch {
-		case active:
-			paint.FillShape(gtx.Ops, theme.AccentDim, clip.Rect{Max: gtx.Constraints.Min}.Op())
-		case btn.Hovered():
+		if btn.Hovered() {
 			paint.FillShape(gtx.Ops, theme.BgHover, clip.Rect{Max: gtx.Constraints.Min}.Op())
+		}
+		if active {
+			paint.FillShape(gtx.Ops, theme.AccentDim, clip.Rect{Max: gtx.Constraints.Min}.Op())
+		}
+		iconCol := theme.FgMuted
+		if pinned {
+			widgets.PaintBorder1px(gtx, gtx.Constraints.Min, theme.Accent)
+			iconCol = theme.Fg
 		}
 		pointer.CursorPointer.Add(gtx.Ops)
 		return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			isz := gtx.Dp(unit.Dp(12))
 			gtx.Constraints.Min = image.Pt(isz, isz)
 			gtx.Constraints.Max = gtx.Constraints.Min
-			paintLayoutSplitIcon(gtx, isz, theme.FgMuted, vertical)
+			paintLayoutSplitIcon(gtx, isz, iconCol, vertical)
 			return layout.Dimensions{Size: image.Pt(isz, isz)}
+		})
+	})
+}
+
+func handCursor(gtx layout.Context, dims layout.Dimensions) layout.Dimensions {
+	pass := pointer.PassOp{}.Push(gtx.Ops)
+	cl := clip.Rect{Max: dims.Size}.Push(gtx.Ops)
+	pointer.CursorPointer.Add(gtx.Ops)
+	cl.Pop()
+	pass.Pop()
+	return dims
+}
+
+func toggleSquareBtn(gtx layout.Context, clk *widget.Clickable, ic *widget.Icon, th *material.Theme, on bool) layout.Dimensions {
+	if on {
+		s := gtx.Dp(unit.Dp(28))
+		paint.FillShape(gtx.Ops, theme.AccentDim, clip.Rect{Max: image.Pt(s, s)}.Op())
+	}
+	return widgets.SquareBtn(gtx, clk, ic, th)
+}
+
+type barPart struct {
+	call op.CallOp
+	dims layout.Dimensions
+	ok   bool
+}
+
+func recordBarPart(gtx layout.Context, maxW int, w layout.Widget) barPart {
+	cgtx := gtx
+	cgtx.Constraints.Min = image.Point{}
+	cgtx.Constraints.Max.X = max(maxW, 0)
+	m := op.Record(gtx.Ops)
+	d := w(cgtx)
+	return barPart{call: m.Stop(), dims: d, ok: true}
+}
+
+func (p barPart) replay(gtx layout.Context) layout.Dimensions {
+	if !p.ok {
+		return layout.Dimensions{}
+	}
+	p.call.Add(gtx.Ops)
+	return p.dims
+}
+
+func (t *RequestTab) layoutSaveToColBtn(gtx layout.Context) layout.Dimensions {
+	iconColor := theme.FgDisabled
+	if t.IsDirty {
+		iconColor = theme.Accent
+	}
+	return t.SaveToColBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		s := gtx.Dp(unit.Dp(22))
+		gtx.Constraints.Min = image.Pt(s, s)
+		gtx.Constraints.Max = gtx.Constraints.Min
+		if t.IsDirty {
+			if t.SaveToColBtn.Hovered() {
+				paint.FillShape(gtx.Ops, theme.BgHover, clip.Rect{Max: gtx.Constraints.Min}.Op())
+			}
+			pointer.CursorPointer.Add(gtx.Ops)
+		}
+		return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			isz := gtx.Dp(unit.Dp(16))
+			gtx.Constraints.Min = image.Pt(isz, isz)
+			gtx.Constraints.Max = gtx.Constraints.Min
+			return widgets.IconSave.Layout(gtx, iconColor)
 		})
 	})
 }
@@ -641,63 +803,62 @@ func (t *RequestTab) layoutModeBar(gtx layout.Context, th *material.Theme, hBtn,
 	gtx.Constraints.Min.Y = barH
 	gtx.Constraints.Max.Y = barH
 	return layout.Inset{Top: unit.Dp(2), Bottom: unit.Dp(2), Left: unit.Dp(2), Right: unit.Dp(2)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		withExamples := t.Method != MethodWS && t.Method != MethodGraphQL
+		withRunTabs := t.Method != MethodWS
+		minGap := gtx.Dp(unit.Dp(6))
+		maxGap := gtx.Dp(unit.Dp(100))
+		avail := gtx.Constraints.Max.X - 2*gtx.Dp(unit.Dp(22)) - gtx.Dp(unit.Dp(2))
+
+		var save, run, ex barPart
+		if t.LinkedNode != nil {
+			save = recordBarPart(gtx, avail, t.layoutSaveToColBtn)
+			avail -= save.dims.Size.X
+		}
+		gaps := 0
+		if withRunTabs {
+			gaps++
+			run = recordBarPart(gtx, avail-minGap, func(gtx layout.Context) layout.Dimensions {
+				return t.layoutRunModeTabs(gtx, th)
+			})
+			avail -= run.dims.Size.X
+		}
+		if withExamples {
+			if room := avail - 2*minGap; room >= gtx.Dp(unit.Dp(48)) {
+				gaps++
+				ex = recordBarPart(gtx, room, func(gtx layout.Context) layout.Dimensions {
+					return t.layoutExampleSelector(gtx, th)
+				})
+				avail -= ex.dims.Size.X
+			} else {
+				t.ExampleListOpen = false
+			}
+		}
+		gap := 0
+		if gaps > 0 {
+			gap = min(maxGap, max(avail/gaps, 0))
+		}
+		spacer := func(on bool) layout.FlexChild {
+			return layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				if !on {
+					return layout.Dimensions{}
+				}
+				return layout.Dimensions{Size: image.Pt(gap, 0)}
+			})
+		}
 		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return t.layoutModeBtn(gtx, hBtn, false, !stacked)
+				return t.layoutModeBtn(gtx, hBtn, false, stacked)
 			}),
 			layout.Rigid(layout.Spacer{Width: unit.Dp(2)}.Layout),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return t.layoutModeBtn(gtx, vBtn, true, stacked)
 			}),
 			layout.Flexed(1, layout.Spacer{}.Layout),
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				if t.Method == MethodWS || t.Method == MethodGraphQL {
-					return layout.Dimensions{}
-				}
-				return t.layoutExampleSelector(gtx, th)
-			}),
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				if t.Method == MethodWS || t.Method == MethodGraphQL {
-					return layout.Dimensions{}
-				}
-				return layout.Spacer{Width: unit.Dp(100)}.Layout(gtx)
-			}),
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				if t.Method == MethodWS {
-					return layout.Dimensions{}
-				}
-				return t.layoutRunModeTabs(gtx, th)
-			}),
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				if t.Method == MethodWS {
-					return layout.Dimensions{}
-				}
-				return layout.Spacer{Width: unit.Dp(100)}.Layout(gtx)
-			}),
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				if t.LinkedNode == nil {
-					return layout.Dimensions{}
-				}
-				iconColor := theme.FgDisabled
-				if t.IsDirty {
-					iconColor = theme.Accent
-				}
-				return t.SaveToColBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					s := gtx.Dp(unit.Dp(22))
-					gtx.Constraints.Min = image.Pt(s, s)
-					gtx.Constraints.Max = gtx.Constraints.Min
-					if t.SaveToColBtn.Hovered() {
-						paint.FillShape(gtx.Ops, theme.BgHover, clip.Rect{Max: gtx.Constraints.Min}.Op())
-					}
-					pointer.CursorPointer.Add(gtx.Ops)
-					return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-						isz := gtx.Dp(unit.Dp(16))
-						gtx.Constraints.Min = image.Pt(isz, isz)
-						gtx.Constraints.Max = gtx.Constraints.Min
-						return widgets.IconSave.Layout(gtx, iconColor)
-					})
-				})
-			}),
+			layout.Rigid(ex.replay),
+			spacer(ex.ok),
+			layout.Rigid(run.replay),
+			spacer(run.ok),
+			layout.Rigid(save.replay),
 		)
 	})
 }
@@ -747,6 +908,9 @@ func computeBodyTypeRowMinWidth(gtx layout.Context, th *material.Theme, typeName
 }
 
 func (t *RequestTab) GetCleanTitle() string {
+	if n := t.LinkedNode; n != nil && n.Request != nil && n.Name != "" && n.Name != t.Title {
+		t.Title = n.Name
+	}
 	if t.cleanTitleSrc == t.Title && t.cleanTitle != "" {
 		return t.cleanTitle
 	}
@@ -760,12 +924,23 @@ func (t *RequestTab) GetCleanTitle() string {
 	return s
 }
 
+func (t *RequestTab) RefreshDirty() {
+	if t.LinkedNode != nil {
+		t.dirtyCheckNeeded = false
+		t.checkDirty()
+	}
+}
+
 func (t *RequestTab) checkDirty() {
 	if t.LinkedNode == nil || t.LinkedNode.Request == nil {
 		t.IsDirty = false
 		return
 	}
 	req := t.LinkedNode.Request
+	if t.viewingExample() {
+		t.IsDirty = t.baseDirty(req)
+		return
+	}
 	if t.Method != req.Method {
 		t.IsDirty = true
 		return
@@ -774,7 +949,7 @@ func (t *RequestTab) checkDirty() {
 		t.IsDirty = true
 		return
 	}
-	if t.ReqEditor.Text() != req.Body {
+	if string(t.ReqEditor.Bytes()) != req.Body {
 		t.IsDirty = true
 		return
 	}
@@ -786,24 +961,15 @@ func (t *RequestTab) checkDirty() {
 		t.IsDirty = true
 		return
 	}
-	userHeaders := 0
+	var rows [][2]string
 	for _, h := range t.Headers {
 		if !h.IsGenerated && h.Key.Len() > 0 {
-			userHeaders++
+			rows = append(rows, [2]string{h.Key.Text(), h.Value.Text()})
 		}
 	}
-	if userHeaders != len(req.Headers) {
+	if headerRowsDiffer(rows, req) {
 		t.IsDirty = true
 		return
-	}
-	for _, h := range t.Headers {
-		if !h.IsGenerated && h.Key.Len() > 0 {
-			k := h.Key.Text()
-			if v, ok := req.Headers[k]; !ok || v != h.Value.Text() {
-				t.IsDirty = true
-				return
-			}
-		}
 	}
 	if t.formPartsDirty(req) || t.urlEncodedDirty(req) {
 		t.IsDirty = true
@@ -879,49 +1045,42 @@ func (t *RequestTab) SaveToCollection() *collections.ParsedCollection {
 		return nil
 	}
 	req := t.LinkedNode.Request
-	req.URL = t.URLInput.Text()
-	req.Method = t.Method
-	req.Body = t.ReqEditor.Text()
+	src := t.persistedFields()
+	req.URL = src.url
+	req.Method = src.method
+	req.Body = src.body
 	req.Name = t.Title
-	req.Headers = make(map[string]string, len(t.Headers))
-	rawArr := make([]map[string]string, 0, len(t.Headers))
-	for _, h := range t.Headers {
-		if h.IsGenerated {
+	req.Headers = make(map[string]string, len(src.headers))
+	rawArr := make([]map[string]string, 0, len(src.headers))
+	for _, h := range src.headers {
+		if h[0] == "" {
 			continue
 		}
-		k := h.Key.Text()
-		if k == "" {
-			continue
-		}
-		v := h.Value.Text()
-		req.Headers[k] = v
-		rawArr = append(rawArr, map[string]string{"key": k, "value": v})
+		req.Headers[h[0]] = h[1]
+		rawArr = append(rawArr, map[string]string{"key": h[0], "value": h[1]})
 	}
 	if data, err := json.Marshal(rawArr); err == nil {
 		req.RawHeaders = data
 	} else {
 		req.RawHeaders = nil
 	}
-	req.BodyType = t.BodyType
-	req.BinaryPath = t.BinaryFilePath
+	req.BodyType = src.bodyType
+	req.BinaryPath = src.binaryPath
 	req.Auth = t.AuthModel()
 	req.Cookies = t.CookieModels()
 	req.FormParts = req.FormParts[:0]
-	for _, p := range t.FormParts {
-		k := p.Key.Text()
-		if k == "" {
+	for _, p := range src.formParts {
+		if p.Key == "" {
 			continue
 		}
-		fp := model.ParsedFormPart{Key: k, Value: p.Value.Text(), Kind: p.Kind, FilePath: p.FilePath, Disabled: p.Disabled}
-		req.FormParts = append(req.FormParts, fp)
+		req.FormParts = append(req.FormParts, p)
 	}
 	req.URLEncoded = req.URLEncoded[:0]
-	for _, p := range t.URLEncoded {
-		k := p.Key.Text()
-		if k == "" {
+	for _, p := range src.urlEncoded {
+		if p.Key == "" {
 			continue
 		}
-		req.URLEncoded = append(req.URLEncoded, model.ParsedKV{Key: k, Value: p.Value.Text(), Disabled: p.Disabled})
+		req.URLEncoded = append(req.URLEncoded, p)
 	}
 	t.IsDirty = false
 	return t.LinkedNode.Collection
@@ -957,6 +1116,137 @@ func (t *RequestTab) invalidateSearchCache() {
 	t.RespSearch.invalidate()
 }
 
+type requestFields struct {
+	method     string
+	url        string
+	body       string
+	binaryPath string
+	bodyType   model.BodyType
+	headers    [][2]string
+	formParts  []model.ParsedFormPart
+	urlEncoded []model.ParsedKV
+}
+
+func (t *RequestTab) viewingExample() bool { return t.ExampleSel >= 0 && t.BaseState.valid }
+
+func (t *RequestTab) persistedFields() requestFields {
+	if t.viewingExample() {
+		b := t.BaseState
+		return requestFields{
+			method: b.method, url: b.url, body: b.reqBody, binaryPath: b.binaryPath, bodyType: b.bodyType,
+			headers: b.headers, formParts: b.formParts, urlEncoded: b.urlEncoded,
+		}
+	}
+	f := requestFields{
+		method: t.Method, url: t.URLInput.Text(), body: t.ReqEditor.Text(),
+		binaryPath: t.BinaryFilePath, bodyType: t.BodyType,
+	}
+	for _, h := range t.Headers {
+		if !h.IsGenerated {
+			f.headers = append(f.headers, [2]string{h.Key.Text(), h.Value.Text()})
+		}
+	}
+	for _, p := range t.FormParts {
+		f.formParts = append(f.formParts, model.ParsedFormPart{Key: p.Key.Text(), Value: p.Value.Text(), Kind: p.Kind, FilePath: p.FilePath, Disabled: p.Disabled})
+	}
+	for _, p := range t.URLEncoded {
+		f.urlEncoded = append(f.urlEncoded, model.ParsedKV{Key: p.Key.Text(), Value: p.Value.Text(), Disabled: p.Disabled})
+	}
+	return f
+}
+
+func (t *RequestTab) baseDirty(req *model.ParsedRequest) bool {
+	b := t.BaseState
+	if b.method != req.Method || b.url != req.URL || b.reqBody != req.Body || b.bodyType != req.BodyType || b.binaryPath != req.BinaryPath {
+		return true
+	}
+	var rows [][2]string
+	for _, h := range b.headers {
+		if h[0] != "" {
+			rows = append(rows, h)
+		}
+	}
+	if headerRowsDiffer(rows, req) {
+		return true
+	}
+	var parts []model.ParsedFormPart
+	for _, p := range b.formParts {
+		if p.Key != "" {
+			parts = append(parts, p)
+		}
+	}
+	if len(parts) != len(req.FormParts) {
+		return true
+	}
+	for i, p := range parts {
+		if p != req.FormParts[i] {
+			return true
+		}
+	}
+	var kvs []model.ParsedKV
+	for _, p := range b.urlEncoded {
+		if p.Key != "" {
+			kvs = append(kvs, p)
+		}
+	}
+	if len(kvs) != len(req.URLEncoded) {
+		return true
+	}
+	for i, p := range kvs {
+		if p != req.URLEncoded[i] {
+			return true
+		}
+	}
+	return t.AuthModel() != req.Auth || t.cookiesDirty(req)
+}
+
+func headerRowsDiffer(rows [][2]string, req *model.ParsedRequest) bool {
+	saved := RequestHeaderRows(req)
+	if len(rows) != len(saved) {
+		return true
+	}
+	left := make(map[[2]string]int, len(saved))
+	for _, kv := range saved {
+		left[[2]string{kv.Key, kv.Value}]++
+	}
+	for _, r := range rows {
+		if left[r] == 0 {
+			return true
+		}
+		left[r]--
+	}
+	return false
+}
+
+func (t *RequestTab) requestFocus(gtx layout.Context, ed *widget.Editor) {
+	t.focusNext, t.focusFrames = ed, 1
+	gtx.Execute(key.FocusCmd{Tag: ed})
+	gtx.Execute(op.InvalidateCmd{})
+}
+
+func (t *RequestTab) pumpFocus(gtx layout.Context) {
+	if t.focusFrames <= 0 || t.focusNext == nil {
+		return
+	}
+	t.focusFrames--
+	if !gtx.Focused(t.focusNext) {
+		gtx.Execute(key.FocusCmd{Tag: t.focusNext})
+	}
+	if t.focusFrames == 0 {
+		t.focusNext = nil
+	}
+}
+
+func (t *RequestTab) suppressAuto(k string) {
+	if k == "" {
+		return
+	}
+	if t.suppressedAuto == nil {
+		t.suppressedAuto = map[string]bool{}
+	}
+	t.suppressedAuto[strings.ToLower(k)] = true
+}
+
 func (t *RequestTab) AddHeader(k, v string) {
 	h := &HeaderItem{IsGenerated: false}
 	h.Key.SetText(k)
@@ -973,6 +1263,60 @@ func (t *RequestTab) addSystemHeader(k, v string) {
 	h.Key.SetText(k)
 	h.Value.SetText(v)
 	t.Headers = append(t.Headers, h)
+}
+
+type actionButton struct {
+	label   string
+	bg      color.NRGBA
+	enabled bool
+	cancel  bool
+}
+
+func (t *RequestTab) actionButton() actionButton {
+	a := actionButton{label: "SEND", bg: theme.BtnPrimary, enabled: true}
+	if t.Method == MethodWS {
+		switch t.EnsureWS().State() {
+		case WSStateOpen:
+		case WSStateConnecting:
+			a.label, a.bg, a.cancel = "CANCEL", theme.Cancel, true
+		case WSStateClosing:
+			a.label, a.bg, a.enabled = "CLOSING", theme.Border, false
+		default:
+			a.label = "CONNECT"
+		}
+		return a
+	}
+	if t.RunOpen {
+		a.label, a.bg = t.runnerSendLabel()
+	}
+	return a
+}
+
+func (t *RequestTab) protocolName() string {
+	switch t.Method {
+	case MethodWS:
+		return "WS"
+	case MethodGraphQL:
+		return "GraphQL"
+	}
+	return "HTTP"
+}
+
+func (t *RequestTab) leaveProtocol(th *material.Theme) {
+	if t.viewingExample() {
+		t.applyExample(th, -1)
+	}
+	if t.Method != MethodWS || t.WS == nil {
+		return
+	}
+	if st := t.WS.State(); st != WSStateOpen && st != WSStateConnecting {
+		return
+	}
+	if t.WSHost.OnDisconnect != nil {
+		t.WSHost.OnDisconnect(t)
+		return
+	}
+	t.WSDisconnect()
 }
 
 func (t *RequestTab) UpdateSystemHeaders() {
@@ -1016,7 +1360,15 @@ func (t *RequestTab) UpdateSystemHeaders() {
 		}
 		sysHeaders["Content-Type"] = autoCT
 	}
+	if t.Method == MethodGraphQL {
+		sysHeaders["Content-Type"] = "application/json"
+	}
 
+	for sysK := range sysHeaders {
+		if t.suppressedAuto[strings.ToLower(sysK)] {
+			delete(sysHeaders, sysK)
+		}
+	}
 	for _, h := range t.Headers {
 		if !h.IsGenerated {
 			k := h.Key.Text()
@@ -1286,19 +1638,19 @@ func (t *RequestTab) handleURLWordJump(gtx layout.Context) {
 			continue
 		}
 		extend := ke.Modifiers.Contain(key.ModShift)
-		start, end := t.URLInput.Selection()
+		caret, anchor := t.URLInput.Selection()
 		text := t.URLInput.Text()
 		var newPos int
 		switch ke.Name {
 		case key.NameLeftArrow:
-			newPos = moveURLWord(text, end, -1)
+			newPos = moveURLWord(text, caret, -1)
 		case key.NameRightArrow:
-			newPos = moveURLWord(text, end, 1)
+			newPos = moveURLWord(text, caret, 1)
 		default:
 			continue
 		}
 		if extend {
-			t.URLInput.SetCaret(start, newPos)
+			t.URLInput.SetCaret(newPos, anchor)
 		} else {
 			t.URLInput.SetCaret(newPos, newPos)
 		}
@@ -1347,6 +1699,9 @@ func (t *RequestTab) handleURLWordDelete(gtx layout.Context) {
 
 func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Window, exp *explorer.Explorer, activeEnv map[string]string, isAppDragging bool, onSave func(), onCollectionDirty func(*collections.ParsedCollection)) layout.Dimensions {
 	t.window = win
+	visibleTab.Store(t)
+	t.pumpFocus(gtx)
+	t.kvRowExtraDp = kvRowExtraDp(gtx, th)
 
 	select {
 	case chunk := <-t.appendChan:
@@ -1383,7 +1738,9 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 		}
 		switch ev.(type) {
 		case widget.SubmitEvent:
-			t.URLSubmitted = true
+			if t.Method != MethodWS || t.WS == nil || t.WS.State() != WSStateOpen {
+				t.URLSubmitted = true
+			}
 		case widget.ChangeEvent:
 			t.dirtyCheckNeeded = true
 		}
@@ -1492,6 +1849,7 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 	for t.MethodBtn.Clicked(gtx) {
 		t.MethodListOpen = !t.MethodListOpen
 		t.ProtocolListOpen = false
+		t.methodMenu.capture(&t.MethodBtn)
 	}
 	for i := range t.MethodClickables {
 		for t.MethodClickables[i].Clicked(gtx) {
@@ -1507,9 +1865,13 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 	for t.ProtocolBtn.Clicked(gtx) {
 		t.ProtocolListOpen = !t.ProtocolListOpen
 		t.MethodListOpen = false
+		t.protocolMenu.capture(&t.ProtocolBtn)
 	}
 	for i := range t.ProtocolClickables {
 		for t.ProtocolClickables[i].Clicked(gtx) {
+			if protocols[i] != t.protocolName() {
+				t.leaveProtocol(th)
+			}
 			switch protocols[i] {
 			case "WS":
 				if t.Method != MethodWS {
@@ -1541,6 +1903,7 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 					t.Method = t.LastHTTPMethod
 				}
 			}
+			t.UpdateSystemHeaders()
 			t.ProtocolListOpen = false
 			t.dirtyCheckNeeded = true
 		}
@@ -1555,17 +1918,24 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 		case reqSubParams:
 			t.addParam("", "")
 			t.syncURLFromParams()
+			t.ParamsList.ScrollTo(len(t.Params) - 1)
+			t.requestFocus(gtx, &t.Params[len(t.Params)-1].Key)
 		case reqSubCookies:
 			t.addCookie("", "")
+			t.CookiesList.ScrollTo(len(t.Cookies) - 1)
+			t.requestFocus(gtx, &t.Cookies[len(t.Cookies)-1].Key)
 		default:
 			t.AddHeader("", "")
+			t.HeadersList.ScrollTo(len(t.Headers) - 1)
+			t.requestFocus(gtx, &t.Headers[len(t.Headers)-1].Key)
 		}
 		t.HeadersExpanded = true
 		t.FitHeaders = true
 		t.dirtyCheckNeeded = true
 	}
 
-	for t.ViewGeneratedBtn.Clicked(gtx) {
+	headersToggle := paneLabelClicked(gtx, &t.HeadersLabel)
+	for t.ViewGeneratedBtn.Clicked(gtx) || takeFlag(&headersToggle) {
 		t.HeadersExpanded = !t.HeadersExpanded
 		t.reqHugPending = true
 		t.layoutSaveNeeded = true
@@ -1575,6 +1945,9 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 
 	for i := 0; i < len(t.Headers); i++ {
 		if t.Headers[i].DelBtn.Clicked(gtx) {
+			if t.Headers[i].IsGenerated {
+				t.suppressAuto(t.Headers[i].LastAutoKey)
+			}
 			t.Headers = append(t.Headers[:i], t.Headers[i+1:]...)
 			i--
 			t.dirtyCheckNeeded = true
@@ -1652,7 +2025,11 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 
 	if t.dirtyCheckNeeded && t.LinkedNode != nil {
 		t.dirtyCheckNeeded = false
+		was := t.IsDirty
 		t.checkDirty()
+		if was != t.IsDirty {
+			gtx.Execute(op.InvalidateCmd{})
+		}
 	}
 
 	visibleHeaders := t.visibleHeadersBuf[:0]
@@ -1666,6 +2043,7 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 			}
 			if _, ok := ev.(widget.ChangeEvent); ok {
 				t.dirtyCheckNeeded = true
+				h.adoptIfEdited()
 			}
 		}
 		for {
@@ -1675,6 +2053,7 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 			}
 			if _, ok := ev.(widget.ChangeEvent); ok {
 				t.dirtyCheckNeeded = true
+				h.adoptIfEdited()
 			}
 		}
 		if t.HeadersExpanded {
@@ -1726,6 +2105,12 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 		for t.MultipleBtn.Clicked(gtx) {
 			t.RunOpen = true
 			win.Invalidate()
+		}
+		for r.ConfigBtn.Clicked(gtx) {
+			r.showConfig = true
+		}
+		for r.ResultsBtn.Clicked(gtx) {
+			r.showConfig = false
 		}
 		for r.AddVarBtn.Clicked(gtx) {
 			r.addVar()
@@ -1792,6 +2177,12 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 	layoutSwitched := t.prevStackedInit && stacked != t.prevStacked
 	t.prevStackedInit = true
 	t.prevStacked = stacked
+	if t.RespSearch.Open && !t.respViewerShown() {
+		t.RespSearch.Close(t.RespEditor)
+	}
+	if t.ReqSearch.Open && (t.ReqBodyCollapsed || t.BodyType != model.BodyRaw || t.Method == MethodWS || t.Method == MethodGraphQL) {
+		t.ReqSearch.Close(&t.ReqEditor)
+	}
 	if layoutSwitched {
 		t.splitPaneRec = 0
 		t.splitRespRec = 0
@@ -1859,8 +2250,10 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 		}
 	}
 
+	reqToggle := paneLabelClicked(gtx, &t.ReqLabel)
+	respToggle := paneLabelClicked(gtx, &t.RespLabel)
 	if t.Method != MethodWS && t.Method != MethodGraphQL {
-		for t.ReqCollapseBtn.Clicked(gtx) {
+		for t.ReqCollapseBtn.Clicked(gtx) || takeFlag(&reqToggle) {
 			t.ReqBodyCollapsed = !t.ReqBodyCollapsed
 			t.layoutSaveNeeded = true
 			if stacked && flexExtent > 0 {
@@ -1883,7 +2276,7 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 			}
 			win.Invalidate()
 		}
-		for t.RespCollapseBtn.Clicked(gtx) {
+		for t.RespCollapseBtn.Clicked(gtx) || takeFlag(&respToggle) {
 			t.RespBodyCollapsed = !t.RespBodyCollapsed
 			t.layoutSaveNeeded = true
 			if stacked && flexExtent > 0 {
@@ -2187,51 +2580,36 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 						gtx.Constraints.Min.Y = btnH
 						gtx.Constraints.Max.Y = btnH
-						return layout.Stack{Alignment: layout.NW}.Layout(gtx,
-							layout.Stacked(func(gtx layout.Context) layout.Dimensions {
-								if !t.ProtocolListOpen {
-									return layout.Dimensions{}
+						protoLabel := "HTTP"
+						switch t.Method {
+						case MethodWS:
+							protoLabel = "WS"
+						case MethodGraphQL:
+							protoLabel = "GraphQL"
+						}
+						dims := layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+							gtx.Constraints.Min.Y = 0
+							btn := widgets.MonoButton(th, &t.ProtocolBtn, protoLabel)
+							btn.Background = theme.BgSecondary
+							btn.Color = th.Fg
+							btn.TextSize = unit.Sp(12)
+							btn.CornerRadius = unit.Dp(0)
+							btn.Inset = layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(7), Left: unit.Dp(8), Right: unit.Dp(8)}
+							return handCursor(gtx, btn.Layout(gtx))
+						})
+						if t.ProtocolListOpen {
+							items := make([]widgets.MenuItem, len(protocols))
+							for i, p := range protocols {
+								items[i] = widgets.MenuItem{
+									Label:   p,
+									Click:   &t.ProtocolClickables[i],
+									Checked: p == protoLabel,
+									Mono:    true,
 								}
-								items := make([]widgets.MenuItem, len(protocols))
-								curProto := "HTTP"
-								switch t.Method {
-								case MethodWS:
-									curProto = "WS"
-								case MethodGraphQL:
-									curProto = "GraphQL"
-								}
-								for i, p := range protocols {
-									items[i] = widgets.MenuItem{
-										Label:   p,
-										Click:   &t.ProtocolClickables[i],
-										Checked: p == curProto,
-										Mono:    true,
-									}
-								}
-								anchor := widgets.MenuAnchor{Pt: image.Pt(0, gtx.Dp(unit.Dp(32)))}
-								widgets.DeferMenuAt(gtx, th, &t.ProtocolListOpen, anchor, 120, items)
-								return layout.Dimensions{}
-							}),
-							layout.Stacked(func(gtx layout.Context) layout.Dimensions {
-								return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-									gtx.Constraints.Min.Y = 0
-									protoLabel := "HTTP"
-									switch t.Method {
-									case MethodWS:
-										protoLabel = "WS"
-									case MethodGraphQL:
-										protoLabel = "GraphQL"
-									}
-									btn := widgets.MonoButton(th, &t.ProtocolBtn, protoLabel)
-									btn.Background = theme.BgSecondary
-									btn.Color = th.Fg
-									btn.TextSize = unit.Sp(12)
-									btn.CornerRadius = unit.Dp(0)
-									btn.Inset = layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(7), Left: unit.Dp(8), Right: unit.Dp(8)}
-									return btn.Layout(gtx)
-								})
-							}),
-						)
+							}
+							deferPlacedMenu(gtx, th, &t.ProtocolListOpen, t.protocolMenu, image.Pt(dims.Size.X, btnH), false, 120, items)
+						}
+						return dims
 					}),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 						if t.Method == MethodWS || t.Method == MethodGraphQL {
@@ -2245,42 +2623,34 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 						}
 						gtx.Constraints.Min.Y = btnH
 						gtx.Constraints.Max.Y = btnH
-						return layout.Stack{Alignment: layout.NW}.Layout(gtx,
-							layout.Stacked(func(gtx layout.Context) layout.Dimensions {
-								if !t.MethodListOpen {
-									return layout.Dimensions{}
+						dims := layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+							gtx.Constraints.Min.Y = 0
+							btn := widgets.MonoButton(th, &t.MethodBtn, t.Method)
+							btn.Background = theme.BgSecondary
+							btn.Color = theme.MethodColor(t.Method)
+							btn.TextSize = unit.Sp(12)
+							btn.CornerRadius = unit.Dp(0)
+							btn.Inset = layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(7), Left: unit.Dp(8), Right: unit.Dp(8)}
+							minW := widgets.MeasureTextWidthCached(gtx, th, btn.TextSize, widgets.MonoFont, methodMinWidthRef) + gtx.Dp(unit.Dp(16))
+							if gtx.Constraints.Min.X < minW {
+								gtx.Constraints.Min.X = minW
+							}
+							return handCursor(gtx, btn.Layout(gtx))
+						})
+						if t.MethodListOpen {
+							items := make([]widgets.MenuItem, len(methods))
+							for i, m := range methods {
+								items[i] = widgets.MenuItem{
+									Label:    m,
+									Click:    &t.MethodClickables[i],
+									Checked:  m == t.Method,
+									Mono:     true,
+									LabelCol: theme.MethodColor(m),
 								}
-								items := make([]widgets.MenuItem, len(methods))
-								for i, m := range methods {
-									items[i] = widgets.MenuItem{
-										Label:    m,
-										Click:    &t.MethodClickables[i],
-										Checked:  m == t.Method,
-										Mono:     true,
-										LabelCol: theme.MethodColor(m),
-									}
-								}
-								anchor := widgets.MenuAnchor{Pt: image.Pt(0, gtx.Dp(unit.Dp(32)))}
-								widgets.DeferMenuAt(gtx, th, &t.MethodListOpen, anchor, 120, items)
-								return layout.Dimensions{}
-							}),
-							layout.Stacked(func(gtx layout.Context) layout.Dimensions {
-								return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-									gtx.Constraints.Min.Y = 0
-									btn := widgets.MonoButton(th, &t.MethodBtn, t.Method)
-									btn.Background = theme.BgSecondary
-									btn.Color = theme.MethodColor(t.Method)
-									btn.TextSize = unit.Sp(12)
-									btn.CornerRadius = unit.Dp(0)
-									btn.Inset = layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(7), Left: unit.Dp(8), Right: unit.Dp(8)}
-									minW := widgets.MeasureTextWidthCached(gtx, th, btn.TextSize, widgets.MonoFont, methodMinWidthRef) + gtx.Dp(unit.Dp(16))
-									if gtx.Constraints.Min.X < minW {
-										gtx.Constraints.Min.X = minW
-									}
-									return btn.Layout(gtx)
-								})
-							}),
-						)
+							}
+							deferPlacedMenu(gtx, th, &t.MethodListOpen, t.methodMenu, image.Pt(dims.Size.X, btnH), false, 120, items)
+						}
+						return dims
 					}),
 					layout.Rigid(layout.Spacer{Width: unit.Dp(4)}.Layout),
 					layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
@@ -2314,42 +2684,38 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 						if actionBtnW < btnMinW {
 							actionBtnW = btnMinW
 						}
-						if t.isRequesting {
+						act := t.actionButton()
+						if t.isRequesting || act.cancel {
 							gtx.Constraints.Min.X = actionBtnW
 							gtx.Constraints.Max.X = actionBtnW
-							return t.CancelBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+							paint.FillShape(gtx.Ops, theme.Cancel, clip.Rect{Max: image.Pt(actionBtnW, btnH)}.Op())
+							return material.Clickable(gtx, &t.CancelBtn, func(gtx layout.Context) layout.Dimensions {
 								pointer.CursorPointer.Add(gtx.Ops)
-								macro := op.Record(gtx.Ops)
-								dims := layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+								return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 									lbl := material.Label(th, unit.Sp(12), "CANCEL")
 									lbl.Color = theme.DangerFg
 									return lbl.Layout(gtx)
 								})
-								call := macro.Stop()
-								rr := clip.UniformRRect(image.Rectangle{Max: dims.Size}, gtx.Dp(unit.Dp(4)))
-								paint.FillShape(gtx.Ops, theme.Cancel, rr.Op(gtx.Ops))
-								call.Add(gtx.Ops)
-								return dims
 							})
 						}
 
-						bgColor := theme.BtnPrimary
+						bgColor := act.bg
 						sendFg := theme.BtnPrimaryFg
-						sendLabel := "SEND"
-						if t.RunOpen {
-							sendLabel, bgColor = t.runnerSendLabel()
+						sendLabel := act.label
+						if !act.enabled {
+							sendFg = theme.FgDim
 						}
 						cornerR := 0
 						gtx.Constraints.Min.X = actionBtnW
 
-						if t.RunOpen {
-							runnerBtnW := sendLabelW + 2*gtx.Dp(unit.Dp(14))
+						if t.RunOpen || t.Method == MethodWS {
+							t.SendMenuOpen = false
+							runnerBtnW := actionBtnW
 							gtx.Constraints.Min.X = runnerBtnW
 							gtx.Constraints.Max.X = runnerBtnW
-							return t.SendBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-								pointer.CursorPointer.Add(gtx.Ops)
+							paint.FillShape(gtx.Ops, bgColor, clip.Rect{Max: image.Pt(runnerBtnW, btnH)}.Op())
+							label := func(gtx layout.Context) layout.Dimensions {
 								sz := image.Pt(runnerBtnW, btnH)
-								paint.FillShape(gtx.Ops, bgColor, clip.UniformRRect(image.Rectangle{Max: sz}, cornerR).Op(gtx.Ops))
 								layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 									lbl := material.Label(th, unit.Sp(12), sendLabel)
 									lbl.Color = sendFg
@@ -2358,6 +2724,13 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 									return lbl.Layout(gtx)
 								})
 								return layout.Dimensions{Size: sz}
+							}
+							if !act.enabled {
+								return t.SendBtn.Layout(gtx, label)
+							}
+							return material.Clickable(gtx, &t.SendBtn, func(gtx layout.Context) layout.Dimensions {
+								pointer.CursorPointer.Add(gtx.Ops)
+								return label(gtx)
 							})
 						}
 
@@ -2377,15 +2750,11 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 								})
 							}),
 							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-								h := gtx.Dp(unit.Dp(20))
-								w := gtx.Dp(unit.Dp(1))
-								paint.FillShape(gtx.Ops, theme.DividerLight, clip.Rect{Max: image.Pt(w, h)}.Op())
-								return layout.Dimensions{Size: image.Pt(w, h)}
-							}),
-							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 								return material.Clickable(gtx, &t.SendMenuBtn, func(gtx layout.Context) layout.Dimensions {
 									pointer.CursorPointer.Add(gtx.Ops)
-									return layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(4), Left: unit.Dp(0), Right: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+									line := gtx.Dp(unit.Dp(1))
+									paint.FillShape(gtx.Ops, theme.DividerLight, clip.Rect{Min: image.Pt(0, gtx.Dp(unit.Dp(4))), Max: image.Pt(line, gtx.Dp(unit.Dp(24)))}.Op())
+									return layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(4), Left: unit.Dp(3), Right: unit.Dp(2)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 										is := gtx.Dp(unit.Dp(20))
 										gtx.Constraints.Min = image.Point{X: is, Y: is}
 										gtx.Constraints.Max = gtx.Constraints.Min
@@ -2455,7 +2824,17 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 									}
 									headersRowAt := func(gtx layout.Context, vInset unit.Dp) layout.Dimensions {
 										return layout.Inset{Top: vInset, Bottom: vInset}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-											children := t.reqTabsChildren(gtx, th)
+											btnsW := gtx.Dp(unit.Dp(28))
+											if t.ReqSubTab != reqSubAuth {
+												btnsW *= 2
+											}
+											tabsMax := max(gtx.Constraints.Max.X-btnsW, 0)
+											children := []layout.FlexChild{
+												layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+													gtx.Constraints.Max.X = tabsMax
+													return t.layoutReqTabs(gtx, th)
+												}),
+											}
 											children = append(children,
 												layout.Flexed(1, layout.Spacer{Width: unit.Dp(1)}.Layout),
 												layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -2475,6 +2854,7 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 									kvBody := func(gtx layout.Context) layout.Dimensions {
 										bdr := gtx.Dp(unit.Dp(1))
 										sz := gtx.Constraints.Max
+										defer clip.Rect{Max: sz}.Push(gtx.Ops).Pop()
 										paint.FillShape(gtx.Ops, theme.Border, clip.Rect{Max: sz}.Op())
 										inner := image.Rect(bdr, 0, sz.X-bdr, sz.Y-bdr)
 										paint.FillShape(gtx.Ops, widgets.KVSurface(), clip.Rect(inner).Op())
@@ -2489,13 +2869,26 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 											return layout.Dimensions{Size: gtx.Constraints.Min}
 										}
 										minKey := widgets.KVKeysMinWidth(gtx, th, &t.KeyWidths, len(activeKV), func(i int) *widget.Editor { return &activeKV[i].Key })
+										anyDrag := false
+										for _, h := range activeKV {
+											widgets.KVRowDragPrepass(gtx, t.kvRowW, minKey, &t.HeaderKeyW, &h.SplitDrag, &h.splitLastX, &t.HeaderKeyBelowMin)
+											if h.SplitDrag.Dragging() {
+												anyDrag = true
+											}
+										}
 										return layout.UniformInset(unit.Dp(2)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 											return widgets.VScrollList(gtx, th, kvList, len(activeKV), func(gtx layout.Context, i int) layout.Dimensions {
 												h := activeKV[i]
 												return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 													layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 														return layout.Inset{Top: unit.Dp(1), Bottom: unit.Dp(0), Left: unit.Dp(1), Right: unit.Dp(1)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-															return widgets.KVRow(gtx, th, &h.Key, &h.Value, &h.DelBtn, &t.HeaderKeyW, &h.SplitDrag, &h.splitLastX, &t.HeaderKeyBelowMin, minKey, activeEnv, &h.RowHover, &h.RowFade)
+															t.kvRowW = gtx.Constraints.Max.X
+															lineExtend := gtx.Dp(unit.Dp(2))
+															if i >= len(activeKV)-1 {
+																lineExtend = 0
+															}
+															return widgets.KVRow(gtx, th, &h.Key, &h.Value, &h.DelBtn, &t.HeaderKeyW, &h.SplitDrag, &h.splitLastX, &t.HeaderKeyBelowMin, minKey, activeEnv, &h.RowHover, &h.RowFade,
+																widgets.KVRowLine{Extend: lineExtend, Active: anyDrag})
 														})
 													}),
 													layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -2537,10 +2930,12 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 										macro := op.Record(gtx.Ops)
 										dims := layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(inner,
 											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-												return layout.Inset{Left: unit.Dp(9)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-													lbl := widgets.MonoLabel(th, unit.Sp(12), "Request")
-													lbl.Font.Weight = font.Bold
-													return lbl.Layout(gtx)
+												return paneToggleLabel(gtx, &t.ReqLabel, &t.ReqCollapseBtn, func(gtx layout.Context) layout.Dimensions {
+													return layout.Inset{Left: unit.Dp(9)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+														lbl := widgets.MonoLabel(th, unit.Sp(12), "Request")
+														lbl.Font.Weight = font.Bold
+														return lbl.Layout(gtx)
+													})
 												})
 											}),
 											layout.Flexed(1, layout.Spacer{Width: unit.Dp(1)}.Layout),
@@ -2548,22 +2943,25 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 												return t.layoutBodyTypeSelector(gtx, th)
 											}),
 											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-												if t.BodyType != model.BodyRaw {
+												if t.BodyType != model.BodyRaw || t.ReqBodyCollapsed {
 													return layout.Dimensions{}
 												}
-												return widgets.SquareBtn(gtx, &t.ReqWrapBtn, iconWrap, th)
+												return toggleSquareBtn(gtx, &t.ReqWrapBtn, iconWrap, th, t.ReqWrapEnabled)
+											}),
+											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+												if t.BodyType != model.BodyRaw || t.ReqBodyCollapsed {
+													return layout.Dimensions{}
+												}
+												return toggleSquareBtn(gtx, &t.ReqSearchBtn, widgets.IconSearch, th, t.ReqSearch.Open)
 											}),
 											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 												if t.BodyType != model.BodyRaw {
 													return layout.Dimensions{}
 												}
-												return widgets.SquareBtn(gtx, &t.ReqSearchBtn, widgets.IconSearch, th)
-											}),
-											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 												return widgets.SquareBtn(gtx, &t.ReqCopyBtn, iconCopy, th)
 											}),
 											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-												return collapseChevron(gtx, th, &t.ReqCollapseBtn, t.ReqBodyCollapsed)
+												return linkedChevron(gtx, th, &t.ReqCollapseBtn, &t.ReqLabel, t.ReqBodyCollapsed)
 											}),
 										)
 										call := macro.Stop()
@@ -2581,6 +2979,7 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 									editorBody := func(gtx layout.Context) layout.Dimensions {
 										bdr := gtx.Dp(unit.Dp(1))
 										sz := gtx.Constraints.Max
+										defer clip.Rect{Max: sz}.Push(gtx.Ops).Pop()
 										paint.FillShape(gtx.Ops, theme.Border, clip.Rect{Max: sz}.Op())
 										inner := image.Rect(bdr, 0, sz.X-bdr, sz.Y-bdr)
 										paint.FillShape(gtx.Ops, widgets.KVSurface(), clip.Rect(inner).Op())
@@ -2783,22 +3182,30 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 											fd := layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(inner,
 												layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 													gtx.Constraints.Min.Y = 0
-													return layout.Inset{Left: unit.Dp(9)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-														statusText := t.Status
-														if t.RunOpen {
-															statusText = t.runnerStatusText()
-														} else if t.isRequesting {
-															dl := t.downloadedBytes.Load()
-															if dl > 0 {
-																statusText = "Downloading... " + formatSize(dl)
+													status := func(gtx layout.Context) layout.Dimensions {
+														return layout.Inset{Left: unit.Dp(9)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+															statusText := t.Status
+															if t.RunOpen {
+																statusText = t.runnerStatusText()
+															} else if t.isRequesting {
+																dl := t.downloadedBytes.Load()
+																if dl > 0 {
+																	statusText = "Downloading... " + formatSize(dl)
+																}
 															}
-														}
-														lbl := widgets.MonoLabel(th, unit.Sp(12), statusText)
-														lbl.Font.Weight = font.Bold
-														lbl.MaxLines = 1
-														lbl.Truncator = "…"
-														return lbl.Layout(gtx)
-													})
+															lbl := widgets.MonoLabel(th, unit.Sp(12), statusText)
+															lbl.Font.Weight = font.Bold
+															lbl.MaxLines = 1
+															lbl.Truncator = "…"
+															return lbl.Layout(gtx)
+														})
+													}
+													if !stacked {
+														return status(gtx)
+													}
+													d := paneToggleLabel(gtx, &t.RespLabel, &t.RespCollapseBtn, status)
+													d.Size.X = gtx.Constraints.Max.X
+													return d
 												}),
 												layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 													if t.RunOpen {
@@ -2810,7 +3217,7 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 																btn := widgets.MonoButton(th, &t.OpenFileBtn, "Open")
 																btn.TextSize = unit.Sp(10)
 																btn.Inset = layout.Inset{Top: unit.Dp(3), Bottom: unit.Dp(3), Left: unit.Dp(8), Right: unit.Dp(8)}
-																return btn.Layout(gtx)
+																return handCursor(gtx, btn.Layout(gtx))
 															}),
 															layout.Rigid(layout.Spacer{Width: unit.Dp(4)}.Layout),
 															layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -2818,7 +3225,7 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 																btn.TextSize = unit.Sp(10)
 																btn.Background = theme.BgSecondary
 																btn.Inset = layout.Inset{Top: unit.Dp(3), Bottom: unit.Dp(3), Left: unit.Dp(8), Right: unit.Dp(8)}
-																return btn.Layout(gtx)
+																return handCursor(gtx, btn.Layout(gtx))
 															}),
 														)
 													}
@@ -2827,19 +3234,27 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 															if !isErrorStatus(t.Status) {
 																return layout.Dimensions{}
 															}
-															ic := widgets.IconExpandMore
-															if t.ErrDetailsOpen {
-																ic = widgets.IconExpandLess
+															if stacked && t.RespBodyCollapsed {
+																return layout.Dimensions{}
 															}
-															return widgets.SquareBtn(gtx, &t.ErrDetailsBtn, ic, th)
+															return toggleSquareBtn(gtx, &t.ErrDetailsBtn, errDetailsIcon(t.ErrDetailsOpen), th, t.ErrDetailsOpen)
 														}),
 														layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-															return widgets.SquareBtn(gtx, &t.SearchBtn, widgets.IconSearch, th)
+															if stacked && t.RespBodyCollapsed {
+																return layout.Dimensions{}
+															}
+															return toggleSquareBtn(gtx, &t.SearchBtn, widgets.IconSearch, th, t.RespSearch.Open)
 														}),
 														layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-															return widgets.SquareBtn(gtx, &t.WrapBtn, iconWrap, th)
+															if stacked && t.RespBodyCollapsed {
+																return layout.Dimensions{}
+															}
+															return toggleSquareBtn(gtx, &t.WrapBtn, iconWrap, th, t.WrapEnabled)
 														}),
 														layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+															if stacked && t.RespBodyCollapsed {
+																return layout.Dimensions{}
+															}
 															return widgets.SquareBtn(gtx, &t.CopyBtn, iconCopy, th)
 														}),
 													)
@@ -2848,7 +3263,7 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 													if !stacked {
 														return layout.Dimensions{}
 													}
-													return collapseChevron(gtx, th, &t.RespCollapseBtn, t.RespBodyCollapsed)
+													return linkedChevron(gtx, th, &t.RespCollapseBtn, &t.RespLabel, t.RespBodyCollapsed)
 												}),
 											)
 											call := macro.Stop()
@@ -2903,21 +3318,7 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 													)
 												}),
 												layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-													loaded := t.previewLoaded.Load()
-													if !t.PreviewEnabled || loaded == 0 || loaded >= t.respSize {
-														return layout.Dimensions{}
-													}
-													return layout.Inset{Top: unit.Dp(2), Bottom: unit.Dp(2)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-														return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-															remaining := t.respSize - loaded
-															label := "Load more (" + formatSize(remaining) + " remaining)"
-															btn := widgets.MonoButton(th, &t.LoadMoreBtn, label)
-															btn.TextSize = unit.Sp(11)
-															btn.Background = theme.BgLoadMore
-															btn.Inset = layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(4), Left: unit.Dp(12), Right: unit.Dp(12)}
-															return btn.Layout(gtx)
-														})
-													})
+													return t.layoutLoadMore(gtx, th)
 												}),
 											)
 										}),
@@ -2961,7 +3362,7 @@ func (t *RequestTab) layoutResponseBody(gtx layout.Context, th *material.Theme, 
 					btn := widgets.MonoButton(th, &t.ShowPreviewBtn, "Show in app")
 					btn.TextSize = unit.Sp(12)
 					btn.Inset = layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(6), Left: unit.Dp(16), Right: unit.Dp(16)}
-					return btn.Layout(gtx)
+					return handCursor(gtx, btn.Layout(gtx))
 				}),
 			)
 		})
@@ -2996,86 +3397,7 @@ func (t *RequestTab) layoutResponseBody(gtx layout.Context, th *material.Theme, 
 			return vs.Layout(gtx)
 		}),
 		layout.Stacked(func(gtx layout.Context) layout.Dimensions {
-			bounds := t.RespEditor.GetScrollBounds()
-			totalH := float32(bounds.Max.Y)
-			viewH := float32(gtx.Constraints.Max.Y)
-
-			if totalH <= viewH || totalH == 0 {
-				return layout.Dimensions{}
-			}
-
-			scrollY := float32(t.RespEditor.GetScrollY())
-			maxScroll := totalH - viewH
-			if maxScroll <= 0 {
-				maxScroll = 1
-			}
-
-			scrollFraction := scrollY / maxScroll
-			if scrollFraction < 0 {
-				scrollFraction = 0
-			}
-			if scrollFraction > 1 {
-				scrollFraction = 1
-			}
-
-			thumbH := viewH * (viewH / totalH)
-			if thumbH < 20 {
-				thumbH = 20
-			}
-
-			thumbY := scrollFraction * (viewH - thumbH)
-			trackWidth := float32(gtx.Dp(unit.Dp(10)))
-			thumbWidth := float32(gtx.Dp(unit.Dp(6)))
-
-			trackRect := image.Rect(
-				gtx.Constraints.Max.X-int(trackWidth), 0,
-				gtx.Constraints.Max.X, gtx.Constraints.Max.Y,
-			)
-
-			stack := clip.Rect(trackRect).Push(gtx.Ops)
-			for {
-				e, ok := t.ScrollDrag.Update(gtx.Metric, gtx.Source, gesture.Vertical)
-				if !ok {
-					break
-				}
-				switch e.Kind {
-				case pointer.Press:
-					t.ScrollDragY = e.Position.Y
-				case pointer.Drag:
-					delta := e.Position.Y - t.ScrollDragY
-					t.ScrollDragY = e.Position.Y
-					var contentDelta float32
-					if viewH > thumbH {
-						contentDelta = delta / (viewH - thumbH) * maxScroll
-					}
-					scrollY += contentDelta
-					newScrollY := int(scrollY)
-					if newScrollY < 0 {
-						newScrollY = 0
-					}
-					t.RespEditor.SetScrollY(newScrollY)
-					win.Invalidate()
-				}
-			}
-			pointer.CursorDefault.Add(gtx.Ops)
-			t.ScrollDrag.Add(gtx.Ops)
-			stack.Pop()
-
-			fade := t.RespEditor.ScrollbarFade()
-			if fade <= 0 {
-				return layout.Dimensions{}
-			}
-			col := theme.ScrollThumb
-			col.A = uint8(float32(col.A) * fade)
-			rect := image.Rect(
-				gtx.Constraints.Max.X-int(thumbWidth)-gtx.Dp(unit.Dp(2)),
-				int(thumbY),
-				gtx.Constraints.Max.X-gtx.Dp(unit.Dp(2)),
-				int(thumbY+thumbH),
-			)
-			paint.FillShape(gtx.Ops, col, clip.UniformRRect(rect, gtx.Dp(unit.Dp(3))).Op(gtx.Ops))
-
-			return layout.Dimensions{}
+			return layoutVScrollbar(gtx, win, &t.RespEditor.textCore, &t.ScrollDrag, &t.ScrollDragY)
 		}),
 		layout.Stacked(func(gtx layout.Context) layout.Dimensions {
 			if t.WrapEnabled {
@@ -3090,6 +3412,26 @@ func (t *RequestTab) layoutResponseBody(gtx layout.Context, th *material.Theme, 
 }
 
 func isErrorStatus(s string) bool { return strings.HasPrefix(s, "Error: ") }
+
+func errDetailsIcon(bool) *widget.Icon { return iconErrDetails }
+
+func (t *RequestTab) layoutLoadMore(gtx layout.Context, th *material.Theme) layout.Dimensions {
+	loaded := t.previewLoaded.Load()
+	if t.RunOpen || !t.PreviewEnabled || loaded == 0 || loaded >= t.respSize {
+		return layout.Dimensions{}
+	}
+	return layout.Inset{Top: unit.Dp(2), Bottom: unit.Dp(2)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			remaining := t.respSize - loaded
+			label := "Load more (" + formatSize(remaining) + " remaining)"
+			btn := widgets.MonoButton(th, &t.LoadMoreBtn, label)
+			btn.TextSize = unit.Sp(11)
+			btn.Background = theme.BgLoadMore
+			btn.Inset = layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(4), Left: unit.Dp(12), Right: unit.Dp(12)}
+			return handCursor(gtx, btn.Layout(gtx))
+		})
+	})
+}
 
 // layoutErrorDetails spells out the error the status line can only show one
 // truncated line of.
@@ -3111,7 +3453,7 @@ func (t *RequestTab) layoutErrorDetails(gtx layout.Context, th *material.Theme) 
 				btn := widgets.FilledButton(th, &t.ErrCopyBtn, "Copy", theme.Border, th.Fg)
 				btn.TextSize = unit.Sp(10)
 				btn.Inset = layout.Inset{Top: unit.Dp(3), Bottom: unit.Dp(3), Left: unit.Dp(8), Right: unit.Dp(8)}
-				return btn.Layout(gtx)
+				return handCursor(gtx, btn.Layout(gtx))
 			}),
 		)
 	})
@@ -3151,70 +3493,65 @@ func (t *RequestTab) layoutOversizeBanner(gtx layout.Context, th *material.Theme
 					btn := widgets.PrimaryButton(th, &t.LoadFromFileBtn, "Load from file…")
 					btn.TextSize = unit.Sp(11)
 					btn.Inset = layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(4), Left: unit.Dp(8), Right: unit.Dp(8)}
-					return btn.Layout(gtx)
+					return handCursor(gtx, btn.Layout(gtx))
 				}),
 				layout.Rigid(layout.Spacer{Width: unit.Dp(4)}.Layout),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					btn := widgets.FilledButton(th, &t.DismissOversizeBtn, "Dismiss", theme.Border, th.Fg)
 					btn.TextSize = unit.Sp(11)
 					btn.Inset = layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(4), Left: unit.Dp(8), Right: unit.Dp(8)}
-					return btn.Layout(gtx)
+					return handCursor(gtx, btn.Layout(gtx))
 				}),
 			)
 		})
 		call := macro.Stop()
 
 		paint.FillShape(gtx.Ops, bg, clip.Rect{Max: image.Pt(gtx.Constraints.Max.X, dim.Size.Y)}.Op())
+		swallowPresses(gtx, &t.ReqEditor.oversizeMsg, image.Pt(gtx.Constraints.Max.X, dim.Size.Y))
 		call.Add(gtx.Ops)
 		return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, dim.Size.Y)}
 	})
 }
 
 func (t *RequestTab) layoutReqHScrollbar(gtx layout.Context, win *app.Window) layout.Dimensions {
-	return layoutHScrollbar(gtx, win, t.ReqEditor.GetMaxLineWidth(), t.ReqEditor.GetScrollX(), &t.ReqHScrollDrag, &t.ReqHScrollDragX, t.ReqEditor.ScrollbarFade(), func(x int) {
-		t.ReqEditor.SetScrollX(x)
-	})
+	return layoutHScrollbar(gtx, win, &t.ReqEditor.textCore, &t.ReqHScrollDrag, &t.ReqHScrollDragX)
 }
 
 func (t *RequestTab) layoutRespHScrollbar(gtx layout.Context, win *app.Window) layout.Dimensions {
-	return layoutHScrollbar(gtx, win, t.RespEditor.GetMaxLineWidth(), t.RespEditor.GetScrollX(), &t.HScrollDrag, &t.HScrollDragX, t.RespEditor.ScrollbarFade(), func(x int) {
-		t.RespEditor.SetScrollX(x)
-	})
+	return layoutHScrollbar(gtx, win, &t.RespEditor.textCore, &t.HScrollDrag, &t.HScrollDragX)
 }
 
-func layoutHScrollbar(gtx layout.Context, win *app.Window, totalW int, currentX int, drag *gesture.Drag, dragOriginX *float32, fade float32, setX func(int)) layout.Dimensions {
-	viewW := float32(gtx.Constraints.Max.X)
-	totalWf := float32(totalW)
-	if totalWf <= viewW || totalWf == 0 {
+func (t *RequestTab) layoutReqScrollbar(gtx layout.Context, win *app.Window) layout.Dimensions {
+	return layoutVScrollbar(gtx, win, &t.ReqEditor.textCore, &t.ReqScrollDrag, &t.ReqScrollDragY)
+}
+
+func layoutHScrollbar(gtx layout.Context, win *app.Window, v *textCore, drag *gesture.Drag, dragOriginX *float32) layout.Dimensions {
+	boxW := float32(gtx.Constraints.Max.X)
+	viewW := boxW
+	if v.layoutInnerW > 0 && float32(v.layoutInnerW) < boxW {
+		viewW = float32(v.layoutInnerW)
+	}
+	totalW := float32(v.GetMaxLineWidth())
+	if totalW <= viewW || totalW == 0 {
 		return layout.Dimensions{}
 	}
-	maxScroll := totalWf - viewW
-	if maxScroll <= 0 {
-		maxScroll = 1
+	trackW := boxW
+	if v.vScrollable(gtx.Constraints.Max.Y) {
+		trackW -= float32(gtx.Dp(unit.Dp(10)))
 	}
-	scrollX := float32(currentX)
-	scrollFraction := scrollX / maxScroll
-	if scrollFraction < 0 {
-		scrollFraction = 0
+	maxScroll := totalW - viewW
+	scrollX := float32(v.GetScrollX())
+	scrollFraction := min(max(scrollX/maxScroll, 0), 1)
+	thumbW := max(trackW*(viewW/totalW), float32(gtx.Dp(unit.Dp(20))))
+	if thumbW > trackW {
+		thumbW = trackW
 	}
-	if scrollFraction > 1 {
-		scrollFraction = 1
-	}
-	thumbW := viewW * (viewW / totalWf)
-	if thumbW < 20 {
-		thumbW = 20
-	}
-	thumbX := scrollFraction * (viewW - thumbW)
+	thumbX := scrollFraction * (trackW - thumbW)
+	trackH := gtx.Dp(unit.Dp(10))
+	thumbH := gtx.Dp(unit.Dp(6))
 
-	trackHeight := float32(gtx.Dp(unit.Dp(10)))
-	thumbHeight := float32(gtx.Dp(unit.Dp(6)))
-
-	trackRect := image.Rect(
-		0, gtx.Constraints.Max.Y-int(trackHeight),
-		gtx.Constraints.Max.X, gtx.Constraints.Max.Y,
-	)
-
-	stack := clip.Rect(trackRect).Push(gtx.Ops)
+	grab := image.Rect(int(thumbX), gtx.Constraints.Max.Y-trackH, int(thumbX+thumbW)+1, gtx.Constraints.Max.Y)
+	stack := clip.Rect(grab).Push(gtx.Ops)
 	for {
 		e, ok := drag.Update(gtx.Metric, gtx.Source, gesture.Horizontal)
 		if !ok {
@@ -3226,19 +3563,10 @@ func layoutHScrollbar(gtx layout.Context, win *app.Window, totalW int, currentX 
 		case pointer.Drag:
 			delta := e.Position.X - *dragOriginX
 			*dragOriginX = e.Position.X
-			var contentDelta float32
-			if viewW > thumbW {
-				contentDelta = delta / (viewW - thumbW) * maxScroll
+			if trackW > thumbW {
+				scrollX += delta / (trackW - thumbW) * maxScroll
 			}
-			scrollX += contentDelta
-			newScrollX := int(scrollX)
-			if newScrollX < 0 {
-				newScrollX = 0
-			}
-			if float32(newScrollX) > maxScroll {
-				newScrollX = int(maxScroll)
-			}
-			setX(newScrollX)
+			v.SetScrollX(int(min(max(scrollX, 0), maxScroll)))
 			win.Invalidate()
 		}
 	}
@@ -3246,6 +3574,7 @@ func layoutHScrollbar(gtx layout.Context, win *app.Window, totalW int, currentX 
 	drag.Add(gtx.Ops)
 	stack.Pop()
 
+	fade := v.ScrollbarFade()
 	if fade <= 0 {
 		return layout.Dimensions{}
 	}
@@ -3253,95 +3582,77 @@ func layoutHScrollbar(gtx layout.Context, win *app.Window, totalW int, currentX 
 	col.A = uint8(float32(col.A) * fade)
 	rect := image.Rect(
 		int(thumbX),
-		gtx.Constraints.Max.Y-int(thumbHeight)-gtx.Dp(unit.Dp(2)),
+		gtx.Constraints.Max.Y-thumbH-gtx.Dp(unit.Dp(2)),
 		int(thumbX+thumbW),
 		gtx.Constraints.Max.Y-gtx.Dp(unit.Dp(2)),
 	)
 	paint.FillShape(gtx.Ops, col, clip.UniformRRect(rect, gtx.Dp(unit.Dp(3))).Op(gtx.Ops))
-
 	return layout.Dimensions{}
 }
 
-func (t *RequestTab) layoutReqScrollbar(gtx layout.Context, win *app.Window) layout.Dimensions {
-	bounds := t.ReqEditor.GetScrollBounds()
-	totalH := float32(bounds.Max.Y)
-	viewH := float32(gtx.Constraints.Max.Y)
-
+func layoutVScrollbar(gtx layout.Context, win *app.Window, v *textCore, drag *gesture.Drag, dragY *float32) layout.Dimensions {
+	v.scrollbarFade.Update(gtx, v.scrollbarHover.Update(gtx.Source) || drag.Dragging(), scrollbarFadeDur)
+	totalH := float32(v.GetScrollBounds().Max.Y)
+	boxH := float32(gtx.Constraints.Max.Y)
+	viewH := boxH
+	if v.lastViewportH > 0 && float32(v.lastViewportH) < boxH {
+		viewH = float32(v.lastViewportH)
+	}
 	if totalH <= viewH || totalH == 0 {
 		return layout.Dimensions{}
 	}
-
-	scrollY := float32(t.ReqEditor.GetScrollY())
+	trackH := boxH
+	if v.hScrollable(gtx.Constraints.Max.X) {
+		trackH -= float32(gtx.Dp(unit.Dp(10)))
+	}
 	maxScroll := totalH - viewH
-	if maxScroll <= 0 {
-		maxScroll = 1
+	scrollY := float32(v.GetScrollY())
+	scrollFraction := min(max(scrollY/maxScroll, 0), 1)
+	thumbH := max(trackH*(viewH/totalH), float32(gtx.Dp(unit.Dp(20))))
+	if thumbH > trackH {
+		thumbH = trackH
 	}
+	thumbY := scrollFraction * (trackH - thumbH)
+	trackW := gtx.Dp(unit.Dp(10))
+	thumbW := gtx.Dp(unit.Dp(6))
 
-	scrollFraction := scrollY / maxScroll
-	if scrollFraction < 0 {
-		scrollFraction = 0
-	}
-	if scrollFraction > 1 {
-		scrollFraction = 1
-	}
-
-	thumbH := viewH * (viewH / totalH)
-	if thumbH < 20 {
-		thumbH = 20
-	}
-
-	thumbY := scrollFraction * (viewH - thumbH)
-	trackWidth := float32(gtx.Dp(unit.Dp(10)))
-	thumbWidth := float32(gtx.Dp(unit.Dp(6)))
-
-	trackRect := image.Rect(
-		gtx.Constraints.Max.X-int(trackWidth), 0,
-		gtx.Constraints.Max.X, gtx.Constraints.Max.Y,
-	)
-
-	stack := clip.Rect(trackRect).Push(gtx.Ops)
+	grab := image.Rect(gtx.Constraints.Max.X-trackW, int(thumbY), gtx.Constraints.Max.X, int(thumbY+thumbH)+1)
+	stack := clip.Rect(grab).Push(gtx.Ops)
 	for {
-		e, ok := t.ReqScrollDrag.Update(gtx.Metric, gtx.Source, gesture.Vertical)
+		e, ok := drag.Update(gtx.Metric, gtx.Source, gesture.Vertical)
 		if !ok {
 			break
 		}
 		switch e.Kind {
 		case pointer.Press:
-			t.ReqScrollDragY = e.Position.Y
+			*dragY = e.Position.Y
 		case pointer.Drag:
-			delta := e.Position.Y - t.ReqScrollDragY
-			t.ReqScrollDragY = e.Position.Y
-			var contentDelta float32
-			if viewH > thumbH {
-				contentDelta = delta / (viewH - thumbH) * maxScroll
+			delta := e.Position.Y - *dragY
+			*dragY = e.Position.Y
+			if trackH > thumbH {
+				scrollY += delta / (trackH - thumbH) * maxScroll
 			}
-			scrollY += contentDelta
-			newScrollY := int(scrollY)
-			if newScrollY < 0 {
-				newScrollY = 0
-			}
-			t.ReqEditor.SetScrollY(newScrollY)
+			v.SetScrollY(int(max(scrollY, 0)))
 			win.Invalidate()
 		}
 	}
 	pointer.CursorDefault.Add(gtx.Ops)
-	t.ReqScrollDrag.Add(gtx.Ops)
+	drag.Add(gtx.Ops)
 	stack.Pop()
 
-	fade := t.ReqEditor.ScrollbarFade()
+	fade := v.ScrollbarFade()
 	if fade <= 0 {
 		return layout.Dimensions{}
 	}
 	col := theme.ScrollThumb
 	col.A = uint8(float32(col.A) * fade)
 	rect := image.Rect(
-		gtx.Constraints.Max.X-int(thumbWidth)-gtx.Dp(unit.Dp(2)),
+		gtx.Constraints.Max.X-thumbW-gtx.Dp(unit.Dp(2)),
 		int(thumbY),
 		gtx.Constraints.Max.X-gtx.Dp(unit.Dp(2)),
 		int(thumbY+thumbH),
 	)
 	paint.FillShape(gtx.Ops, col, clip.UniformRRect(rect, gtx.Dp(unit.Dp(3))).Op(gtx.Ops))
-
 	return layout.Dimensions{}
 }
 

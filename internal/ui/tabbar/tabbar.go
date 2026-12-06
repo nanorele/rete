@@ -2,6 +2,7 @@ package tabbar
 
 import (
 	"image"
+	"image/color"
 	"strings"
 	"time"
 
@@ -27,6 +28,7 @@ type cachedTab struct {
 	title string
 	width int
 	ppdp  float32
+	ppsp  float32
 }
 
 type tabInfo struct {
@@ -71,18 +73,27 @@ func renderAddCell(th *material.Theme, clk *widget.Clickable, label string, sp u
 		gtx.Constraints.Max.Y = h
 		return layout.Stack{}.Layout(gtx,
 			layout.Expanded(func(gtx layout.Context) layout.Dimensions {
-				paint.FillShape(gtx.Ops, theme.BgDark, clip.Rect{Max: gtx.Constraints.Min}.Op())
+				bg := theme.BgDark
+				if clk.Hovered() {
+					bg = theme.BgHover
+				}
+				paint.FillShape(gtx.Ops, bg, clip.Rect{Max: gtx.Constraints.Min}.Op())
 				return layout.Dimensions{Size: gtx.Constraints.Min}
 			}),
 			layout.Stacked(func(gtx layout.Context) layout.Dimensions {
-				btn := widgets.FilledButton(th, clk, label, theme.BgDark, th.Fg)
-				btn.TextSize = sp
-				btn.CornerRadius = unit.Dp(0)
-				btn.Inset = layout.Inset{}
 				gtx.Constraints.Min = gtx.Constraints.Max
 				defer clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops).Pop()
 				pointer.CursorPointer.Add(gtx.Ops)
-				return btn.Layout(gtx)
+				return clk.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					gtx.Constraints.Min = gtx.Constraints.Max
+					return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						gtx.Constraints.Min = image.Point{}
+						lbl := material.Label(th, sp, label)
+						lbl.Color = th.Fg
+						lbl.MaxLines = 1
+						return lbl.Layout(gtx)
+					})
+				})
 			}),
 			layout.Expanded(func(gtx layout.Context) layout.Dimensions {
 				maxX := gtx.Constraints.Min.X
@@ -121,7 +132,7 @@ func renderIconCell(clk *widget.Clickable, ic *widget.Icon, w, h int, drawTop, d
 				gtx.Constraints.Min = gtx.Constraints.Max
 				defer clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops).Pop()
 				pointer.CursorPointer.Add(gtx.Ops)
-				return material.Clickable(gtx, clk, func(gtx layout.Context) layout.Dimensions {
+				return clk.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 					gtx.Constraints.Min = gtx.Constraints.Max
 					return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 						sz := gtx.Dp(unit.Dp(18))
@@ -159,6 +170,28 @@ func NewStrip() *Strip {
 
 func (s *Strip) Forget(tab *workspace.RequestTab) {
 	delete(s.widthCache, tab)
+}
+
+func layoutCloseGlyph(gtx layout.Context, dirty, hovered bool, fg color.NRGBA) layout.Dimensions {
+	box := gtx.Dp(unit.Dp(20))
+	size := image.Pt(box, box)
+	if hovered {
+		paint.FillShape(gtx.Ops, theme.Mix(theme.BgHover, theme.Fg, 0.14), clip.UniformRRect(image.Rectangle{Max: size}, gtx.Dp(unit.Dp(4))).Op(gtx.Ops))
+	}
+	if dirty && !hovered {
+		d := gtx.Dp(unit.Dp(8))
+		o := (box - d) / 2
+		paint.FillShape(gtx.Ops, fg, clip.Ellipse{Min: image.Pt(o, o), Max: image.Pt(o+d, o+d)}.Op(gtx.Ops))
+		return layout.Dimensions{Size: size}
+	}
+	ic := gtx.Dp(unit.Dp(16))
+	o := (box - ic) / 2
+	off := op.Offset(image.Pt(o, o)).Push(gtx.Ops)
+	igtx := gtx
+	igtx.Constraints = layout.Exact(image.Pt(ic, ic))
+	widgets.IconClose.Layout(igtx, fg)
+	off.Pop()
+	return layout.Dimensions{Size: size}
 }
 
 func measureTabWidth(gtx layout.Context, th *material.Theme, cleanTitle string) int {
@@ -211,9 +244,9 @@ func (s *Strip) Layout(
 		infos := s.infoBuf[:0]
 		for i, tab := range *tabs {
 			cache, ok := s.widthCache[tab]
-			if !ok || cache.title != tab.Title || cache.ppdp != gtx.Metric.PxPerDp {
+			if !ok || cache.title != tab.Title || cache.ppdp != gtx.Metric.PxPerDp || cache.ppsp != gtx.Metric.PxPerSp {
 				natW := measureTabWidth(gtx, th, tab.GetCleanTitle())
-				s.widthCache[tab] = cachedTab{title: tab.Title, width: natW, ppdp: gtx.Metric.PxPerDp}
+				s.widthCache[tab] = cachedTab{title: tab.Title, width: natW, ppdp: gtx.Metric.PxPerDp, ppsp: gtx.Metric.PxPerSp}
 				cache = s.widthCache[tab]
 			}
 			infos = append(infos, tabInfo{Idx: i, NatWidth: cache.width})
@@ -576,7 +609,7 @@ func (s *Strip) Layout(
 										layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 											gtx.Constraints.Min.Y = gtx.Constraints.Max.Y
 											gtx.Constraints.Min.X = gtx.Constraints.Max.X
-											return material.Clickable(gtx, &tab.TabBtn, func(gtx layout.Context) layout.Dimensions {
+											return tab.TabBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 												gtx.Constraints.Min = gtx.Constraints.Max
 												pointer.CursorPointer.Add(gtx.Ops)
 												return layout.W.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -585,11 +618,7 @@ func (s *Strip) Layout(
 														topPad, bottomPad = unit.Dp(3), unit.Dp(1)
 													}
 													return layout.Inset{Top: topPad, Bottom: bottomPad, Left: unit.Dp(10), Right: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-														cleanTitle := tab.GetCleanTitle()
-														if tab.IsDirty {
-															cleanTitle = "● " + cleanTitle
-														}
-														lbl := material.Label(th, unit.Sp(12), cleanTitle)
+														lbl := material.Label(th, unit.Sp(12), tab.GetCleanTitle())
 														lbl.Color = fgColor
 														lbl.MaxLines = 2
 														lbl.Truncator = "..."
@@ -602,14 +631,11 @@ func (s *Strip) Layout(
 											gtx.Constraints.Min.X = closeBtnWidth
 											gtx.Constraints.Max.X = closeBtnWidth
 											gtx.Constraints.Min.Y = gtx.Constraints.Max.Y
-											return material.Clickable(gtx, &tab.CloseBtn, func(gtx layout.Context) layout.Dimensions {
+											return tab.CloseBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 												gtx.Constraints.Min = gtx.Constraints.Max
 												pointer.CursorPointer.Add(gtx.Ops)
 												return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-													size := gtx.Dp(unit.Dp(16))
-													gtx.Constraints.Min = image.Point{X: size, Y: size}
-													gtx.Constraints.Max = gtx.Constraints.Min
-													return widgets.IconClose.Layout(gtx, fgColor)
+													return layoutCloseGlyph(gtx, tab.IsDirty, tab.CloseBtn.Hovered(), fgColor)
 												})
 											})
 										}),
@@ -668,9 +694,6 @@ func (s *Strip) Layout(
 				t = strings.ReplaceAll(t, "\n", " ")
 				if strings.TrimSpace(t) == "" {
 					t = "New request"
-				}
-				if dTab.IsDirty {
-					t = "● " + t
 				}
 				lbl := material.Label(th, unit.Sp(12), t)
 				lbl.Color = theme.Fg

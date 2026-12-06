@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/color"
 	"io"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/nanorele/gio/gesture"
 	"github.com/nanorele/gio/io/clipboard"
 	"github.com/nanorele/gio/io/event"
+	"github.com/nanorele/gio/io/key"
 	"github.com/nanorele/gio/io/pointer"
 	"github.com/nanorele/gio/layout"
 	"github.com/nanorele/gio/op"
@@ -40,30 +42,16 @@ func (t *RequestTab) layoutWSBody(gtx layout.Context, th *material.Theme, win *a
 	t.AttachWSWindow(win)
 	s := t.EnsureWS()
 	t.handleWSButtons(gtx)
+	s.syncView()
+	s.pollRowClicks(gtx)
 	s.refreshDetail()
 
-	for t.LayoutHorizBtn.Clicked(gtx) {
-		if t.LayoutMode == LayoutModeHoriz {
-			t.LayoutMode = LayoutModeAuto
-		} else {
-			t.LayoutMode = LayoutModeHoriz
-		}
-		win.Invalidate()
-	}
-	for t.LayoutVertBtn.Clicked(gtx) {
-		if t.LayoutMode == LayoutModeVert {
-			t.LayoutMode = LayoutModeAuto
-		} else {
-			t.LayoutMode = LayoutModeVert
-		}
-		win.Invalidate()
-	}
-
 	minPaneW := gtx.Dp(unit.Dp(280))
+	compMinW, msgsMinW := s.paneMinWidths(gtx, th)
 	var stacked bool
 	switch t.LayoutMode {
 	case LayoutModeHoriz:
-		stacked = false
+		stacked = gtx.Constraints.Max.X-gtx.Dp(unit.Dp(12)) < compMinW+msgsMinW
 	case LayoutModeVert:
 		stacked = true
 	default:
@@ -100,11 +88,13 @@ func (t *RequestTab) layoutWSBody(gtx layout.Context, th *material.Theme, win *a
 			flexExtent = float32(pool)
 		}
 		dragAxis = gesture.Horizontal
-		compMinPx = 0.2 * flexExtent
-		msgsMinPx = 0.2 * flexExtent
+		compMinPx = max(0.2*flexExtent, float32(compMinW))
+		msgsMinPx = max(0.2*flexExtent, float32(msgsMinW))
 	}
 
-	for s.ComposeCollapseBtn.Clicked(gtx) {
+	composeToggle := paneLabelClicked(gtx, &s.ComposeLabel)
+	messagesToggle := paneLabelClicked(gtx, &s.MessagesLabel)
+	for s.ComposeCollapseBtn.Clicked(gtx) || takeFlag(&composeToggle) {
 		s.ComposeCollapsed = !s.ComposeCollapsed
 		t.layoutSaveNeeded = true
 		if stacked && flexExtent > 0 {
@@ -123,7 +113,7 @@ func (t *RequestTab) layoutWSBody(gtx layout.Context, th *material.Theme, win *a
 		}
 		win.Invalidate()
 	}
-	for s.MessagesCollapseBtn.Clicked(gtx) {
+	for s.MessagesCollapseBtn.Clicked(gtx) || takeFlag(&messagesToggle) {
 		s.MessagesCollapsed = !s.MessagesCollapsed
 		t.layoutSaveNeeded = true
 		if stacked && flexExtent > 0 {
@@ -409,7 +399,9 @@ func (t *RequestTab) handleWSButtons(gtx layout.Context) {
 		s.ClearMessages()
 		s.Selected = -1
 	}
-	for s.OptionsBtn.Clicked(gtx) {
+	optionsToggle := paneLabelClicked(gtx, &s.OptionsLabel)
+	headersToggle := paneLabelClicked(gtx, &s.HeadersLabel)
+	for s.OptionsBtn.Clicked(gtx) || takeFlag(&optionsToggle) {
 		s.OptionsExpanded = !s.OptionsExpanded
 		t.layoutSaveNeeded = true
 	}
@@ -421,8 +413,9 @@ func (t *RequestTab) handleWSButtons(gtx layout.Context) {
 	for s.HeadersAddBtn.Clicked(gtx) {
 		s.HeadersCollapsed = false
 		t.AddHeader("", "")
+		t.requestFocus(gtx, &t.Headers[len(t.Headers)-1].Key)
 	}
-	for s.HeadersCollapseBtn.Clicked(gtx) {
+	for s.HeadersCollapseBtn.Clicked(gtx) || takeFlag(&headersToggle) {
 		s.HeadersCollapsed = !s.HeadersCollapsed
 		t.layoutSaveNeeded = true
 	}
@@ -451,6 +444,7 @@ func (t *RequestTab) handleWSButtons(gtx layout.Context) {
 	}
 	for s.OpcodeMenuBtn.Clicked(gtx) {
 		s.OpcodeMenuOpen = !s.OpcodeMenuOpen
+		s.opcodeMenu.capture(&s.OpcodeMenuBtn)
 	}
 	for s.OpcodeTextChoice.Clicked(gtx) {
 		s.OpcodeText = true
@@ -476,6 +470,7 @@ func (t *RequestTab) handleWSButtons(gtx layout.Context) {
 	}
 	for s.FilterMenuBtn.Clicked(gtx) {
 		s.FilterMenuOpen = !s.FilterMenuOpen
+		s.filterMenu.capture(&s.FilterMenuBtn)
 	}
 	for s.FilterPingBtn.Clicked(gtx) {
 		s.Filter.HidePing = !s.Filter.HidePing
@@ -490,8 +485,11 @@ func (t *RequestTab) handleWSButtons(gtx layout.Context) {
 	for s.DetailCopyBtn.Clicked(gtx) {
 		gtx.Execute(clipboard.WriteCmd{
 			Type: "application/text",
-			Data: io.NopCloser(strings.NewReader(s.DetailEditor.Text())),
+			Data: io.NopCloser(strings.NewReader(s.selectedDetailText())),
 		})
+	}
+	for s.DetailCloseBtn.Clicked(gtx) {
+		s.Selected = -1
 	}
 }
 
@@ -539,7 +537,7 @@ func (t *RequestTab) layoutWSComposerPane(gtx layout.Context, th *material.Theme
 		gtx.Constraints.Max = gtx.Constraints.Min
 		op.Offset(image.Pt(bdr, 0)).Add(gtx.Ops)
 		return layout.UniformInset(unit.Dp(4)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			return s.SubprotosList.Layout(gtx, len(s.Subprotocols), func(gtx layout.Context, i int) layout.Dimensions {
+			return widgets.VScrollList(gtx, th, &s.SubprotosList, len(s.Subprotocols), func(gtx layout.Context, i int) layout.Dimensions {
 				sp := s.Subprotocols[i]
 				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -567,25 +565,29 @@ func (t *RequestTab) layoutWSComposerPane(gtx layout.Context, th *material.Theme
 		gtx.Constraints.Min = image.Pt(inner.Dx(), inner.Dy())
 		gtx.Constraints.Max = gtx.Constraints.Min
 		op.Offset(image.Pt(bdr, 0)).Add(gtx.Ops)
-		if len(t.Headers) == 0 {
+		rows := t.wsHeaderRows()
+		if len(rows) == 0 {
 			return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 				lbl := widgets.MonoLabel(th, unit.Sp(11), "No headers — add Origin, Cookie, etc.")
 				lbl.Color = theme.FgMuted
 				return lbl.Layout(gtx)
 			})
 		}
-		minKey := widgets.KVKeysMinWidth(gtx, th, &t.KeyWidths, len(t.Headers), func(i int) *widget.Editor { return &t.Headers[i].Key })
+		minKey := widgets.KVKeysMinWidth(gtx, th, &t.KeyWidths, len(rows), func(i int) *widget.Editor { return &rows[i].Key })
+		anyDrag := t.kvDragPrepass(gtx, rows, minKey)
 		return layout.UniformInset(unit.Dp(4)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			return widgets.VScrollList(gtx, th, &t.HeadersList, len(t.Headers), func(gtx layout.Context, i int) layout.Dimensions {
-				hd := t.Headers[i]
+			return widgets.VScrollList(gtx, th, &t.HeadersList, len(rows), func(gtx layout.Context, i int) layout.Dimensions {
+				hd := rows[i]
 				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 						return layout.Inset{Top: unit.Dp(1), Left: unit.Dp(1), Right: unit.Dp(1)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-							return widgets.KVRow(gtx, th, &hd.Key, &hd.Value, &hd.DelBtn, &t.HeaderKeyW, &hd.SplitDrag, &hd.splitLastX, &t.HeaderKeyBelowMin, minKey, activeEnv, &hd.RowHover, &hd.RowFade)
+							t.kvRowW = gtx.Constraints.Max.X
+							return widgets.KVRow(gtx, th, &hd.Key, &hd.Value, &hd.DelBtn, &t.HeaderKeyW, &hd.SplitDrag, &hd.splitLastX, &t.HeaderKeyBelowMin, minKey, activeEnv, &hd.RowHover, &hd.RowFade,
+								kvRowLine(gtx, i, len(rows), anyDrag))
 						})
 					}),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						if i >= len(t.Headers)-1 {
+						if i >= len(rows)-1 {
 							return layout.Dimensions{}
 						}
 						return rowDivider(gtx)
@@ -604,12 +606,17 @@ func (t *RequestTab) layoutWSComposerPane(gtx layout.Context, th *material.Theme
 		gtx.Constraints.Min = image.Pt(inner.Dx(), inner.Dy())
 		gtx.Constraints.Max = gtx.Constraints.Min
 		op.Offset(image.Pt(bdr, 0)).Add(gtx.Ops)
-		return layout.UniformInset(unit.Dp(6)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		return s.ComposerBox.layout(gtx, &s.ComposerEditor, unit.Dp(6), func(gtx layout.Context) layout.Dimensions {
+			widgets.HandleEditorShortcuts(gtx, &s.ComposerEditor)
+			widgets.HandleEditorTab(gtx, &s.ComposerEditor)
 			ed := material.Editor(th, &s.ComposerEditor, "type your message")
 			ed.TextSize = unit.Sp(12)
 			ed.HintColor = theme.FgMuted
 			ed.Font.Typeface = widgets.MonoTypeface
-			return ed.Layout(gtx)
+			if s.ComposerWrap {
+				return ed.Layout(gtx)
+			}
+			return layoutNoWrapEditor(gtx, ed)
 		})
 	}
 
@@ -640,7 +647,7 @@ func (t *RequestTab) layoutWSComposerPane(gtx layout.Context, th *material.Theme
 			}),
 		)
 		if s.FitSubprotos {
-			fit := len(s.Subprotocols)*28 + 11
+			fit := len(s.Subprotocols)*(28+t.kvRowExtraDp) + 11
 			if fit > s.SubprotosAbsHeight {
 				s.SubprotosAbsHeight = fit
 			}
@@ -826,15 +833,21 @@ func (t *RequestTab) layoutWSProtoFields(gtx layout.Context, th *material.Theme)
 					fh := gtx.Dp(unit.Dp(22))
 					gtx.Constraints.Min = image.Pt(fw, fh)
 					gtx.Constraints.Max = image.Pt(fw, fh)
-					return widget.Border{Color: theme.Border, CornerRadius: unit.Dp(2), Width: unit.Dp(1)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-						paint.FillShape(gtx.Ops, theme.BgField, clip.Rect{Max: gtx.Constraints.Min}.Op())
-						return layout.UniformInset(unit.Dp(3)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					return widgets.Bordered1px(gtx, 0, theme.Border, func(gtx layout.Context) layout.Dimensions {
+						frame := gtx.Constraints.Min
+						pad := gtx.Dp(unit.Dp(3))
+						paint.FillShape(gtx.Ops, theme.BgField, clip.Rect{Max: frame}.Op())
+						d := layout.UniformInset(unit.Dp(3)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+							widgets.HandleEditorShortcuts(gtx, ed)
+							swallowEnter(gtx, ed)
 							e := material.Editor(th, ed, "0")
 							e.TextSize = unit.Sp(11)
 							e.Font.Typeface = widgets.MonoTypeface
 							e.HintColor = theme.FgMuted
 							return e.Layout(gtx)
 						})
+						widgets.HandleFieldFallbackClick(gtx, th, ed, frame, image.Rect(pad, pad, frame.X-pad, frame.Y-pad), ed.GetScrollX(), unit.Sp(11))
+						return d
 					})
 				}),
 			)
@@ -861,10 +874,12 @@ func (t *RequestTab) layoutWSConnectionHeader(gtx layout.Context, th *material.T
 	return t.paneHeaderRow(gtx, func(gtx layout.Context) layout.Dimensions {
 		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					lbl := widgets.MonoLabel(th, unit.Sp(12), "Connection")
-					lbl.Font.Weight = font.Bold
-					return lbl.Layout(gtx)
+				return paneToggleLabel(gtx, &s.OptionsLabel, &s.OptionsBtn, func(gtx layout.Context) layout.Dimensions {
+					return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						lbl := widgets.MonoLabel(th, unit.Sp(12), "Connection")
+						lbl.Font.Weight = font.Bold
+						return lbl.Layout(gtx)
+					})
 				})
 			}),
 			layout.Flexed(1, layout.Spacer{Width: unit.Dp(1)}.Layout),
@@ -872,7 +887,7 @@ func (t *RequestTab) layoutWSConnectionHeader(gtx layout.Context, th *material.T
 				return widgets.SquareBtn(gtx, &s.AddSubprotoBtn, widgets.IconAdd, th)
 			}),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return collapseChevron(gtx, th, &s.OptionsBtn, !s.OptionsExpanded)
+				return linkedChevron(gtx, th, &s.OptionsBtn, &s.OptionsLabel, !s.OptionsExpanded)
 			}),
 		)
 	})
@@ -883,10 +898,12 @@ func (t *RequestTab) layoutWSHeadersHeader(gtx layout.Context, th *material.Them
 	return t.paneHeaderRow(gtx, func(gtx layout.Context) layout.Dimensions {
 		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					lbl := widgets.MonoLabel(th, unit.Sp(12), "Headers")
-					lbl.Font.Weight = font.Bold
-					return lbl.Layout(gtx)
+				return paneToggleLabel(gtx, &s.HeadersLabel, &s.HeadersCollapseBtn, func(gtx layout.Context) layout.Dimensions {
+					return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						lbl := widgets.MonoLabel(th, unit.Sp(12), "Headers")
+						lbl.Font.Weight = font.Bold
+						return lbl.Layout(gtx)
+					})
 				})
 			}),
 			layout.Flexed(1, layout.Spacer{Width: unit.Dp(1)}.Layout),
@@ -894,7 +911,7 @@ func (t *RequestTab) layoutWSHeadersHeader(gtx layout.Context, th *material.Them
 				return widgets.SquareBtn(gtx, &s.HeadersAddBtn, widgets.IconAdd, th)
 			}),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return collapseChevron(gtx, th, &s.HeadersCollapseBtn, s.HeadersCollapsed)
+				return linkedChevron(gtx, th, &s.HeadersCollapseBtn, &s.HeadersLabel, s.HeadersCollapsed)
 			}),
 		)
 	})
@@ -902,25 +919,209 @@ func (t *RequestTab) layoutWSHeadersHeader(gtx layout.Context, th *material.Them
 
 func (t *RequestTab) layoutWSOptions(gtx layout.Context, th *material.Theme) layout.Dimensions {
 	s := t.EnsureWS()
+	toggles := [...]struct {
+		clk   *widget.Clickable
+		label string
+		on    bool
+	}{
+		{&s.OfferDeflateBtn, "permessage-deflate", s.OfferDeflate},
+		{&s.MsgpackProtoBtn, "lz4+msgpack", s.UseMsgpackProto},
+		{&s.UseReteCABtn, "use Rete CA", s.UseReteCA},
+		{&s.InsecureBtn, "skip TLS verify", s.InsecureSkipVerify},
+	}
 	return layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(6), Left: unit.Dp(8), Right: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return wsOptionToggle(gtx, th, &s.OfferDeflateBtn, "permessage-deflate", s.OfferDeflate)
-			}),
-			layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return wsOptionToggle(gtx, th, &s.MsgpackProtoBtn, "lz4+msgpack", s.UseMsgpackProto)
-			}),
-			layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return wsOptionToggle(gtx, th, &s.UseReteCABtn, "use Rete CA", s.UseReteCA)
-			}),
-			layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return wsOptionToggle(gtx, th, &s.InsecureBtn, "skip TLS verify", s.InsecureSkipVerify)
-			}),
-		)
+		gap := gtx.Dp(unit.Dp(6))
+		maxW := gtx.Constraints.Max.X
+		x, y, rowH, w := 0, 0, 0, 0
+		for _, tg := range toggles {
+			cgtx := gtx
+			cgtx.Constraints.Min = image.Point{}
+			macro := op.Record(gtx.Ops)
+			d := wsOptionToggle(cgtx, th, tg.clk, tg.label, tg.on)
+			call := macro.Stop()
+			if x > 0 && x+d.Size.X > maxW {
+				x = 0
+				y += rowH + gap
+				rowH = 0
+			}
+			st := op.Offset(image.Pt(x, y)).Push(gtx.Ops)
+			call.Add(gtx.Ops)
+			st.Pop()
+			if x+d.Size.X > w {
+				w = x + d.Size.X
+			}
+			x += d.Size.X + gap
+			if d.Size.Y > rowH {
+				rowH = d.Size.Y
+			}
+		}
+		return layout.Dimensions{Size: image.Pt(w, y+rowH)}
 	})
+}
+
+type editorBox struct {
+	ring  gesture.Click
+	drag  gesture.Drag
+	dragY float32
+	hover widgets.Hover
+	fade  widgets.Fade
+}
+
+func (b *editorBox) layout(gtx layout.Context, ed *widget.Editor, inset unit.Dp, w layout.Widget) layout.Dimensions {
+	size := gtx.Constraints.Max
+	for {
+		e, ok := b.ring.Update(gtx.Source)
+		if !ok {
+			break
+		}
+		if e.Kind == gesture.KindPress {
+			gtx.Execute(key.FocusCmd{Tag: ed})
+		}
+	}
+	ring := clip.Rect{Max: size}.Push(gtx.Ops)
+	pointer.CursorText.Add(gtx.Ops)
+	b.ring.Add(gtx.Ops)
+	ring.Pop()
+	layout.UniformInset(inset).Layout(gtx, w)
+	b.scrollbar(gtx, ed, size, size.Y-2*gtx.Dp(inset))
+	pass := pointer.PassOp{}.Push(gtx.Ops)
+	cl := clip.Rect{Max: size}.Push(gtx.Ops)
+	b.hover.Add(gtx.Ops)
+	cl.Pop()
+	pass.Pop()
+	return layout.Dimensions{Size: size}
+}
+
+func (b *editorBox) scrollbar(gtx layout.Context, ed *widget.Editor, size image.Point, view int) {
+	fade := b.fade.Update(gtx, b.hover.Update(gtx.Source) || b.drag.Dragging(), scrollbarFadeDur)
+	maxScroll := float32(ed.GetScrollBounds().Max.Y)
+	if maxScroll <= 0 || view <= 0 {
+		return
+	}
+	trackH := float32(size.Y)
+	viewH := float32(view)
+	thumbH := max(trackH*(viewH/(viewH+maxScroll)), float32(gtx.Dp(unit.Dp(20))))
+	if thumbH > trackH {
+		thumbH = trackH
+	}
+	scrollY := float32(ed.GetScrollY())
+	thumbY := min(max(scrollY/maxScroll, 0), 1) * (trackH - thumbH)
+	trackW := gtx.Dp(unit.Dp(10))
+	thumbW := gtx.Dp(unit.Dp(6))
+
+	grab := clip.Rect(image.Rect(size.X-trackW, int(thumbY), size.X, int(thumbY+thumbH)+1)).Push(gtx.Ops)
+	for {
+		e, ok := b.drag.Update(gtx.Metric, gtx.Source, gesture.Vertical)
+		if !ok {
+			break
+		}
+		switch e.Kind {
+		case pointer.Press:
+			b.dragY = e.Position.Y
+		case pointer.Drag:
+			delta := e.Position.Y - b.dragY
+			b.dragY = e.Position.Y
+			if trackH > thumbH {
+				scrollY += delta / (trackH - thumbH) * maxScroll
+			}
+			ed.SetScrollY(int(min(max(scrollY, 0), maxScroll)))
+			gtx.Execute(op.InvalidateCmd{})
+		}
+	}
+	pointer.CursorDefault.Add(gtx.Ops)
+	b.drag.Add(gtx.Ops)
+	grab.Pop()
+
+	if fade <= 0 {
+		return
+	}
+	col := theme.ScrollThumb
+	col.A = uint8(float32(col.A) * fade)
+	pad := gtx.Dp(unit.Dp(2))
+	rect := image.Rect(size.X-thumbW-pad, int(thumbY), size.X-pad, int(thumbY+thumbH))
+	paint.FillShape(gtx.Ops, col, clip.UniformRRect(rect, gtx.Dp(unit.Dp(3))).Op(gtx.Ops))
+}
+
+func (t *RequestTab) kvDragPrepass(gtx layout.Context, rows []*HeaderItem, minKey int) bool {
+	anyDrag := false
+	for _, h := range rows {
+		widgets.KVRowDragPrepass(gtx, t.kvRowW, minKey, &t.HeaderKeyW, &h.SplitDrag, &h.splitLastX, &t.HeaderKeyBelowMin)
+		if h.SplitDrag.Dragging() {
+			anyDrag = true
+		}
+	}
+	return anyDrag
+}
+
+func kvRowLine(gtx layout.Context, i, n int, active bool) widgets.KVRowLine {
+	extend := gtx.Dp(unit.Dp(2))
+	if i >= n-1 {
+		extend = 0
+	}
+	return widgets.KVRowLine{Extend: extend, Active: active}
+}
+
+func swallowEnter(gtx layout.Context, ed *widget.Editor) {
+	for {
+		_, ok := gtx.Event(
+			key.Filter{Focus: ed, Name: key.NameReturn, Optional: key.ModShift},
+			key.Filter{Focus: ed, Name: key.NameEnter, Optional: key.ModShift},
+		)
+		if !ok {
+			break
+		}
+	}
+}
+
+func layoutNoWrapEditor(gtx layout.Context, ed material.EditorStyle) layout.Dimensions {
+	view := gtx.Constraints.Max
+	egtx := gtx
+	egtx.Constraints.Min.X = view.X
+	egtx.Constraints.Max.X = 1 << 24
+	macro := op.Record(gtx.Ops)
+	dims := ed.Layout(egtx)
+	call := macro.Stop()
+	scrollX, _, addGesture := widgets.UpdateHScroll(gtx, ed.Editor, view.X, dims.Size.X)
+	size := image.Pt(view.X, dims.Size.Y)
+	cl := clip.Rect{Max: size}.Push(gtx.Ops)
+	addGesture()
+	off := op.Offset(image.Pt(-scrollX, 0)).Push(gtx.Ops)
+	call.Add(gtx.Ops)
+	off.Pop()
+	cl.Pop()
+	widgets.DrawHScrollbar(gtx, ed.Editor, dims.Size.X, scrollX, size, view.X, 0, 1)
+	widgets.AddFieldHover(gtx, ed.Editor, size)
+	return layout.Dimensions{Size: size}
+}
+
+func (s *WSSession) paneMinWidths(gtx layout.Context, th *material.Theme) (composer, messages int) {
+	bold := widgets.MonoFont
+	bold.Weight = font.Bold
+	tw := func(sz unit.Sp, txt string) int {
+		return max(widgets.MeasureTextWidthCached(gtx, th, sz, widgets.MonoFont, txt), widgets.MeasureTextWidthCached(gtx, th, sz, bold, txt))
+	}
+	sq := gtx.Dp(unit.Dp(28))
+	composer = gtx.Dp(unit.Dp(6)) + tw(unit.Sp(12), "Compose") +
+		gtx.Dp(unit.Dp(36)) + tw(unit.Sp(11), "Opcode:") + tw(unit.Sp(11), "TEXT") +
+		2*sq + gtx.Dp(unit.Dp(4)) +
+		gtx.Dp(unit.Dp(24)) + tw(unit.Sp(11), "Send") +
+		sq + gtx.Dp(unit.Dp(16))
+	messages = gtx.Dp(unit.Dp(86)) +
+		gtx.Dp(unit.Dp(38)) + tw(unit.Sp(11), "Ping") + tw(unit.Sp(11), "Disconnect") +
+		3*sq + gtx.Dp(unit.Dp(12))
+	s.composerMinW, s.messagesMinW = composer, messages
+	return composer, messages
+}
+
+func (t *RequestTab) wsHeaderRows() []*HeaderItem {
+	rows := t.visibleHeadersBuf[:0]
+	for _, h := range t.Headers {
+		if !h.IsGenerated {
+			rows = append(rows, h)
+		}
+	}
+	t.visibleHeadersBuf = rows
+	return rows
 }
 
 func (t *RequestTab) layoutWSComposerHeader(gtx layout.Context, th *material.Theme) layout.Dimensions {
@@ -928,10 +1129,12 @@ func (t *RequestTab) layoutWSComposerHeader(gtx layout.Context, th *material.The
 	return t.paneHeaderRow(gtx, func(gtx layout.Context) layout.Dimensions {
 		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					lbl := widgets.MonoLabel(th, unit.Sp(12), "Compose")
-					lbl.Font.Weight = font.Bold
-					return lbl.Layout(gtx)
+				return paneToggleLabel(gtx, &s.ComposeLabel, &s.ComposeCollapseBtn, func(gtx layout.Context) layout.Dimensions {
+					return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						lbl := widgets.MonoLabel(th, unit.Sp(12), "Compose")
+						lbl.Font.Weight = font.Bold
+						return lbl.Layout(gtx)
+					})
 				})
 			}),
 			layout.Flexed(1, layout.Spacer{Width: unit.Dp(1)}.Layout),
@@ -939,7 +1142,7 @@ func (t *RequestTab) layoutWSComposerHeader(gtx layout.Context, th *material.The
 				return t.layoutWSOpcodeSelector(gtx, th)
 			}),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return widgets.SquareBtn(gtx, &s.ComposerWrapBtn, iconWrap, th)
+				return toggleSquareBtn(gtx, &s.ComposerWrapBtn, iconWrap, th, s.ComposerWrap)
 			}),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return widgets.SquareBtn(gtx, &s.ComposerCopyBtn, iconCopy, th)
@@ -973,7 +1176,7 @@ func (t *RequestTab) layoutWSComposerHeader(gtx layout.Context, th *material.The
 				})
 			}),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return collapseChevron(gtx, th, &s.ComposeCollapseBtn, s.ComposeCollapsed)
+				return linkedChevron(gtx, th, &s.ComposeCollapseBtn, &s.ComposeLabel, s.ComposeCollapsed)
 			}),
 		)
 	})
@@ -985,56 +1188,48 @@ func (t *RequestTab) layoutWSOpcodeSelector(gtx layout.Context, th *material.The
 	if !s.OpcodeText {
 		current = "BIN"
 	}
-	return layout.Stack{Alignment: layout.NW}.Layout(gtx,
-		layout.Stacked(func(gtx layout.Context) layout.Dimensions {
-			if !s.OpcodeMenuOpen {
-				return layout.Dimensions{}
-			}
-			anchor := widgets.MenuAnchor{Pt: image.Pt(0, gtx.Dp(unit.Dp(28)))}
-			widgets.DeferMenuAt(gtx, th, &s.OpcodeMenuOpen, anchor, 120, []widgets.MenuItem{
-				{Label: "TEXT", Click: &s.OpcodeTextChoice, Checked: s.OpcodeText, Mono: true},
-				{Label: "BIN", Click: &s.OpcodeBinChoice, Checked: !s.OpcodeText, Mono: true},
-			})
-			return layout.Dimensions{}
-		}),
-		layout.Stacked(func(gtx layout.Context) layout.Dimensions {
-			return material.Clickable(gtx, &s.OpcodeMenuBtn, func(gtx layout.Context) layout.Dimensions {
-				bg := theme.BgField
-				if s.OpcodeMenuBtn.Hovered() {
-					bg = theme.BgHover
-				}
-				pointer.CursorPointer.Add(gtx.Ops)
-				macro := op.Record(gtx.Ops)
-				dim := layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(4), Left: unit.Dp(8), Right: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							lbl := widgets.MonoLabel(th, unit.Sp(11), "Opcode:")
-							lbl.Color = theme.FgMuted
-							return lbl.Layout(gtx)
-						}),
-						layout.Rigid(layout.Spacer{Width: unit.Dp(4)}.Layout),
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							lbl := widgets.MonoLabel(th, unit.Sp(11), current)
-							lbl.Font.Weight = font.Bold
-							return lbl.Layout(gtx)
-						}),
-						layout.Rigid(layout.Spacer{Width: unit.Dp(4)}.Layout),
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							is := gtx.Dp(unit.Dp(12))
-							gtx.Constraints.Min = image.Pt(is, is)
-							gtx.Constraints.Max = gtx.Constraints.Min
-							return widgets.IconDropDown.Layout(gtx, theme.FgMuted)
-						}),
-					)
-				})
-				call := macro.Stop()
-				paint.FillShape(gtx.Ops, bg, clip.Rect{Max: dim.Size}.Op())
-				widgets.PaintBorder1px(gtx, dim.Size, theme.Border)
-				call.Add(gtx.Ops)
-				return dim
-			})
-		}),
-	)
+	dims := material.Clickable(gtx, &s.OpcodeMenuBtn, func(gtx layout.Context) layout.Dimensions {
+		bg := theme.BgField
+		if s.OpcodeMenuBtn.Hovered() {
+			bg = theme.BgHover
+		}
+		pointer.CursorPointer.Add(gtx.Ops)
+		macro := op.Record(gtx.Ops)
+		dim := layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(4), Left: unit.Dp(8), Right: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					lbl := widgets.MonoLabel(th, unit.Sp(11), "Opcode:")
+					lbl.Color = theme.FgMuted
+					return lbl.Layout(gtx)
+				}),
+				layout.Rigid(layout.Spacer{Width: unit.Dp(4)}.Layout),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					lbl := widgets.MonoLabel(th, unit.Sp(11), current)
+					lbl.Font.Weight = font.Bold
+					return lbl.Layout(gtx)
+				}),
+				layout.Rigid(layout.Spacer{Width: unit.Dp(4)}.Layout),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					is := gtx.Dp(unit.Dp(12))
+					gtx.Constraints.Min = image.Pt(is, is)
+					gtx.Constraints.Max = gtx.Constraints.Min
+					return widgets.IconDropDown.Layout(gtx, theme.FgMuted)
+				}),
+			)
+		})
+		call := macro.Stop()
+		paint.FillShape(gtx.Ops, bg, clip.Rect{Max: dim.Size}.Op())
+		widgets.PaintBorder1px(gtx, dim.Size, theme.Border)
+		call.Add(gtx.Ops)
+		return dim
+	})
+	if s.OpcodeMenuOpen {
+		deferPlacedMenu(gtx, th, &s.OpcodeMenuOpen, s.opcodeMenu, dims.Size, false, 120, []widgets.MenuItem{
+			{Label: "TEXT", Click: &s.OpcodeTextChoice, Checked: s.OpcodeText, Mono: true},
+			{Label: "BIN", Click: &s.OpcodeBinChoice, Checked: !s.OpcodeText, Mono: true},
+		})
+	}
+	return dims
 }
 
 func (t *RequestTab) layoutWSMessagesPane(gtx layout.Context, th *material.Theme) layout.Dimensions {
@@ -1058,7 +1253,7 @@ func (t *RequestTab) layoutWSMessagesPane(gtx layout.Context, th *material.Theme
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 			statusRow,
 			layout.Rigid(wsHLine),
-			layout.Rigid(wsTableHeader(th)),
+			layout.Rigid(wsTableHeader(th, &s.MessagesList)),
 			layout.Rigid(wsHLine),
 			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions { return t.layoutWSMessagesList(gtx, th) }),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -1090,23 +1285,27 @@ func (t *RequestTab) layoutWSStatusRow(gtx layout.Context, th *material.Theme) l
 		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 				gtx.Constraints.Min.Y = 0
-				return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					statusText, statusErr := s.statusSnapshot()
-					msg := statusText + s.formatNegotiated()
-					if msg == "" {
-						msg = "Idle"
-					}
-					col := theme.Fg
-					if statusErr {
-						col = theme.Danger
-					}
-					lbl := widgets.MonoLabel(th, unit.Sp(12), msg)
-					lbl.Color = col
-					lbl.Font.Weight = font.Bold
-					lbl.MaxLines = 1
-					lbl.Truncator = "…"
-					return lbl.Layout(gtx)
+				d := paneToggleLabel(gtx, &s.MessagesLabel, &s.MessagesCollapseBtn, func(gtx layout.Context) layout.Dimensions {
+					return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						statusText, statusErr := s.statusSnapshot()
+						msg := statusText + s.formatNegotiated()
+						if msg == "" {
+							msg = "Idle"
+						}
+						col := theme.Fg
+						if statusErr {
+							col = theme.Danger
+						}
+						lbl := widgets.MonoLabel(th, unit.Sp(12), msg)
+						lbl.Color = col
+						lbl.Font.Weight = font.Bold
+						lbl.MaxLines = 1
+						lbl.Truncator = "…"
+						return lbl.Layout(gtx)
+					})
 				})
+				d.Size.X = gtx.Constraints.Max.X
+				return d
 			}),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				if s.State() != WSStateOpen {
@@ -1130,7 +1329,7 @@ func (t *RequestTab) layoutWSStatusRow(gtx layout.Context, th *material.Theme) l
 				return widgets.SquareBtn(gtx, &s.ClearBtn, widgets.IconClear, th)
 			}),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return collapseChevron(gtx, th, &s.MessagesCollapseBtn, s.MessagesCollapsed)
+				return linkedChevron(gtx, th, &s.MessagesCollapseBtn, &s.MessagesLabel, s.MessagesCollapsed)
 			}),
 		)
 	})
@@ -1138,29 +1337,33 @@ func (t *RequestTab) layoutWSStatusRow(gtx layout.Context, th *material.Theme) l
 
 func (t *RequestTab) layoutWSFilterMenu(gtx layout.Context, th *material.Theme) layout.Dimensions {
 	s := t.EnsureWS()
-	return layout.Stack{Alignment: layout.NW}.Layout(gtx,
-		layout.Stacked(func(gtx layout.Context) layout.Dimensions {
-			if !s.FilterMenuOpen {
-				return layout.Dimensions{}
-			}
-			anchor := widgets.MenuAnchor{Pt: image.Pt(0, gtx.Dp(unit.Dp(28)))}
-			widgets.DeferMenuAt(gtx, th, &s.FilterMenuOpen, anchor, 160, []widgets.MenuItem{
-				{Label: "Show PING", Click: &s.FilterPingBtn, Checked: !s.Filter.HidePing, Mono: true},
-				{Label: "Show PONG", Click: &s.FilterPongBtn, Checked: !s.Filter.HidePong, Mono: true},
-				{Label: "Show CLOSE", Click: &s.FilterCloseBtn, Checked: !s.Filter.HideClose, Mono: true},
-			})
-			return layout.Dimensions{}
-		}),
-		layout.Stacked(func(gtx layout.Context) layout.Dimensions {
-			return widgets.SquareBtn(gtx, &s.FilterMenuBtn, widgets.IconMore, th)
-		}),
-	)
+	dims := widgets.SquareBtn(gtx, &s.FilterMenuBtn, widgets.IconMore, th)
+	if s.FilterMenuOpen {
+		deferPlacedMenu(gtx, th, &s.FilterMenuOpen, s.filterMenu, dims.Size, true, 160, []widgets.MenuItem{
+			{Label: "Show PING", Click: &s.FilterPingBtn, Checked: !s.Filter.HidePing, Mono: true},
+			{Label: "Show PONG", Click: &s.FilterPongBtn, Checked: !s.Filter.HidePong, Mono: true},
+			{Label: "Show CLOSE", Click: &s.FilterCloseBtn, Checked: !s.Filter.HideClose, Mono: true},
+		})
+	}
+	return dims
 }
 
-func wsTableHeader(th *material.Theme) layout.Widget {
+func wsListGutter(gtx layout.Context, th *material.Theme, list *widget.List) int {
+	return gtx.Dp(material.Scrollbar(th, &list.Scrollbar).Width())
+}
+
+func wsRowInset(gtx layout.Context, gutter int) layout.Inset {
+	right := unit.Dp(6)
+	if gtx.Metric.PxPerDp > 0 {
+		right += unit.Dp(float32(gutter) / gtx.Metric.PxPerDp)
+	}
+	return layout.Inset{Top: unit.Dp(3), Bottom: unit.Dp(3), Left: unit.Dp(6), Right: right}
+}
+
+func wsTableHeader(th *material.Theme, list *widget.List) layout.Widget {
 	return func(gtx layout.Context) layout.Dimensions {
 		paint.FillShape(gtx.Ops, theme.BgDark, clip.Rect{Max: image.Pt(gtx.Constraints.Max.X, gtx.Dp(unit.Dp(22)))}.Op())
-		return layout.Inset{Top: unit.Dp(3), Bottom: unit.Dp(3), Left: unit.Dp(6), Right: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		return wsRowInset(gtx, wsListGutter(gtx, th, list)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 				wsColHeader(th, "Sess", wsColSess),
 				wsColHeader(th, "Time", wsColTime),
@@ -1183,68 +1386,155 @@ const (
 
 func (t *RequestTab) layoutWSMessagesList(gtx layout.Context, th *material.Theme) layout.Dimensions {
 	s := t.EnsureWS()
-	s.sessionMu.Lock()
-	msgs := s.filteredView()
-	s.sessionMu.Unlock()
-	if len(msgs) == 0 {
+	msgs := s.syncView()
+	n := len(s.viewIdx)
+	if n == 0 {
+		s.lastViewLen = 0
 		return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			lbl := widgets.MonoLabel(th, unit.Sp(11), "No messages yet")
 			lbl.Color = theme.FgMuted
 			return lbl.Layout(gtx)
 		})
 	}
-	for len(s.RowClicks) < len(msgs) {
+	s.growRows(n)
+	if s.followTail && (n > s.lastViewLen || gtx.Constraints.Max.Y != s.lastListH) {
+		s.MessagesList.ScrollTo(n - 1)
+	}
+	s.lastViewLen = n
+	s.lastListH = gtx.Constraints.Max.Y
+	ls := material.List(th, &s.MessagesList)
+	ls.AnchorStrategy = material.Overlay
+	gutter := gtx.Dp(ls.Width())
+	dims := ls.Layout(gtx, n, func(gtx layout.Context, i int) layout.Dimensions {
+		id := s.viewIdx[i]
+		s.rowAbs[i] = s.viewDropped + id
+		return wsMessageRow(gtx, th, msgs[id], s.RowClicks[i], s.Selected == id, gutter)
+	})
+	s.followTail = !s.MessagesList.Position.BeforeEnd && !s.MessagesList.Scrollbar.Dragging()
+	return dims
+}
+
+func (s *WSSession) growRows(n int) {
+	for len(s.RowClicks) < n {
 		s.RowClicks = append(s.RowClicks, &widget.Clickable{})
 	}
-	for i := range msgs {
-		if s.RowClicks[i].Clicked(gtx) {
-			s.Selected = msgs[i].id
+	for len(s.rowAbs) < n {
+		s.rowAbs = append(s.rowAbs, -1)
+	}
+}
+
+func (s *WSSession) pollRowClicks(gtx layout.Context) {
+	n := len(s.viewIdx)
+	s.growRows(n)
+	pos := s.MessagesList.Position
+	lo, hi := pos.First-4, pos.First+pos.Count+4
+	if pos.Count == 0 {
+		hi = 64
+	}
+	lo, hi = max(lo, 0), min(hi, n)
+	for i := lo; i < hi; i++ {
+		if !s.RowClicks[i].Clicked(gtx) {
+			continue
+		}
+		id := s.viewIdx[i]
+		if abs := s.rowAbs[i]; abs >= 0 {
+			id = abs - s.viewDropped
+		}
+		if id >= 0 && id < len(s.viewMsgs) {
+			s.Selected = id
 		}
 	}
-	return material.List(th, &s.MessagesList).Layout(gtx, len(msgs), func(gtx layout.Context, i int) layout.Dimensions {
-		return wsMessageRow(gtx, th, msgs[i].WSDisplayMessage, s.RowClicks[i], s.Selected == msgs[i].id)
-	})
 }
 
-type indexedMessage struct {
-	WSDisplayMessage
-	id int
-}
-
-func (s *WSSession) filteredView() []indexedMessage {
-	out := make([]indexedMessage, 0, len(s.Messages))
-	for i, m := range s.Messages {
-		if s.Filter.HidePing && m.Opcode == ws.OpPing {
-			continue
-		}
-		if s.Filter.HidePong && m.Opcode == ws.OpPong {
-			continue
-		}
-		if s.Filter.HideClose && m.Opcode == ws.OpClose {
-			continue
-		}
-		out = append(out, indexedMessage{WSDisplayMessage: m, id: i})
+func (f WSFilter) shows(m WSDisplayMessage) bool {
+	switch m.Opcode {
+	case ws.OpPing:
+		return !f.HidePing
+	case ws.OpPong:
+		return !f.HidePong
+	case ws.OpClose:
+		return !f.HideClose
 	}
-	return out
+	return true
 }
 
-func wsMessageRow(gtx layout.Context, th *material.Theme, m WSDisplayMessage, clk *widget.Clickable, selected bool) layout.Dimensions {
+func (s *WSSession) syncView() []WSDisplayMessage {
+	s.sessionMu.Lock()
+	msgs := s.Messages
+	dropped, gen := s.dropped, s.clearGen
+	s.sessionMu.Unlock()
+
+	if d := dropped - s.viewDropped; d > 0 {
+		if s.Selected >= 0 {
+			s.Selected = max(s.Selected-d, -1)
+		}
+		if s.DetailSrcID >= 0 {
+			s.DetailSrcID = max(s.DetailSrcID-d, -1)
+		}
+		if cut := sort.SearchInts(s.viewIdx, d); cut > 0 && gen == s.viewGen {
+			pos := &s.MessagesList.Position
+			if pos.First -= cut; pos.First < 0 {
+				pos.First, pos.Offset = 0, 0
+			}
+		}
+	}
+	if gen != s.viewGen {
+		for i := range s.rowAbs {
+			s.rowAbs[i] = -1
+		}
+	}
+	var base *WSDisplayMessage
+	if len(msgs) > 0 {
+		base = &msgs[0]
+	}
+	if !s.viewInit || dropped != s.viewDropped || gen != s.viewGen || s.Filter != s.viewFilter || base != s.viewBase || len(msgs) < s.viewDone {
+		s.viewIdx = s.viewIdx[:0]
+		s.viewDone = 0
+		s.viewInit = true
+		s.viewDropped = dropped
+		s.viewGen = gen
+		s.viewFilter = s.Filter
+		s.viewBase = base
+	}
+	for i := s.viewDone; i < len(msgs); i++ {
+		if s.Filter.shows(msgs[i]) {
+			s.viewIdx = append(s.viewIdx, i)
+		}
+	}
+	s.viewDone = len(msgs)
+	s.viewMsgs = msgs
+	return msgs
+}
+
+func wsMessageRow(gtx layout.Context, th *material.Theme, m WSDisplayMessage, clk *widget.Clickable, selected bool, gutter int) layout.Dimensions {
 	return clk.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		rowH := gtx.Dp(unit.Dp(22))
-		gtx.Constraints.Min.Y = rowH
+		pointer.CursorPointer.Add(gtx.Ops)
+		macro := op.Record(gtx.Ops)
+		dims := wsMessageRowContent(gtx, th, m, gutter)
+		call := macro.Stop()
 		bg := theme.Bg
 		if selected {
 			bg = theme.AccentDim
 		} else if clk.Hovered() {
 			bg = theme.BgHover
 		}
-		paint.FillShape(gtx.Ops, bg, clip.Rect{Max: image.Pt(gtx.Constraints.Max.X, rowH)}.Op())
+		paint.FillShape(gtx.Ops, bg, clip.Rect{Max: image.Pt(gtx.Constraints.Max.X, dims.Size.Y)}.Op())
+		call.Add(gtx.Ops)
+		return dims
+	})
+}
+
+func wsMessageRowContent(gtx layout.Context, th *material.Theme, m WSDisplayMessage, gutter int) layout.Dimensions {
+	{
+		rowH := gtx.Dp(unit.Dp(22))
+		gtx.Constraints.Min.Y = rowH
+		inset := wsRowInset(gtx, gutter)
 		sessLabel := ""
 		if m.Session > 0 {
 			sessLabel = "#" + itoa(m.Session)
 		}
 		if m.Error != "" {
-			return layout.Inset{Top: unit.Dp(3), Bottom: unit.Dp(3), Left: unit.Dp(6), Right: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			return inset.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 				return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 					wsCellText(th, sessLabel, wsColSess, text.Start, theme.FgMuted, true),
 					wsCellText(th, m.Time.Format("15:04:05.000"), wsColTime, text.Start, theme.FgMuted, true),
@@ -1258,7 +1548,7 @@ func wsMessageRow(gtx layout.Context, th *material.Theme, m WSDisplayMessage, cl
 			})
 		}
 		if m.Note != "" && m.Opcode == 0 && m.Dir == 0 && len(m.Payload) == 0 {
-			return layout.Inset{Top: unit.Dp(3), Bottom: unit.Dp(3), Left: unit.Dp(6), Right: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			return inset.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 				return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 					wsCellText(th, sessLabel, wsColSess, text.Start, theme.FgMuted, true),
 					wsCellText(th, m.Time.Format("15:04:05.000"), wsColTime, text.Start, theme.FgMuted, true),
@@ -1270,7 +1560,7 @@ func wsMessageRow(gtx layout.Context, th *material.Theme, m WSDisplayMessage, cl
 				)
 			})
 		}
-		return layout.Inset{Top: unit.Dp(3), Bottom: unit.Dp(3), Left: unit.Dp(6), Right: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		return inset.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 				wsCellText(th, sessLabel, wsColSess, text.Start, theme.FgMuted, true),
 				wsCellText(th, m.Time.Format("15:04:05.000"), wsColTime, text.Start, theme.FgMuted, true),
@@ -1280,7 +1570,7 @@ func wsMessageRow(gtx layout.Context, th *material.Theme, m WSDisplayMessage, cl
 				wsCellText(th, humanBytes(int64(len(m.Payload))), wsColSize, text.End, theme.FgMuted, true),
 			)
 		})
-	})
+	}
 }
 
 func wsCellDir(th *material.Theme, d ws.Dir, w int) layout.FlexChild {
@@ -1288,11 +1578,10 @@ func wsCellDir(th *material.Theme, d ws.Dir, w int) layout.FlexChild {
 		gtx.Constraints.Min.X = gtx.Dp(unit.Dp(float32(w)))
 		gtx.Constraints.Max.X = gtx.Constraints.Min.X
 		sym := "▼"
-		col := theme.VarFound
 		if d == ws.DirOut {
 			sym = "▲"
-			col = theme.Accent
 		}
+		col := wsDirColor(d)
 		lbl := widgets.MonoLabel(th, unit.Sp(11), sym)
 		lbl.Color = col
 		lbl.Font.Weight = font.Bold
@@ -1304,30 +1593,40 @@ func wsCellOp(th *material.Theme, op ws.Opcode, w int) layout.FlexChild {
 	return layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 		gtx.Constraints.Min.X = gtx.Dp(unit.Dp(float32(w)))
 		gtx.Constraints.Max.X = gtx.Constraints.Min.X
-		col := theme.Fg
-		switch op {
-		case ws.OpText:
-			col = theme.Accent
-		case ws.OpBinary:
-			col = theme.VarFound
-		case ws.OpPing, ws.OpPong:
-			col = theme.FgMuted
-		case ws.OpClose:
-			col = theme.Danger
-		}
 		lbl := widgets.MonoLabel(th, unit.Sp(11), op.String())
-		lbl.Color = col
+		lbl.Color = wsOpColor(op)
 		lbl.Font.Weight = font.Bold
 		lbl.MaxLines = 1
 		return lbl.Layout(gtx)
 	})
 }
 
+func wsDirColor(d ws.Dir) color.NRGBA {
+	if d == ws.DirOut {
+		return theme.Accent
+	}
+	return theme.MethodGet
+}
+
+func wsOpColor(op ws.Opcode) color.NRGBA {
+	switch op {
+	case ws.OpText:
+		return theme.Accent
+	case ws.OpBinary:
+		return theme.MethodPost
+	case ws.OpPing, ws.OpPong:
+		return theme.FgMuted
+	case ws.OpClose:
+		return theme.Danger
+	}
+	return theme.Fg
+}
+
 func wsCellPreview(th *material.Theme, m WSDisplayMessage) layout.FlexChild {
 	return layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-		preview := previewPayload(m.Payload, m.Opcode)
-		if m.Proto != nil {
-			preview = previewProto(m.Proto)
+		preview := m.preview
+		if !m.hasPreview {
+			preview = wsRowPreview(m)
 		}
 		lbl := widgets.MonoLabel(th, unit.Sp(11), preview)
 		lbl.MaxLines = 1
@@ -1347,21 +1646,42 @@ func previewPayload(p []byte, op ws.Opcode) string {
 		}
 		return ""
 	}
-	if op == ws.OpBinary || !utf8.Valid(p) {
+	head, cut := p, false
+	if len(head) > 256 {
+		n := 256
+		for n > 0 && !utf8.RuneStart(head[n]) {
+			n--
+		}
+		head, cut = head[:n], true
+	}
+	if op == ws.OpBinary || !utf8.Valid(head) {
 		if len(p) > 64 {
 			return hex.EncodeToString(p[:64]) + "…"
 		}
 		return hex.EncodeToString(p)
 	}
-	s := string(p)
-	if len(s) > 256 {
-		cut := 256
-		for cut > 0 && !utf8.RuneStart(s[cut]) {
-			cut--
-		}
-		s = s[:cut] + "…"
+	if cut {
+		return string(head) + "…"
 	}
-	return s
+	return string(head)
+}
+
+func wsRowPreview(m WSDisplayMessage) string {
+	if m.Proto != nil {
+		return previewProto(m.Proto)
+	}
+	return previewPayload(m.Payload, m.Opcode)
+}
+
+func clipText(s string, limit int) (string, bool) {
+	if len(s) <= limit {
+		return s, false
+	}
+	n := limit
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n], true
 }
 
 func previewProto(p *ProtoView) string {
@@ -1372,9 +1692,13 @@ func previewProto(p *ProtoView) string {
 	if p.DecodeErr != "" {
 		return head + " ⚠ " + p.DecodeErr
 	}
-	body := strings.Join(strings.Fields(p.JSON), " ")
+	src, cut := clipText(p.JSON, 2048)
+	body := strings.Join(strings.Fields(src), " ")
 	if body == "" {
 		return head
+	}
+	if cut {
+		body += "…"
 	}
 	return head + "  " + body
 }
@@ -1408,7 +1732,21 @@ func humanBytes(n int64) string {
 	}
 }
 
+const wsDetailMaxBytes = 256 * 1024
+
+func (s *WSSession) selectedDetailText() string {
+	s.sessionMu.Lock()
+	if s.Selected < 0 || s.Selected >= len(s.Messages) {
+		s.sessionMu.Unlock()
+		return s.DetailEditor.Text()
+	}
+	msg := s.Messages[s.Selected]
+	s.sessionMu.Unlock()
+	return detailText(msg, s.DetailBin.Mode)
+}
+
 func (s *WSSession) refreshDetail() {
+	s.syncView()
 	if s.Selected < 0 {
 		s.DetailSrcID = -1
 		return
@@ -1422,10 +1760,18 @@ func (s *WSSession) refreshDetail() {
 	}
 	msg := s.Messages[s.Selected]
 	s.sessionMu.Unlock()
+	if !s.Filter.shows(msg) {
+		s.Selected = -1
+		s.DetailSrcID = -1
+		return
+	}
 	if s.DetailSrcID == s.Selected && s.DetailSrcMode == s.DetailBin.Mode {
 		return
 	}
 	text := detailText(msg, s.DetailBin.Mode)
+	if head, cut := clipText(text, wsDetailMaxBytes); cut {
+		text = head + "\n… " + humanBytes(int64(len(text)-len(head))) + " more not shown — Copy takes the whole message"
+	}
 	s.DetailEditor.SetText(text)
 	s.DetailSrcID = s.Selected
 	s.DetailSrcMode = s.DetailBin.Mode
@@ -1458,28 +1804,36 @@ func (t *RequestTab) layoutWSDetail(gtx layout.Context, th *material.Theme) layo
 	msg := s.Messages[s.Selected]
 	s.sessionMu.Unlock()
 
-	gtx.Constraints.Max.Y = gtx.Dp(unit.Dp(220))
+	detailH := gtx.Dp(unit.Dp(220))
+	if room := gtx.Constraints.Max.Y * 3 / 5; detailH > room {
+		detailH = room
+	}
+	gtx.Constraints.Max.Y = detailH
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return t.paneHeaderRow(gtx, func(gtx layout.Context) layout.Dimensions {
 				return layout.Inset{Left: unit.Dp(6), Right: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 							lbl := widgets.MonoLabel(th, unit.Sp(11), fmt.Sprintf("Detail • %s • %s • %s",
 								msg.Time.Format("15:04:05.000"),
 								dirString(msg.Dir),
 								msg.Opcode.String()))
 							lbl.Font.Weight = font.Bold
 							lbl.Color = theme.FgMuted
+							lbl.MaxLines = 1
+							lbl.Truncator = "…"
 							return lbl.Layout(gtx)
 						}),
-						layout.Flexed(1, layout.Spacer{}.Layout),
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 							return s.DetailBin.LayoutSized(gtx, th, unit.Sp(11), layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(4), Left: unit.Dp(8), Right: unit.Dp(8)})
 						}),
 						layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 							return widgets.SquareBtn(gtx, &s.DetailCopyBtn, iconCopy, th)
+						}),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							return widgets.SquareBtn(gtx, &s.DetailCloseBtn, widgets.IconClose, th)
 						}),
 					)
 				})
@@ -1490,12 +1844,12 @@ func (t *RequestTab) layoutWSDetail(gtx layout.Context, th *material.Theme) layo
 			bdr := gtx.Dp(unit.Dp(1))
 			sz := gtx.Constraints.Max
 			paint.FillShape(gtx.Ops, theme.Border, clip.Rect{Max: sz}.Op())
-			inner := image.Rect(bdr, bdr, sz.X-bdr, sz.Y-bdr)
+			inner := image.Rect(bdr, 0, sz.X-bdr, sz.Y-bdr)
 			paint.FillShape(gtx.Ops, theme.BgField, clip.Rect(inner).Op())
 			gtx.Constraints.Min = image.Pt(inner.Dx(), inner.Dy())
 			gtx.Constraints.Max = gtx.Constraints.Min
-			op.Offset(image.Pt(bdr, bdr)).Add(gtx.Ops)
-			return layout.UniformInset(unit.Dp(6)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			op.Offset(image.Pt(bdr, 0)).Add(gtx.Ops)
+			return s.DetailBox.layout(gtx, &s.DetailEditor, unit.Dp(6), func(gtx layout.Context) layout.Dimensions {
 				ed := material.Editor(th, &s.DetailEditor, "")
 				ed.TextSize = unit.Sp(11)
 				ed.Font.Typeface = widgets.MonoTypeface
@@ -1532,7 +1886,7 @@ func (s *WSSession) formatNegotiated() string {
 }
 
 func wsSubprotoRow(gtx layout.Context, th *material.Theme, sp *WSSubprotoItem, env map[string]string) layout.Dimensions {
-	fieldH := gtx.Dp(unit.Dp(26))
+	fieldH := widgets.KVRowHeight(gtx, th)
 	return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints.Min.Y = fieldH
@@ -1544,7 +1898,7 @@ func wsSubprotoRow(gtx layout.Context, th *material.Theme, sp *WSSubprotoItem, e
 			bw := gtx.Dp(unit.Dp(20))
 			gtx.Constraints.Min = image.Pt(bw, fieldH)
 			gtx.Constraints.Max = gtx.Constraints.Min
-			return sp.DelBtn.Layout(gtx, widgets.DeleteButtonInside)
+			return sp.DelBtn.Layout(gtx, deleteCell)
 		}),
 	)
 }
@@ -1576,8 +1930,7 @@ func wsToggleSized(gtx layout.Context, th *material.Theme, clk *widget.Clickable
 			return lbl.Layout(gtx)
 		})
 		call := macro.Stop()
-		rr := clip.UniformRRect(image.Rectangle{Max: dims.Size}, gtx.Dp(unit.Dp(3)))
-		paint.FillShape(gtx.Ops, bg, rr.Op(gtx.Ops))
+		paint.FillShape(gtx.Ops, bg, clip.Rect{Max: dims.Size}.Op())
 		widgets.PaintBorder1px(gtx, dims.Size, theme.Border)
 		call.Add(gtx.Ops)
 		return dims
@@ -1596,8 +1949,10 @@ func wsMiniBtn(gtx layout.Context, th *material.Theme, clk *widget.Clickable, la
 			return lbl.Layout(gtx)
 		})
 		call := macro.Stop()
-		rr := clip.UniformRRect(image.Rectangle{Max: dims.Size}, gtx.Dp(unit.Dp(3)))
-		paint.FillShape(gtx.Ops, bg, rr.Op(gtx.Ops))
+		if clk.Hovered() {
+			bg = theme.Mix(bg, theme.Fg, 0.12)
+		}
+		paint.FillShape(gtx.Ops, bg, clip.Rect{Max: dims.Size}.Op())
 		widgets.PaintBorder1px(gtx, dims.Size, theme.Border)
 		call.Add(gtx.Ops)
 		return dims

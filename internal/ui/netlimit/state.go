@@ -8,13 +8,16 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	netlim "rete/internal/netlimit"
 	"rete/internal/persist"
 	"rete/internal/ui/widgets"
 
+	"github.com/nanorele/gio/app"
 	"github.com/nanorele/gio/layout"
+	"github.com/nanorele/gio/op"
 	"github.com/nanorele/gio/widget"
 )
 
@@ -44,9 +47,17 @@ type Section struct {
 	pickBtn       widget.Clickable
 	pickerOpen    bool
 	searchEd      widget.Editor
+	searchFrame   struct{}
+	focusSearch   bool
 	procList      widget.List
-	procClicks    []widget.Clickable
+	procRows      map[procKey]*widget.Clickable
+	savedCfg      config
+	pendingCfg    config
+	cfgDirty      bool
+	cfgDirtyAt    time.Time
 	procListHover widgets.Hover
+	procRowH      int
+	bodyList      widget.List
 	selApp        netlim.ProcInfo
 	hasApp        bool
 
@@ -63,10 +74,47 @@ type Section struct {
 	diagRunning bool
 	diagLines   []diagLine
 
+	tickArmed atomic.Bool
+	tickWin   atomic.Pointer[app.Window]
+
 	mu           sync.Mutex
 	procs        []netlim.ProcInfo
 	procsLoading bool
 	lastErr      string
+}
+
+type procKey struct {
+	pid int32
+	exe string
+}
+
+func (s *Section) procRow(p netlim.ProcInfo) *widget.Clickable {
+	if s.procRows == nil {
+		s.procRows = make(map[procKey]*widget.Clickable)
+	}
+	k := procKey{p.PID, p.Exe}
+	c := s.procRows[k]
+	if c == nil {
+		c = new(widget.Clickable)
+		s.procRows[k] = c
+	}
+	return c
+}
+
+func (s *Section) sampleArrived() bool {
+	if !s.tickArmed.Swap(false) {
+		return false
+	}
+	if w := s.tickWin.Load(); w != nil {
+		w.Invalidate()
+	}
+	return true
+}
+
+func (s *Section) closePicker() {
+	s.pickerOpen = false
+	s.focusSearch = false
+	s.searchEd.SetText("")
 }
 
 type diagLine struct {
@@ -118,12 +166,14 @@ type config struct {
 
 func (s *Section) Init() {
 	s.mgr = netlim.New()
+	s.mgr.SetOnChange(func() { s.sampleArrived() })
 	s.mgr.SetMarkerPath(persist.NetlimitMarkerPath())
 	s.caps = s.mgr.Caps()
 	s.inEd.SingleLine = true
 	s.outEd.SingleLine = true
 	s.totalEd.SingleLine = true
 	s.searchEd.SingleLine = true
+	s.searchEd.Submit = true
 	s.inUnit.idx = 1
 	s.outUnit.idx = 1
 	s.totalUnit.idx = 1
@@ -134,6 +184,7 @@ func (s *Section) Init() {
 	s.secList.Axis = layout.Vertical
 	s.graphWindow = time.Minute
 	s.loadConfig()
+	s.savedCfg = s.currentConfig()
 	s.orphan = s.mgr.HasOrphan()
 	s.mgr.Start()
 }
@@ -178,11 +229,9 @@ func (s *Section) loadConfig() {
 	}
 }
 
-func (s *Section) saveConfig() {
+func (s *Section) currentConfig() config {
 	c := config{
 		Scope:   int(s.scope),
-		AppPath: s.selApp.Exe,
-		AppName: s.selApp.Name,
 		In:      s.inEd.Text(),
 		Out:     s.outEd.Text(),
 		Total:   s.totalEd.Text(),
@@ -192,12 +241,47 @@ func (s *Section) saveConfig() {
 		Unit:    s.inUnit.idx,
 		UnitMB:  s.inUnit.idx >= 1,
 	}
+	if s.hasApp {
+		c.AppPath = s.selApp.Exe
+		c.AppName = s.selApp.Name
+	}
+	return c
+}
+
+func (s *Section) saveConfig() {
+	c := s.currentConfig()
+	s.savedCfg = c
+	s.cfgDirty = false
 	if data, err := json.Marshal(c); err == nil {
 		_ = persist.AtomicWriteFile(persist.NetlimitConfigPath(), data)
 	}
 }
 
+func (s *Section) autosaveConfig(gtx layout.Context) {
+	const settle = 500 * time.Millisecond
+	if c := s.currentConfig(); c != s.savedCfg {
+		if !s.cfgDirty || c != s.pendingCfg {
+			s.cfgDirty = true
+			s.pendingCfg = c
+			s.cfgDirtyAt = gtx.Now
+		}
+	} else {
+		s.cfgDirty = false
+	}
+	if !s.cfgDirty {
+		return
+	}
+	if gtx.Now.Sub(s.cfgDirtyAt) >= settle {
+		s.saveConfig()
+		return
+	}
+	gtx.Execute(op.InvalidateCmd{At: s.cfgDirtyAt.Add(settle)})
+}
+
 func (s *Section) Close() {
+	if s.mgr != nil && s.cfgDirty {
+		s.saveConfig()
+	}
 	if s.mgr != nil {
 		_ = s.mgr.Close()
 	}

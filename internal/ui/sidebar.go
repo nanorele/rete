@@ -70,10 +70,12 @@ func (ui *AppUI) sidebarHost() *sidebar.Host {
 		ColsMenuBtn:     &ui.ColsMenuBtn,
 		ColsExpandAll:   &ui.ColsExpandAll,
 		ColsCollapseAll: &ui.ColsCollapseAll,
+		ColsAddSepBtn:   &ui.ColsAddSepBtn,
 		ColsMenuOpen:    &ui.ColsMenuOpen,
 		ImportEnvBtn:    &ui.ImportEnvBtn,
 		AddEnvBtn:       &ui.AddEnvBtn,
 		EnvsMenuBtn:     &ui.EnvsMenuBtn,
+		EnvsAddSepBtn:   &ui.EnvsAddSepBtn,
 		EnvsMenuOpen:    &ui.EnvsMenuOpen,
 		SidebarDropTag:  &ui.SidebarDropTag,
 		DropZones:       &ui.sidebarZones,
@@ -86,6 +88,7 @@ func (ui *AppUI) sidebarHost() *sidebar.Host {
 		ScriptsMenuBtn:     &ui.ScriptsMenuBtn,
 		ScriptsMenuOpen:    &ui.ScriptsMenuOpen,
 		ImportScriptBtn:    &ui.ImportScriptBtn,
+		ScriptsAddSepBtn:   &ui.ScriptsAddSepBtn,
 		ScriptRowH:         &ui.scriptRowH,
 		ScriptsHeight:      &ui.SidebarScriptsHeight,
 		ScriptsDrag:        &ui.SidebarScriptsDrag,
@@ -111,7 +114,7 @@ func (ui *AppUI) sidebarHost() *sidebar.Host {
 		},
 		OpenScript: func(id string) {
 			if ui.Flow == nil {
-				ui.Flow = flow.NewEditor()
+				ui.Flow = ui.newFlowEditor()
 			}
 			if ui.Flow.OpenScenario(id) {
 				ui.SetSidebarSection("flows")
@@ -121,7 +124,7 @@ func (ui *AppUI) sidebarHost() *sidebar.Host {
 		},
 		NewScript: func() {
 			if ui.Flow == nil {
-				ui.Flow = flow.NewEditor()
+				ui.Flow = ui.newFlowEditor()
 			}
 			ui.Flow.CreateNew()
 			ui.SetSidebarSection("flows")
@@ -144,6 +147,8 @@ func (ui *AppUI) sidebarHost() *sidebar.Host {
 			_ = flow.DeleteScenario(id)
 			ui.Window.Invalidate()
 		},
+		ScriptIsEmpty: ui.scriptIsEmpty,
+		Confirm:       ui.askDelete,
 		ImportScript: func(data []byte) {
 			if _, err := flow.ImportScenario(data); err == nil {
 				ui.Window.Invalidate()

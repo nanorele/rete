@@ -14,7 +14,14 @@ import (
 )
 
 const previewBatchSize = 8 * 1024 * 1024
-const jsonPreviewBatchSize = 8 * 1024 * 1024
+
+func previewBatchLimit() int64 {
+	mb := settings.PreviewMaxMB
+	if mb < 1 {
+		mb = 100
+	}
+	return int64(mb) << 20
+}
 
 var previewBufPool = sync.Pool{
 	New: func() any {
@@ -63,10 +70,7 @@ func loadPreviewFromFile(path string, totalSize int64, state *JSONFormatterState
 	isJSON := settings.AutoFormatJSON &&
 		(looksLikeJSON(probe[:pn]) || syntax.Detect(contentType, nil) == syntax.LangJSON)
 
-	batchSize := int64(previewBatchSize)
-	if isJSON {
-		batchSize = int64(jsonPreviewBatchSize)
-	}
+	batchSize := previewBatchLimit()
 	readSize := totalSize
 	if readSize > batchSize {
 		readSize = batchSize
@@ -124,10 +128,7 @@ func (t *RequestTab) loadMorePreview() {
 
 	filePath := t.respFile
 	offset := loaded
-	batchLimit := int64(previewBatchSize)
-	if t.respIsJSON {
-		batchLimit = int64(jsonPreviewBatchSize)
-	}
+	batchLimit := previewBatchLimit()
 	readSize := t.respSize - loaded
 	if readSize > batchLimit {
 		readSize = batchLimit

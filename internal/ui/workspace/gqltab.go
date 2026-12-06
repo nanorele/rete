@@ -27,6 +27,9 @@ type GQLSession struct {
 	varsSecRec     int
 	varsPanePx     float32
 	varsDrawn      int
+
+	QueryBox editorBox
+	VarsBox  editorBox
 }
 
 func newGQLSession() *GQLSession {

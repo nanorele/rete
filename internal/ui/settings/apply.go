@@ -66,11 +66,14 @@ func Apply(th *material.Theme, s model.AppSettings) {
 	AcceptEncoding = s.DefaultAcceptEncoding
 	BracketColorization = s.BracketPairColorization
 	StackBreakpointDp = s.StackBreakpointDp
-	oldClient := HTTPClient
-	HTTPClient = buildHTTPClient(s)
-	if oldClient != nil && oldClient != HTTPClient {
-		if tr, ok := oldClient.Transport.(*http.Transport); ok {
-			tr.CloseIdleConnections()
+	if key := httpKeyOf(s); HTTPClient == nil || HTTPClient != httpBuilt || key != httpBuiltKey {
+		oldClient := HTTPClient
+		HTTPClient = buildHTTPClient(s)
+		httpBuilt, httpBuiltKey = HTTPClient, key
+		if oldClient != nil && oldClient != HTTPClient {
+			if tr, ok := oldClient.Transport.(*http.Transport); ok {
+				tr.CloseIdleConnections()
+			}
 		}
 	}
 	if th != nil {
@@ -79,6 +82,34 @@ func Apply(th *material.Theme, s model.AppSettings) {
 		th.ContrastBg = theme.Accent
 		th.ContrastFg = theme.AccentFg
 		th.TextSize = unit.Sp(float32(s.UITextSize))
+	}
+}
+
+type httpKey struct {
+	verifySSL, keepAlive, disableHTTP2, cookieJar, followRedirects bool
+	maxConns, connectTO, tlsTO, idleTO, requestTO, maxRedirects    int
+	proxy                                                          string
+}
+
+var (
+	httpBuilt    *http.Client
+	httpBuiltKey httpKey
+)
+
+func httpKeyOf(s model.AppSettings) httpKey {
+	return httpKey{
+		verifySSL:       s.VerifySSL,
+		keepAlive:       s.KeepAlive,
+		disableHTTP2:    s.DisableHTTP2,
+		cookieJar:       s.CookieJarEnabled,
+		followRedirects: s.FollowRedirects,
+		maxConns:        s.MaxConnsPerHost,
+		connectTO:       s.ConnectTimeoutSec,
+		tlsTO:           s.TLSHandshakeTimeoutSec,
+		idleTO:          s.IdleConnTimeoutSec,
+		requestTO:       s.RequestTimeoutSec,
+		maxRedirects:    s.MaxRedirects,
+		proxy:           strings.TrimSpace(s.Proxy),
 	}
 }
 

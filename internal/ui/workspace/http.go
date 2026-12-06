@@ -83,6 +83,9 @@ func (t *RequestTab) CancelRequest() {
 		t.cancelFn()
 		t.cancelFn = nil
 	}
+	if t.Method == MethodWS && t.WS != nil && t.WS.State() == WSStateConnecting {
+		t.WSDisconnect()
+	}
 }
 
 func CleanupOrphanRespTmp() {
@@ -270,21 +273,41 @@ func (t *RequestTab) buildBody(ctx context.Context, env map[string]string) (io.R
 		return f, ct, nil
 	}
 
-	reqBody := bodyReplacer.Replace(t.ReqEditor.Text())
+	return strings.NewReader(renderRawBody(t.ReqEditor.Text(), env, currentRawBodyOpts())), "", nil
+}
+
+type rawBodyOpts struct {
+	trimWS        bool
+	stripComments bool
+	autoFormat    bool
+	indent        int
+}
+
+func currentRawBodyOpts() rawBodyOpts {
+	return rawBodyOpts{
+		trimWS:        settings.TrimTrailingWS,
+		stripComments: settings.StripJSONComments,
+		autoFormat:    settings.AutoFormatJSONRequest,
+		indent:        settings.JSONIndent,
+	}
+}
+
+func renderRawBody(raw string, env map[string]string, o rawBodyOpts) string {
+	reqBody := bodyReplacer.Replace(raw)
 	reqBody = processTemplate(reqBody, env)
-	if settings.TrimTrailingWS {
+	if o.trimWS {
 		reqBody = trimTrailingWhitespace(reqBody)
 	}
-	if settings.StripJSONComments {
+	if o.stripComments {
 		strippedBody := utils.StripJSONComments(reqBody)
 		if json.Valid([]byte(strippedBody)) {
 			reqBody = strippedBody
 		}
 	}
-	if settings.AutoFormatJSONRequest && json.Valid([]byte(reqBody)) {
+	if o.autoFormat && json.Valid([]byte(reqBody)) {
 		var v interface{}
 		if err := json.Unmarshal([]byte(reqBody), &v); err == nil {
-			indent := settings.JSONIndent
+			indent := o.indent
 			if indent < 0 {
 				indent = 2
 			}
@@ -294,7 +317,42 @@ func (t *RequestTab) buildBody(ctx context.Context, env map[string]string) (io.R
 			}
 		}
 	}
-	return strings.NewReader(reqBody), "", nil
+	return reqBody
+}
+
+func (t *RequestTab) hasRawBody() bool {
+	if t.Method == MethodGraphQL {
+		return false
+	}
+	switch t.BodyType {
+	case model.BodyNone, model.BodyURLEncoded, model.BodyFormData, model.BodyBinary:
+		return false
+	}
+	return true
+}
+
+type requestPlan struct {
+	req     *http.Request
+	ctx     context.Context
+	cancel  context.CancelFunc
+	rawBody func() string
+}
+
+func (p *requestPlan) attachBody() {
+	if p.rawBody == nil {
+		return
+	}
+	body := p.rawBody()
+	p.rawBody = nil
+	if body == "" {
+		p.req.ContentLength = 0
+		p.req.Body = http.NoBody
+		p.req.GetBody = func() (io.ReadCloser, error) { return http.NoBody, nil }
+		return
+	}
+	p.req.ContentLength = int64(len(body))
+	p.req.Body = io.NopCloser(strings.NewReader(body))
+	p.req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(body)), nil }
 }
 
 func trimTrailingWhitespace(s string) string {
@@ -302,13 +360,22 @@ func trimTrailingWhitespace(s string) string {
 }
 
 func (t *RequestTab) prepareRequest(parent context.Context, env map[string]string) (*http.Request, context.Context, context.CancelFunc, error) {
+	p, err := t.planRequest(parent, env)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	p.attachBody()
+	return p.req, p.ctx, p.cancel, nil
+}
+
+func (t *RequestTab) planRequest(parent context.Context, env map[string]string) (*requestPlan, error) {
 	urlRaw := strings.ReplaceAll(t.URLInput.Text(), "\n", "")
 	urlRaw = strings.ReplaceAll(urlRaw, "\t", "")
 	urlRaw = strings.TrimSpace(utils.SanitizeText(urlRaw))
 	rawURL := processTemplate(urlRaw, env)
 
 	if rawURL == "" {
-		return nil, nil, nil, errors.New("empty URL")
+		return nil, errors.New("empty URL")
 	}
 	if !strings.HasPrefix(rawURL, "http://") && !strings.HasPrefix(rawURL, "https://") {
 		rawURL = "http://" + rawURL
@@ -320,16 +387,26 @@ func (t *RequestTab) prepareRequest(parent context.Context, env map[string]strin
 	}
 	ctx, cancel := context.WithCancel(parent)
 
-	bodyReader, explicitContentType, buildErr := t.buildBody(ctx, env)
-	if buildErr != nil {
-		cancel()
-		return nil, nil, nil, buildErr
+	plan := &requestPlan{ctx: ctx, cancel: cancel}
+	var bodyReader io.Reader
+	var explicitContentType string
+	if t.hasRawBody() {
+		raw, opts := t.ReqEditor.Text(), currentRawBodyOpts()
+		plan.rawBody = func() string { return renderRawBody(raw, env, opts) }
+	} else {
+		var buildErr error
+		bodyReader, explicitContentType, buildErr = t.buildBody(ctx, env)
+		if buildErr != nil {
+			cancel()
+			return nil, buildErr
+		}
 	}
 	req, err := http.NewRequestWithContext(ctx, t.httpMethod(), rawURL, bodyReader)
 	if err != nil {
 		cancel()
-		return nil, nil, nil, err
+		return nil, err
 	}
+	plan.req = req
 
 	t.UpdateSystemHeaders()
 	for _, h := range t.Headers {
@@ -355,6 +432,9 @@ func (t *RequestTab) prepareRequest(parent context.Context, env map[string]strin
 	if explicitContentType != "" {
 		req.Header.Set("Content-Type", explicitContentType)
 	}
+	if t.suppressedAuto["user-agent"] && req.Header.Get("User-Agent") == "" {
+		req.Header.Set("User-Agent", "")
+	}
 	if ae := strings.TrimSpace(settings.AcceptEncoding); ae != "" && req.Header.Get("Accept-Encoding") == "" {
 		req.Header.Set("Accept-Encoding", ae)
 	}
@@ -364,7 +444,7 @@ func (t *RequestTab) prepareRequest(parent context.Context, env map[string]strin
 			req.Header.Set("Connection", "close")
 		}
 	}
-	return req, ctx, cancel, nil
+	return plan, nil
 }
 
 func (t *RequestTab) drainAppendChan() {
@@ -601,16 +681,17 @@ func (t *RequestTab) streamResponse(ctx context.Context, reqID uint64, body io.R
 func (t *RequestTab) ExecuteRequest(parent context.Context, win *app.Window, env map[string]string) {
 	t.beginRequest()
 
-	req, ctx, cancel, err := t.prepareRequest(parent, env)
+	plan, err := t.planRequest(parent, env)
 	if err != nil {
 		t.Status = "Error: " + err.Error()
 		t.isRequesting = false
 		win.Invalidate()
 		return
 	}
+	ctx, cancel := plan.ctx, plan.cancel
 	var timings Timings
 	var firstByteAt time.Time
-	req = req.WithContext(attachTrace(req.Context(), &timings, &firstByteAt))
+	plan.req = plan.req.WithContext(attachTrace(plan.req.Context(), &timings, &firstByteAt))
 	t.cancelFn = cancel
 	reqID := t.requestID.Load()
 	fmtState := t.jsonFmtState
@@ -626,6 +707,8 @@ func (t *RequestTab) ExecuteRequest(parent context.Context, win *app.Window, env
 			win.Invalidate()
 		}()
 
+		plan.attachBody()
+		req := plan.req
 		start := time.Now()
 		resp, err := settings.HTTPClient.Do(req)
 		if err != nil {
@@ -692,7 +775,7 @@ func (t *RequestTab) ExecuteRequestToFile(parent context.Context, win *app.Windo
 	t.beginRequest()
 	t.PreviewEnabled = false
 
-	req, ctx, cancel, err := t.prepareRequest(parent, env)
+	plan, err := t.planRequest(parent, env)
 	if err != nil {
 		t.Status = "Error: " + err.Error()
 		t.isRequesting = false
@@ -700,9 +783,10 @@ func (t *RequestTab) ExecuteRequestToFile(parent context.Context, win *app.Windo
 		win.Invalidate()
 		return
 	}
+	ctx, cancel := plan.ctx, plan.cancel
 	var timings Timings
 	var firstByteAt time.Time
-	req = req.WithContext(attachTrace(req.Context(), &timings, &firstByteAt))
+	plan.req = plan.req.WithContext(attachTrace(plan.req.Context(), &timings, &firstByteAt))
 	t.cancelFn = cancel
 	reqID := t.requestID.Load()
 
@@ -717,6 +801,8 @@ func (t *RequestTab) ExecuteRequestToFile(parent context.Context, win *app.Windo
 			win.Invalidate()
 		}()
 
+		plan.attachBody()
+		req := plan.req
 		start := time.Now()
 		resp, err := settings.HTTPClient.Do(req)
 		if err != nil {

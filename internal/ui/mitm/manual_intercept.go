@@ -1,6 +1,7 @@
 package mitm
 
 import (
+	"context"
 	"sync"
 	"sync/atomic"
 )
@@ -86,8 +87,15 @@ func (in *Interceptor) Queue() []*Held {
 // the message should be dropped. If interception is off it returns immediately
 // with the original raw bytes.
 func (in *Interceptor) Hold(h *Held) ([]byte, bool) {
+	return in.HoldContext(context.Background(), h)
+}
+
+func (in *Interceptor) HoldContext(ctx context.Context, h *Held) ([]byte, bool) {
 	if !in.on.Load() {
 		return h.Raw, false
+	}
+	if ctx.Err() != nil {
+		return h.Raw, true
 	}
 	h.resume = make(chan heldResult, 1)
 	in.mu.Lock()
@@ -97,8 +105,28 @@ func (in *Interceptor) Hold(h *Held) ([]byte, bool) {
 	in.mu.Unlock()
 	in.emit()
 
-	res := <-h.resume
-	return res.edited, res.drop
+	select {
+	case res := <-h.resume:
+		return res.edited, res.drop
+	case <-ctx.Done():
+		in.resolve(h.ID, nil, true)
+		res := <-h.resume
+		return res.edited, res.drop
+	}
+}
+
+func (in *Interceptor) dropAll() {
+	in.mu.Lock()
+	q := in.queue
+	in.queue = nil
+	in.mu.Unlock()
+	if len(q) == 0 {
+		return
+	}
+	for _, h := range q {
+		h.resume <- heldResult{edited: h.Raw, drop: true}
+	}
+	in.emit()
 }
 
 func (in *Interceptor) resolve(id uint64, edited []byte, drop bool) {

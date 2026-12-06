@@ -338,6 +338,7 @@ const (
 type InterceptCond struct {
 	Enabled bool
 	Or      bool // true = OR with previous, false = AND
+	Not     bool
 	Field   string
 	Value   string
 }
@@ -425,7 +426,7 @@ func (ir *InterceptRules) ShouldIntercept(kind string, f *Flow, inScope bool) bo
 		if !r.Enabled {
 			continue
 		}
-		m := condMatch(r, f, inScope)
+		m := condMatch(r, f, inScope) != r.Not
 		if first {
 			result = m
 			first = false

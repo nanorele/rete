@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net"
 	"sync"
+	"sync/atomic"
+	"time"
 )
 
 var ErrConnClosed = errors.New("ws: connection closed")
@@ -21,7 +23,11 @@ type Conn struct {
 	writeMu sync.Mutex
 	closed  bool
 	closeMu sync.Mutex
+
+	writeTimeout atomic.Int64
 }
+
+func (c *Conn) SetWriteTimeout(d time.Duration) { c.writeTimeout.Store(int64(d)) }
 
 func NewConn(rwc net.Conn, br *bufio.Reader, isClient bool, ext ExtParams) (*Conn, error) {
 	if br == nil {
@@ -113,7 +119,18 @@ func (c *Conn) WriteMessage(op Opcode, payload []byte) error {
 		hdr.RSV1 = true
 		hdr.Length = uint64(len(payload))
 	}
-	return WriteFrame(c.rwc, hdr, payload)
+	timeout := time.Duration(c.writeTimeout.Load())
+	if timeout > 0 {
+		_ = c.rwc.SetWriteDeadline(time.Now().Add(timeout))
+	}
+	err := WriteFrame(c.rwc, hdr, payload)
+	if err != nil && timeout > 0 {
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			_ = c.Close()
+		}
+	}
+	return err
 }
 
 func (c *Conn) WriteClose(code CloseCode, reason string) error {

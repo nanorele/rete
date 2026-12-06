@@ -137,8 +137,57 @@ func TestEscapeDismisses(t *testing.T) {
 	if rg.s.Open {
 		t.Error("Escape must close the popup")
 	}
-	if rg.dismissed == 0 {
-		t.Error("Escape must invoke OnDismiss")
+	if rg.dismissed != 0 {
+		t.Error("Escape cancels: it must not save through OnDismiss")
+	}
+}
+
+func TestEscapeDiscardsAnEditedValue(t *testing.T) {
+	rg := openRig(t, twoEnvs(), "e1")
+	rg.s.Editor.SetText("typed-by-mistake")
+	rg.frames(2)
+	rg.keyPress(key.NameEscape)
+	if rg.s.Open {
+		t.Fatal("Escape must close the popup")
+	}
+	if rg.dismissed != 0 {
+		t.Fatal("Escape saved the edited value; it must discard it")
+	}
+}
+
+func TestEscapeClosesTheEnvironmentListFirst(t *testing.T) {
+	rg := openRig(t, twoEnvs(), "e1")
+	rg.s.EnvMenuOpen = true
+	rg.frames(2)
+	rg.keyPress(key.NameEscape)
+	if rg.s.EnvMenuOpen {
+		t.Fatal("Escape must close the environment list")
+	}
+	if !rg.s.Open {
+		t.Fatal("the first Escape closes only the environment list, the popup stays")
+	}
+	rg.keyPress(key.NameEscape)
+	if rg.s.Open {
+		t.Fatal("the second Escape closes the popup")
+	}
+}
+
+func TestSeparatorsAreNotSelectableEnvironments(t *testing.T) {
+	envs := twoEnvs()
+	sep := &environments.EnvironmentUI{Data: &model.ParsedEnvironment{ID: "sep_1"}, IsSeparator: true}
+	envs = []*environments.EnvironmentUI{envs[0], sep, envs[1]}
+	rg := openRig(t, envs, "e1")
+	rg.s.EnvMenuOpen = true
+	rg.frames(3)
+	if len(rg.s.EnvClicks) < 3 {
+		t.Fatalf("setup: %d env clickables", len(rg.s.EnvClicks))
+	}
+	rg.s.EnvClicks[2].Click()
+	rg.frames(2)
+	for _, id := range rg.selected {
+		if id == "sep_1" {
+			t.Fatal("a separator row was selected as the active environment")
+		}
 	}
 }
 
@@ -849,4 +898,37 @@ func TestLayoutWithEmptyValueVar(t *testing.T) {
 	host := makeHost(envs, "e1")
 	gtx := newGtx(800, 600)
 	s.Layout(gtx, host)
+}
+
+func TestEnvMenuOpenKeepsPopupUnderPointer(t *testing.T) {
+	rg := newRig(t, twoEnvs(), "e1", image.Pt(900, 440))
+	rg.s.OpenAt("token", "dev-tok", nil, struct{ Start, End int }{Start: 1, End: 5}, f32.Pt(100, 300), "e1")
+	rg.frames(2)
+	for i := 0; i < 10; i++ {
+		rg.moveTo(150, 395)
+	}
+	if !rg.s.Open {
+		t.Fatal("precondition: y=395 must be inside the closed popup")
+	}
+	rg.s.EnvMenuOpen = true
+	for i := 0; i < 30; i++ {
+		rg.moveTo(150, 395)
+	}
+	if !rg.s.Open {
+		t.Fatal("opening the environment list must not move the popup away from the pointer and auto-close it")
+	}
+}
+
+func TestFlippedPopupDoesNotCoverItsChip(t *testing.T) {
+	rg := newRig(t, twoEnvs(), "e1", image.Pt(900, 300))
+	rg.host.ChipHovered = func() bool { return true }
+	chipBottom := float32(290)
+	rg.s.OpenAt("token", "dev-tok", nil, struct{ Start, End int }{Start: 1, End: 5}, f32.Pt(100, chipBottom), "e1")
+	rg.frames(3)
+	if !rg.s.above {
+		t.Fatal("setup: the popup must flip above a chip at the bottom of the window")
+	}
+	if bottom := rg.s.lastRect.Max.Y; bottom > int(chipBottom)-10 {
+		t.Fatalf("the flipped popup ends at y=%d and covers its chip (chip bottom %v): the pointer lands on the popup and the chip text is hidden", bottom, chipBottom)
+	}
 }

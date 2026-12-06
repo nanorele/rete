@@ -15,7 +15,9 @@ import (
 	"github.com/nanorele/gio/gesture"
 	"github.com/nanorele/gio/io/event"
 	"github.com/nanorele/gio/io/pointer"
+	"github.com/nanorele/gio/io/semantic"
 	"github.com/nanorele/gio/layout"
+	"github.com/nanorele/gio/op"
 	"github.com/nanorele/gio/op/clip"
 	"github.com/nanorele/gio/op/paint"
 	"github.com/nanorele/gio/text"
@@ -47,12 +49,13 @@ func (s *Section) split(gtx layout.Context) (leftW, handleW, rightW int) {
 	totalW := gtx.Constraints.Max.X
 	handleW = gtx.Dp(unit.Dp(6))
 
+	minLeft, minRight := gtx.Dp(unit.Dp(240)), gtx.Dp(unit.Dp(280))
 	clampLeft := func(w int) int {
-		if w < 240 {
-			w = 240
+		if w < minLeft {
+			w = minLeft
 		}
-		if w > totalW-handleW-280 {
-			w = totalW - handleW - 280
+		if w > totalW-handleW-minRight {
+			w = totalW - handleW - minRight
 		}
 		if w < 0 {
 			w = 0
@@ -116,16 +119,104 @@ func (s *Section) splitHandle(gtx layout.Context, handleW int) layout.Dimensions
 	return layout.Dimensions{Size: size}
 }
 
+const (
+	colIndex = iota
+	colMethod
+	colStatus
+	colDomain
+	colFile
+	colType
+	colSize
+)
+
+var (
+	tableKindsFull  = []int{colIndex, colMethod, colStatus, colDomain, colFile, colType, colSize}
+	tableKindsMid   = []int{colIndex, colMethod, colStatus, colDomain, colFile, colSize}
+	tableKindsSmall = []int{colIndex, colStatus, colFile, colSize}
+	tableKindsTiny  = []int{colStatus, colFile}
+)
+
+const tableFlexMin = 48
+
 func tableColumns() []widgets.TableColumn {
-	return []widgets.TableColumn{
-		{Title: "#", Width: unit.Dp(32), Align: text.Start},
-		{Title: "Method", Width: unit.Dp(56), Align: text.Start},
-		{Title: "Status", Width: unit.Dp(48), Align: text.Start},
-		{Title: "Domain", Width: unit.Dp(150), Min: unit.Dp(60), Align: text.Start},
-		{Title: "File", Width: 0, Align: text.Start},
-		{Title: "Type", Width: unit.Dp(90), Min: unit.Dp(48), Align: text.Start},
-		{Title: "Size", Width: unit.Dp(64), Align: text.End},
+	return columnsFor(tableKindsFull)
+}
+
+func columnsFor(kinds []int) []widgets.TableColumn {
+	all := map[int]widgets.TableColumn{
+		colIndex:  {Title: "#", Width: unit.Dp(32), Align: text.Start},
+		colMethod: {Title: "Method", Width: unit.Dp(56), Align: text.Start},
+		colStatus: {Title: "Status", Width: unit.Dp(48), Align: text.Start},
+		colDomain: {Title: "Domain", Width: unit.Dp(150), Min: unit.Dp(60), Align: text.Start},
+		colFile:   {Title: "File", Width: 0, Align: text.Start},
+		colType:   {Title: "Type", Width: unit.Dp(90), Min: unit.Dp(48), Align: text.Start},
+		colSize:   {Title: "Size", Width: unit.Dp(64), Align: text.End},
 	}
+	out := make([]widgets.TableColumn, len(kinds))
+	for i, k := range kinds {
+		out[i] = all[k]
+	}
+	if len(kinds) < len(tableKindsFull) {
+		for i, k := range kinds {
+			if k == colDomain {
+				out[i].Width = unit.Dp(120)
+			}
+		}
+	}
+	return out
+}
+
+func fixedDp(kinds []int) int {
+	sum := 0
+	for _, c := range columnsFor(kinds) {
+		sum += int(c.Width)
+	}
+	return sum
+}
+
+func (s *Section) tableFor(gtx layout.Context, contentW int) (*widgets.Table, []int) {
+	fits := func(kinds []int, flexDp int) bool {
+		return contentW >= gtx.Dp(unit.Dp(float32(fixedDp(kinds)+flexDp)))
+	}
+	slot, kinds := &s.tableTiny, tableKindsTiny
+	switch {
+	case fits(tableKindsFull, 120):
+		slot, kinds = &s.Table, tableKindsFull
+	case fits(tableKindsMid, 120):
+		slot, kinds = &s.tableMid, tableKindsMid
+	case fits(tableKindsSmall, 80):
+		slot, kinds = &s.tableSmall, tableKindsSmall
+	}
+	if *slot == nil {
+		*slot = widgets.NewTable(columnsFor(kinds))
+	}
+	flexIdx := 0
+	for i, k := range kinds {
+		if k == colFile {
+			flexIdx = i
+		}
+	}
+	if tableFlexWidth(gtx, *slot, contentW, flexIdx) < gtx.Dp(unit.Dp(tableFlexMin)) && contentW >= gtx.Dp(unit.Dp(float32(fixedDp(kinds)+tableFlexMin))) {
+		*slot = widgets.NewTable(columnsFor(kinds))
+	}
+	return *slot, kinds
+}
+
+func tableFlexWidth(gtx layout.Context, t *widgets.Table, contentW, flexIdx int) int {
+	w := 0
+	gtx.Constraints = layout.Constraints{Max: image.Pt(contentW, gtx.Constraints.Max.Y)}
+	macro := op.Record(gtx.Ops)
+	t.Row(gtx, func(i int) layout.Widget {
+		if i != flexIdx {
+			return nil
+		}
+		return func(gtx layout.Context) layout.Dimensions {
+			w = gtx.Constraints.Max.X
+			return layout.Dimensions{}
+		}
+	})
+	macro.Stop()
+	return w
 }
 
 func (s *Section) requestTable(gtx layout.Context) layout.Dimensions {
@@ -140,24 +231,42 @@ func (s *Section) requestTable(gtx layout.Context) layout.Dimensions {
 		}
 		return centered(th, gtx, msg)
 	}
+	for i, clk := range s.reqSet.live {
+		for clk.Clicked(gtx) {
+			if i < len(entries) {
+				s.SelReq = i
+			}
+		}
+	}
+	fullW := gtx.Constraints.Max.X
+	gutter := gtx.Dp(material.Scrollbar(th, &s.ReqList.Scrollbar).Width())
+	rowW := max(fullW-gutter, 0)
+	tbl, kinds := s.tableFor(gtx, rowW-2*gtx.Dp(unit.Dp(widgets.TableHInset)))
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-		layout.Rigid(func(gtx layout.Context) layout.Dimensions { return s.Table.Header(gtx, th) }),
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			paint.FillShape(gtx.Ops, theme.BgDark, clip.Rect{Max: image.Pt(fullW, gtx.Dp(unit.Dp(24)))}.Op())
+			gtx.Constraints.Max.X = rowW
+			gtx.Constraints.Min.X = min(gtx.Constraints.Min.X, rowW)
+			d := tbl.Header(gtx, th)
+			d.Size.X = fullW
+			return d
+		}),
 		layout.Rigid(hLine),
 		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-			for len(s.ReqRows) < len(entries) {
-				s.ReqRows = append(s.ReqRows, &widget.Clickable{})
-			}
 			if len(s.rowCache) != len(entries) {
 				s.rowCache = buildRowCache(entries)
 			}
-			return material.List(th, &s.ReqList).Layout(gtx, len(vis), func(gtx layout.Context, row int) layout.Dimensions {
+			s.ReqRows = resetRowSlots(s.ReqRows, len(entries))
+			l := material.List(th, &s.ReqList)
+			l.AnchorStrategy = material.Overlay
+			dims := l.Layout(gtx, len(vis), func(gtx layout.Context, row int) layout.Dimensions {
 				i := vis[row]
-				clk := s.ReqRows[i]
-				for clk.Clicked(gtx) {
-					s.SelReq = i
-				}
-				return requestRow(gtx, th, s.Table, &s.rowCache[i], &entries[i], clk, s.SelReq == i)
+				clk := s.reqSet.at(i)
+				s.ReqRows[i] = clk
+				return requestRow(gtx, th, tbl, kinds, &s.rowCache[i], &entries[i], clk, s.SelReq == i, gutter)
 			})
+			s.reqSet.commit()
+			return dims
 		}),
 	)
 }
@@ -182,35 +291,56 @@ func buildRowCache(entries []har.Entry) []rowDisplay {
 	return out
 }
 
-func requestRow(gtx layout.Context, th *material.Theme, t *widgets.Table, d *rowDisplay, e *har.Entry, clk *widget.Clickable, selected bool) layout.Dimensions {
+const listRowDp = 28
+
+func rowBand(gtx layout.Context, bg color.NRGBA, minH unit.Dp, content layout.Widget) layout.Dimensions {
+	fullW := gtx.Constraints.Max.X
+	cgtx := gtx
+	cgtx.Constraints.Min.Y = 0
+	macro := op.Record(gtx.Ops)
+	d := content(cgtx)
+	call := macro.Stop()
+	h := max(gtx.Dp(minH), d.Size.Y)
+	paint.FillShape(gtx.Ops, bg, clip.Rect{Max: image.Pt(fullW, h)}.Op())
+	off := op.Offset(image.Pt(0, (h-d.Size.Y)/2)).Push(gtx.Ops)
+	call.Add(gtx.Ops)
+	off.Pop()
+	return layout.Dimensions{Size: image.Pt(fullW, h)}
+}
+
+func requestRow(gtx layout.Context, th *material.Theme, t *widgets.Table, kinds []int, d *rowDisplay, e *har.Entry, clk *widget.Clickable, selected bool, gutter int) layout.Dimensions {
 	return clk.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		rowH := gtx.Dp(unit.Dp(22))
-		gtx.Constraints.Min.Y = rowH
 		bg := theme.Bg
 		if selected {
 			bg = theme.AccentDim
 		} else if clk.Hovered() {
 			bg = theme.BgHover
 		}
-		paint.FillShape(gtx.Ops, bg, clip.Rect{Max: image.Pt(gtx.Constraints.Max.X, rowH)}.Op())
-		return layout.Inset{Top: unit.Dp(3), Bottom: unit.Dp(3), Left: unit.Dp(widgets.TableHInset), Right: unit.Dp(widgets.TableHInset)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			return t.Row(gtx, func(i int) layout.Widget {
-				switch i {
-				case 0:
-					return textCell(th, d.index, text.Start, theme.FgMuted, true)
-				case 1:
-					return methodCellW(th, e.Request.Method)
-				case 2:
-					return statusCellW(th, e.Response.Status)
-				case 3:
-					return textCell(th, d.domain, text.Start, theme.FgMuted, true)
-				case 4:
-					return textCell(th, d.file, text.Start, th.Fg, true)
-				case 5:
-					return textCell(th, d.typ, text.Start, theme.FgMuted, false)
-				default:
-					return textCell(th, d.size, text.End, theme.FgMuted, true)
-				}
+		semantic.SelectedOp(selected).Add(gtx.Ops)
+		contentW := max(gtx.Constraints.Max.X-gutter, 0)
+		pointer.CursorPointer.Add(gtx.Ops)
+		return rowBand(gtx, bg, unit.Dp(listRowDp), func(gtx layout.Context) layout.Dimensions {
+			gtx.Constraints.Max.X = contentW
+			gtx.Constraints.Min.X = min(gtx.Constraints.Min.X, contentW)
+			return layout.Inset{Top: unit.Dp(3), Bottom: unit.Dp(3), Left: unit.Dp(widgets.TableHInset), Right: unit.Dp(widgets.TableHInset)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				return t.Row(gtx, func(i int) layout.Widget {
+					switch kinds[i] {
+					case colIndex:
+						return textCell(th, d.index, text.Start, theme.FgMuted, true)
+					case colMethod:
+						return methodCellW(th, e.Request.Method)
+					case colStatus:
+						return statusCellW(th, e.Response.Status)
+					case colDomain:
+						return textCell(th, d.domain, text.Start, theme.FgMuted, true)
+					case colFile:
+						return textCell(th, d.file, text.Start, th.Fg, true)
+					case colType:
+						return textCell(th, d.typ, text.Start, theme.FgMuted, false)
+					default:
+						return textCell(th, d.size, text.End, theme.FgMuted, true)
+					}
+				})
 			})
 		})
 	})
@@ -259,11 +389,11 @@ func statusColor(code int) color.NRGBA {
 	case code >= 500:
 		return theme.Danger
 	case code >= 400:
-		return theme.VarMissing
+		return theme.MethodPost
 	case code >= 300:
 		return theme.Accent
 	case code >= 200:
-		return theme.VarFound
+		return theme.MethodGet
 	default:
 		return theme.FgMuted
 	}

@@ -1,6 +1,7 @@
 package mitm
 
 import (
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -67,6 +68,10 @@ type Flow struct {
 	// stored marks a flow currently held by its Store, so Update knows
 	// whether the flow's bodies count towards the store's byte total.
 	stored bool
+
+	rev uint64
+
+	respMime string
 }
 
 const (
@@ -132,6 +137,7 @@ func (s *Store) Add(f *Flow) *Flow {
 		clear(s.flows[len(s.flows):cap(s.flows)])
 	}
 	s.rev++
+	f.rev = s.rev
 	s.mu.Unlock()
 	s.emit()
 	return f
@@ -158,6 +164,9 @@ func (s *Store) Update(f *Flow, fn func()) {
 		s.bytes += flowBytes(f) - before
 	}
 	s.rev++
+	if f != nil {
+		f.rev = s.rev
+	}
 	s.mu.Unlock()
 	s.emit()
 }
@@ -216,6 +225,7 @@ func (s *Store) SnapshotMeta() []*Flow {
 	cache := make([]*Flow, len(s.flows))
 	for i, f := range s.flows {
 		back[i] = *f
+		back[i].respMime = strings.ToLower(contentType(f.RespHeaders))
 		back[i].ReqBody = nil
 		back[i].RespBody = nil
 		back[i].ReqHeaders = nil

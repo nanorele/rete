@@ -11,6 +11,7 @@ import (
 
 	"github.com/nanorele/gio/app"
 	"github.com/nanorele/gio/io/key"
+	"github.com/nanorele/gio/io/pointer"
 	"github.com/nanorele/gio/layout"
 	"github.com/nanorele/gio/op/clip"
 	"github.com/nanorele/gio/op/paint"
@@ -126,7 +127,11 @@ func (env *EnvironmentUI) Commit(onDirty func()) {
 	if env == nil || env.Data == nil {
 		return
 	}
-	env.Data.Name = env.NameEditor.Text()
+	if name := strings.TrimSpace(env.NameEditor.Text()); name != "" {
+		env.Data.Name = name
+	} else {
+		env.NameEditor.SetText(env.Data.Name)
+	}
 	env.Data.HighlightColor = env.editedColor()
 	env.Data.Vars = env.editedVars()
 	env.dirtyValid = false
@@ -134,6 +139,11 @@ func (env *EnvironmentUI) Commit(onDirty func()) {
 	if onDirty != nil {
 		onDirty()
 	}
+}
+
+func (env *EnvironmentUI) rowLive(i int) bool {
+	p := env.List.Position
+	return i >= p.First-1 && i <= p.First+p.Count+1
 }
 
 func drainFieldEvents(gtx layout.Context, ed *widget.Editor) {
@@ -160,9 +170,11 @@ func (env *EnvironmentUI) LayoutEditor(gtx layout.Context, host *EditorHost) lay
 	// edit when a keystroke and the click land in the same frame.
 	drainFieldEvents(gtx, &env.NameEditor)
 	drainFieldEvents(gtx, &env.ColorEditor)
-	for _, r := range env.Rows {
-		drainFieldEvents(gtx, &r.KeyEditor)
-		drainFieldEvents(gtx, &r.ValEditor)
+	for i, r := range env.Rows {
+		if env.rowLive(i) || gtx.Focused(&r.KeyEditor) || gtx.Focused(&r.ValEditor) {
+			drainFieldEvents(gtx, &r.KeyEditor)
+			drainFieldEvents(gtx, &r.ValEditor)
+		}
 	}
 
 	if env.BackBtn.Clicked(gtx) {
@@ -225,21 +237,23 @@ func (env *EnvironmentUI) LayoutEditor(gtx layout.Context, host *EditorHost) lay
 	return layout.UniformInset(unit.Dp(16)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				headerW := gtx.Constraints.Max.X
 				return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return material.Clickable(gtx, &env.BackBtn, func(gtx layout.Context) layout.Dimensions {
+						return env.BackBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+							size := gtx.Dp(28)
+							gtx.Constraints.Min = image.Pt(size, size)
+							gtx.Constraints.Max = gtx.Constraints.Min
 							bg := theme.Border
 							if env.BackBtn.Hovered() {
 								bg = theme.BorderLight
 							}
 							paint.FillShape(gtx.Ops, bg, clip.Rect{Max: gtx.Constraints.Min}.Op())
-							return layout.UniformInset(unit.Dp(6)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-								return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-										gtx.Constraints.Min = image.Pt(gtx.Dp(16), gtx.Dp(16))
-										return widgets.IconBack.Layout(gtx, th.Fg)
-									}),
-								)
+							pointer.CursorPointer.Add(gtx.Ops)
+							return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+								gtx.Constraints.Min = image.Pt(gtx.Dp(16), gtx.Dp(16))
+								gtx.Constraints.Max = gtx.Constraints.Min
+								return widgets.IconBack.Layout(gtx, th.Fg)
 							})
 						})
 					}),
@@ -252,7 +266,8 @@ func (env *EnvironmentUI) LayoutEditor(gtx layout.Context, host *EditorHost) lay
 						sw := gtx.Dp(unit.Dp(28))
 						gtx.Constraints.Min = image.Pt(sw, sw)
 						gtx.Constraints.Max = gtx.Constraints.Min
-						return material.Clickable(gtx, &env.ColorSwatchBtn, func(gtx layout.Context) layout.Dimensions {
+						return env.ColorSwatchBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+							pointer.CursorPointer.Add(gtx.Ops)
 							swatch := HighlightColor(env.Data)
 							paint.FillShape(gtx.Ops, swatch, clip.Rect{Max: gtx.Constraints.Min}.Op())
 							borderCol := theme.Border
@@ -265,21 +280,26 @@ func (env *EnvironmentUI) LayoutEditor(gtx layout.Context, host *EditorHost) lay
 					}),
 					layout.Rigid(layout.Spacer{Width: unit.Dp(4)}.Layout),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						gtx.Constraints.Max.X = gtx.Dp(unit.Dp(90))
+						hexW := gtx.Dp(unit.Dp(90))
+						if headerW < gtx.Dp(unit.Dp(380)) {
+							hexW = gtx.Dp(unit.Dp(64))
+						}
+						gtx.Constraints.Max.X = hexW
 						gtx.Constraints.Min.X = gtx.Constraints.Max.X
 						return widgets.TextField(gtx, th, &env.ColorEditor, "#hex", true, nil, 0, unit.Sp(12))
 					}),
 					layout.Rigid(layout.Spacer{Width: unit.Dp(2)}.Layout),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						sz := gtx.Dp(unit.Dp(22))
+						sz := gtx.Dp(unit.Dp(28))
 						gtx.Constraints.Min = image.Pt(sz, sz)
 						gtx.Constraints.Max = gtx.Constraints.Min
-						return material.Clickable(gtx, &env.ColorReset, func(gtx layout.Context) layout.Dimensions {
+						return env.ColorReset.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 							bg := theme.BgField
 							if env.ColorReset.Hovered() {
 								bg = theme.BgHover
 							}
 							paint.FillShape(gtx.Ops, bg, clip.Rect{Max: gtx.Constraints.Min}.Op())
+							pointer.CursorPointer.Add(gtx.Ops)
 							return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 								isz := gtx.Dp(unit.Dp(14))
 								gtx.Constraints.Min = image.Pt(isz, isz)
@@ -290,7 +310,7 @@ func (env *EnvironmentUI) LayoutEditor(gtx layout.Context, host *EditorHost) lay
 					}),
 					layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return material.Clickable(gtx, &env.SaveBtn, func(gtx layout.Context) layout.Dimensions {
+						return env.SaveBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 							size := gtx.Dp(28)
 							gtx.Constraints.Min = image.Pt(size, size)
 							gtx.Constraints.Max = gtx.Constraints.Min
@@ -302,8 +322,7 @@ func (env *EnvironmentUI) LayoutEditor(gtx layout.Context, host *EditorHost) lay
 								if env.SaveBtn.Hovered() {
 									bg = theme.Shade(theme.BtnPrimary, 0.12)
 								}
-							} else if env.SaveBtn.Hovered() {
-								bg = theme.BorderLight
+								pointer.CursorPointer.Add(gtx.Ops)
 							}
 							paint.FillShape(gtx.Ops, bg, clip.Rect{Max: gtx.Constraints.Min}.Op())
 							return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -318,7 +337,10 @@ func (env *EnvironmentUI) LayoutEditor(gtx layout.Context, host *EditorHost) lay
 			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 				minKey := widgets.KVKeysMinWidth(gtx, th, &env.keyWidths, len(env.Rows), func(i int) *widget.Editor { return &env.Rows[i].KeyEditor })
 				anyDrag := false
-				for _, r := range env.Rows {
+				for i, r := range env.Rows {
+					if !env.rowLive(i) && !r.SplitDrag.Dragging() && !r.SplitDrag.Pressed() {
+						continue
+					}
 					widgets.KVRowDragPrepass(gtx, env.rowW, minKey, &env.KeyColW, &r.SplitDrag, &r.splitLX, &env.KeyColBelowMin)
 					if r.SplitDrag.Dragging() {
 						anyDrag = true

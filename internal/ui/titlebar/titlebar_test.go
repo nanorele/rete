@@ -654,3 +654,51 @@ func TestBar_Layout_NetBadge(t *testing.T) {
 	_ = toggled
 	_ = canceled
 }
+
+func TestSettingsStaysReachableWhenBarIsNarrow(t *testing.T) {
+	rg := newRig(t, 240)
+	var calls int
+	rg.onSettings = func() { calls++ }
+	rg.frames(2)
+	for x := float32(6); x < 240 && calls == 0; x += 6 {
+		rg.press(x, 15)
+		rg.release(x, 15)
+	}
+	if calls == 0 {
+		t.Fatal("the Settings button must stay clickable on a narrow title bar (it was covered by Report Bug and the window buttons)")
+	}
+}
+
+func TestMITMBadgeCompactsInsteadOfDisappearing(t *testing.T) {
+	rg := newRig(t, 560)
+	rg.b.MITMShow = true
+	rg.b.MITMActive = true
+	rg.b.MITMAddr = "127.0.0.1:8080"
+	rg.b.MITMFlows = 13
+	var calls int
+	rg.b.OnMITMToggle = func() { calls++ }
+	rg.frames(2)
+	for x := float32(150); x < 420 && calls == 0; x += 4 {
+		rg.press(x, 15)
+		rg.release(x, 15)
+	}
+	if calls == 0 {
+		t.Fatal("the proxy status badge (the only Stop control in the title bar) must stay available at 560px")
+	}
+}
+
+func TestNetBadgeCompactsInsteadOfDisappearing(t *testing.T) {
+	rg := newRig(t, 520)
+	rg.b.NetActive = true
+	var toggles int
+	rg.b.OnNetToggle = func() { toggles++ }
+	rg.b.OnNetCancel = func() { toggles++ }
+	rg.frames(2)
+	for x := float32(150); x < 380 && toggles == 0; x += 4 {
+		rg.press(x, 15)
+		rg.release(x, 15)
+	}
+	if toggles == 0 {
+		t.Fatal("the network-limit badge buttons must stay available at 520px")
+	}
+}

@@ -268,3 +268,15 @@ func (ui *AppUI) ScriptRowH() int {
 func (ui *AppUI) EnvRowH() int {
 	return ui.envRowH
 }
+
+func (ui *AppUI) ConfirmOpen() bool {
+	return ui.confirm.Open
+}
+
+func (ui *AppUI) ConfirmText() (title, detail string) {
+	return ui.confirm.Title, ui.confirm.Detail
+}
+
+func (ui *AppUI) ConfirmButtons() (ok, cancel *widget.Clickable) {
+	return &ui.confirm.OKBtn, &ui.confirm.CancelBtn
+}

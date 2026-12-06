@@ -1,6 +1,7 @@
 package mitm
 
 import (
+	"bytes"
 	"fmt"
 	"image"
 	"net"
@@ -20,20 +21,114 @@ import (
 	"github.com/nanorele/gio/layout"
 	"github.com/nanorele/gio/op/clip"
 	"github.com/nanorele/gio/op/paint"
+	"github.com/nanorele/gio/text"
 	"github.com/nanorele/gio/unit"
 	"github.com/nanorele/gio/widget"
 	"github.com/nanorele/gio/widget/material"
 )
 
+func (s *UIState) inspectedID() uint64 {
+	switch s.View {
+	case ViewWebSockets:
+		if m := s.Proxy.WS.FindByID(s.WSSelected); m != nil {
+			return m.FlowID
+		}
+		return 0
+	case ViewIntercept:
+		if q := s.Proxy.Manual.Queue(); len(q) > 0 {
+			return q[0].FlowID
+		}
+		return 0
+	}
+	return s.Selected
+}
+
+func (s *UIState) inspectedFlow() *Flow {
+	if s.Store == nil || s.Proxy == nil {
+		return nil
+	}
+	id := s.inspectedID()
+	if id == 0 {
+		return nil
+	}
+	return s.Store.FindByID(id)
+}
+
+func (s *UIState) inspectorHint() string {
+	switch s.View {
+	case ViewWebSockets:
+		return "Select a message to inspect its connection"
+	case ViewIntercept:
+		return "No held message to inspect"
+	}
+	return "Select a flow to inspect"
+}
+
+func renderable(f *Flow) bool {
+	if f == nil || len(f.RespBody) == 0 {
+		return false
+	}
+	ct := strings.ToLower(contentType(f.RespHeaders))
+	if strings.Contains(ct, "html") {
+		return true
+	}
+	if ct != "" || binview.IsBinary(f.RespBody, "") {
+		return false
+	}
+	head := bytes.TrimSpace(f.RespBody)
+	if len(head) > 256 {
+		head = head[:256]
+	}
+	lower := bytes.ToLower(head)
+	return bytes.HasPrefix(lower, []byte("<!doctype html")) || bytes.HasPrefix(lower, []byte("<html"))
+}
+
+func (s *UIState) viewMode(f *Flow) int {
+	if s.RenderMode == 3 && (s.ActTab != 1 || !renderable(f)) {
+		return 1
+	}
+	return s.RenderMode
+}
+
 func (s *UIState) inspector(gtx layout.Context) layout.Dimensions {
 	paint.FillShape(gtx.Ops, theme.Bg, clip.Rect{Max: gtx.Constraints.Max}.Op())
-	f := s.Store.FindByID(s.Selected)
+	f := s.inspectedFlow()
+	id := uint64(0)
+	if f != nil {
+		id = f.ID
+	}
+	if id != s.inspectedFor {
+		s.inspectedFor = id
+		s.ReqHeadersList.Position = layout.Position{}
+		s.RespHeadersList.Position = layout.Position{}
+		s.ParamsList.Position = layout.Position{}
+		s.CookiesList.Position = layout.Position{}
+	}
 	if f == nil {
-		return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			lbl := material.Label(s.host.Theme, unit.Sp(12), "Select a flow to inspect")
-			lbl.Color = theme.FgMuted
-			return lbl.Layout(gtx)
-		})
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return layout.Inset{Top: unit.Dp(3), Bottom: unit.Dp(3), Left: unit.Dp(10), Right: unit.Dp(5)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+							lbl := material.Label(s.host.Theme, unit.Sp(11), "Inspector")
+							lbl.Color = theme.FgMuted
+							lbl.Font.Weight = font.Bold
+							lbl.MaxLines = 1
+							return fillWidth(gtx, lbl.Layout(gtx))
+						}),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions { return s.inspectorToggle(gtx) }),
+					)
+				})
+			}),
+			layout.Rigid(hLine),
+			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+				return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					lbl := material.Label(s.host.Theme, unit.Sp(12), s.inspectorHint())
+					lbl.Color = theme.FgMuted
+					return lbl.Layout(gtx)
+				})
+			}),
+		)
 	}
 	// widget.Clickable.Layout drains every pending click before it draws, so a
 	// Clicked poll that runs after the button was laid out never sees one.
@@ -52,7 +147,7 @@ func (s *UIState) inspector(gtx layout.Context) layout.Dimensions {
 				return s.tunnelPane(gtx, f)
 			}
 			resp := s.ActTab == 1
-			switch s.RenderMode {
+			switch s.viewMode(f) {
 			case 2:
 				return s.hexPane(gtx, f, resp)
 			case 3:
@@ -69,7 +164,7 @@ func (s *UIState) inspector(gtx layout.Context) layout.Dimensions {
 }
 
 func (s *UIState) inspectorHeader(gtx layout.Context, f *Flow) layout.Dimensions {
-	return layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(6), Left: unit.Dp(10), Right: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+	return layout.Inset{Top: unit.Dp(3), Bottom: unit.Dp(3), Left: unit.Dp(10), Right: unit.Dp(5)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				lbl := material.Label(s.host.Theme, unit.Sp(11), f.Method)
@@ -90,35 +185,43 @@ func (s *UIState) inspectorHeader(gtx layout.Context, f *Flow) layout.Dimensions
 				return lbl.Layout(gtx)
 			}),
 			layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return s.InspectorToggle.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					s := gtx.Dp(unit.Dp(16))
-					gtx.Constraints.Min = image.Pt(s, s)
-					gtx.Constraints.Max = gtx.Constraints.Min
-					pointer.CursorPointer.Add(gtx.Ops)
-					return widgets.IconChevronR.Layout(gtx, theme.FgMuted)
-				})
-			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions { return s.inspectorToggle(gtx) }),
 		)
 	})
 }
 
+func (s *UIState) inspectorToggle(gtx layout.Context) layout.Dimensions {
+	return widgets.SquareBtnSized(gtx, &s.InspectorToggle, widgets.IconChevronR, s.host.Theme, 22, 16)
+}
+
 func (s *UIState) inspectorTabs(gtx layout.Context, f *Flow) layout.Dimensions {
+	mode := s.viewMode(f)
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			tunnel := f.Kind == FlowTunnel
 			return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					if tunnel {
+						return layout.Dimensions{}
+					}
 					return tab(gtx, s.host.Theme, &s.TabReq, "Request", s.ActTab == 0)
 				}),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					if tunnel {
+						return layout.Dimensions{}
+					}
 					return tab(gtx, s.host.Theme, &s.TabResp, "Response", s.ActTab == 1)
 				}),
 				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 					lbl := material.Label(s.host.Theme, unit.Sp(10), statusLine(f))
 					lbl.Color = theme.FgMuted
-					lbl.Alignment = 2
+					lbl.Alignment = text.End
 					lbl.MaxLines = 1
-					return layout.Inset{Top: unit.Dp(8), Right: unit.Dp(8)}.Layout(gtx, lbl.Layout)
+					lbl.Truncator = "…"
+					return layout.Inset{Top: unit.Dp(8), Bottom: unit.Dp(8), Left: unit.Dp(8), Right: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						gtx.Constraints.Min.X = gtx.Constraints.Max.X
+						return lbl.Layout(gtx)
+					})
 				}),
 			)
 		}),
@@ -140,12 +243,12 @@ func (s *UIState) inspectorTabs(gtx layout.Context, f *Flow) layout.Dimensions {
 				for i := range modes {
 					m := modes[i]
 					children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return modeChip(gtx, s.host.Theme, m.clk, m.lbl, s.RenderMode == m.id)
+						return modeChip(gtx, s.host.Theme, m.clk, m.lbl, mode == m.id)
 					}))
 				}
-				if s.ActTab == 1 {
+				if s.ActTab == 1 && renderable(f) {
 					children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return modeChip(gtx, s.host.Theme, &s.ViewRender, "Render", s.RenderMode == 3)
+						return modeChip(gtx, s.host.Theme, &s.ViewRender, "Render", mode == 3)
 					}))
 				}
 				children = append(children, layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
@@ -165,7 +268,7 @@ func (s *UIState) inspectorTabs(gtx layout.Context, f *Flow) layout.Dimensions {
 }
 
 func modeChip(gtx layout.Context, th *material.Theme, clk *widget.Clickable, label string, active bool) layout.Dimensions {
-	return clk.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+	dims := clk.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		macro := record(gtx)
 		dims := layout.Inset{Top: unit.Dp(3), Bottom: unit.Dp(3), Left: unit.Dp(8), Right: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			lbl := material.Label(th, unit.Sp(11), label)
@@ -178,13 +281,18 @@ func modeChip(gtx layout.Context, th *material.Theme, clk *widget.Clickable, lab
 			return lbl.Layout(gtx)
 		})
 		call := macro.Stop()
-		if active {
-			paint.FillShape(gtx.Ops, theme.AccentDim, clip.UniformRRect(image.Rectangle{Max: dims.Size}, 3).Op(gtx.Ops))
+		switch {
+		case active:
+			paint.FillShape(gtx.Ops, theme.AccentDim, clip.UniformRRect(image.Rectangle{Max: dims.Size}, gtx.Dp(unit.Dp(3))).Op(gtx.Ops))
+		case clk.Hovered():
+			paint.FillShape(gtx.Ops, theme.BgHover, clip.UniformRRect(image.Rectangle{Max: dims.Size}, gtx.Dp(unit.Dp(3))).Op(gtx.Ops))
 		}
 		call.Add(gtx.Ops)
 		pointer.CursorPointer.Add(gtx.Ops)
-		return layout.Dimensions{Size: image.Pt(dims.Size.X+gtx.Dp(unit.Dp(4)), dims.Size.Y)}
+		return dims
 	})
+	dims.Size.X += gtx.Dp(unit.Dp(4))
+	return dims
 }
 
 // ---- panes ----
@@ -241,7 +349,7 @@ func (s *UIState) textPane(gtx layout.Context, key paneTextKey, lang syntax.Lang
 // HandleSearchShortcut opens Ctrl+F over whichever inspector text pane is on
 // screen. Panes built from key/value rows have nothing for it to search.
 func (s *UIState) HandleSearchShortcut(gtx layout.Context) {
-	if s.BodyViewer == nil || s.BodyViewer.Len() == 0 || !s.textPaneShowing() {
+	if s.host == nil || s.BodyViewer == nil || s.BodyViewer.Len() == 0 || !s.textPaneShowing() {
 		return
 	}
 	s.BodySearch.Toggle(gtx, s.BodyViewer)
@@ -254,7 +362,7 @@ func (s *UIState) textPaneShowing() bool {
 	if s.Store == nil {
 		return false
 	}
-	return s.showsTextPane(s.Store.FindByID(s.Selected))
+	return s.showsTextPane(s.inspectedFlow())
 }
 
 func (s *UIState) showsTextPane(f *Flow) bool {
@@ -262,7 +370,7 @@ func (s *UIState) showsTextPane(f *Flow) bool {
 		return false
 	}
 	// pretty mode splits into Headers / Body / Params / Cookies; only Body is text
-	return s.RenderMode != 1 || s.SecTab == 1
+	return s.viewMode(f) != 1 || s.SecTab == 1
 }
 
 func (s *UIState) rawPane(gtx layout.Context, f *Flow, resp bool) layout.Dimensions {
@@ -276,7 +384,7 @@ func (s *UIState) rawPane(gtx layout.Context, f *Flow, resp bool) layout.Dimensi
 }
 
 func (s *UIState) paneKey(f *Flow, kind paneKind, resp bool) paneTextKey {
-	return paneTextKey{id: f.ID, rev: s.Store.Rev(), kind: kind, resp: resp}
+	return paneTextKey{id: f.ID, rev: f.rev, kind: kind, resp: resp}
 }
 
 func (s *UIState) prettyPane(gtx layout.Context, f *Flow, resp bool) layout.Dimensions {
@@ -346,7 +454,7 @@ func headerRow(gtx layout.Context, th *material.Theme, h [2]string) layout.Dimen
 				lbl := material.Label(th, unit.Sp(11), h[0])
 				lbl.Color = theme.Accent
 				lbl.Font.Typeface = widgets.MonoTypeface
-				lbl.MaxLines = 1
+				lbl.WrapPolicy = text.WrapGraphemes
 				return lbl.Layout(gtx)
 			}),
 			layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
@@ -400,12 +508,21 @@ func (s *UIState) bodyPane(gtx layout.Context, key paneTextKey, body []byte, mim
 }
 
 func (s *UIState) paramsPane(gtx layout.Context, f *Flow, resp bool) layout.Dimensions {
-	pairs := parseParams(f)
+	key := paneTextKey{id: f.ID, rev: f.rev}
+	if s.paramsCache == nil || s.paramsKey != key {
+		s.paramsKey = key
+		s.paramsCache = parseParams(f)
+		if s.paramsCache == nil {
+			s.paramsCache = [][2]string{}
+		}
+	}
+	pairs := s.paramsCache
+	s.ParamsList.Axis = layout.Vertical
 	return layout.UniformInset(unit.Dp(8)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		if len(pairs) == 0 {
 			return emptyLabel(s.host.Theme, gtx, "no query/body params")
 		}
-		return material.List(s.host.Theme, &s.ReqHeadersList).Layout(gtx, len(pairs), func(gtx layout.Context, i int) layout.Dimensions {
+		return material.List(s.host.Theme, &s.ParamsList).Layout(gtx, len(pairs), func(gtx layout.Context, i int) layout.Dimensions {
 			return headerRow(gtx, s.host.Theme, pairs[i])
 		})
 	})
@@ -413,11 +530,12 @@ func (s *UIState) paramsPane(gtx layout.Context, f *Flow, resp bool) layout.Dime
 
 func (s *UIState) cookiesPane(gtx layout.Context, headers [][2]string, resp bool) layout.Dimensions {
 	pairs := parseCookies(headers, resp)
+	s.CookiesList.Axis = layout.Vertical
 	return layout.UniformInset(unit.Dp(8)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		if len(pairs) == 0 {
 			return emptyLabel(s.host.Theme, gtx, "no cookies")
 		}
-		return material.List(s.host.Theme, &s.RespHeadersList).Layout(gtx, len(pairs), func(gtx layout.Context, i int) layout.Dimensions {
+		return material.List(s.host.Theme, &s.CookiesList).Layout(gtx, len(pairs), func(gtx layout.Context, i int) layout.Dimensions {
 			return headerRow(gtx, s.host.Theme, pairs[i])
 		})
 	})
@@ -552,21 +670,6 @@ func (s *UIState) inspectorActions(gtx layout.Context) layout.Dimensions {
 	return bgBar(gtx, theme.BgDark, func(gtx layout.Context) layout.Dimensions {
 		return layout.Inset{Top: unit.Dp(5), Bottom: unit.Dp(5), Left: unit.Dp(8), Right: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return btn(gtx, s.host.Theme, &s.InspSendRepeater, "Repeater", nil, theme.Border, s.host.Theme.Fg, true)
-				}),
-				layout.Rigid(layout.Spacer{Width: unit.Dp(4)}.Layout),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return btn(gtx, s.host.Theme, &s.InspSendIntruder, "Intruder", nil, theme.Border, s.host.Theme.Fg, true)
-				}),
-				layout.Rigid(layout.Spacer{Width: unit.Dp(4)}.Layout),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return btn(gtx, s.host.Theme, &s.InspSendComparer, "Comparer", nil, theme.Border, s.host.Theme.Fg, true)
-				}),
-				layout.Rigid(layout.Spacer{Width: unit.Dp(4)}.Layout),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return btn(gtx, s.host.Theme, &s.InspSendDecoder, "Decoder", nil, theme.Border, s.host.Theme.Fg, true)
-				}),
 				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 					return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, 0)}
 				}),
@@ -642,23 +745,36 @@ func tunnelStatusText(f *Flow) string {
 func parseParams(f *Flow) [][2]string {
 	var out [][2]string
 	if i := strings.IndexByte(f.Path, '?'); i >= 0 {
-		if vals, err := url.ParseQuery(f.Path[i+1:]); err == nil {
-			for k, vs := range vals {
-				for _, v := range vs {
-					out = append(out, [2]string{k, v})
-				}
-			}
+		q := f.Path[i+1:]
+		if j := strings.IndexByte(q, '#'); j >= 0 {
+			q = q[:j]
 		}
+		out = appendQueryPairs(out, q, "")
 	}
 	ct := contentType(f.ReqHeaders)
 	if strings.Contains(ct, "application/x-www-form-urlencoded") && len(f.ReqBody) > 0 {
-		if vals, err := url.ParseQuery(string(f.ReqBody)); err == nil {
-			for k, vs := range vals {
-				for _, v := range vs {
-					out = append(out, [2]string{"(body) " + k, v})
-				}
-			}
+		out = appendQueryPairs(out, string(f.ReqBody), "(body) ")
+	}
+	return out
+}
+
+func appendQueryPairs(out [][2]string, query, prefix string) [][2]string {
+	for query != "" {
+		var part string
+		part, query, _ = strings.Cut(query, "&")
+		if part == "" {
+			continue
 		}
+		k, v, _ := strings.Cut(part, "=")
+		key, err := url.QueryUnescape(k)
+		if err != nil {
+			key = k
+		}
+		val, err := url.QueryUnescape(v)
+		if err != nil {
+			val = v
+		}
+		out = append(out, [2]string{prefix + key, val})
 	}
 	return out
 }

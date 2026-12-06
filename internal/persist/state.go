@@ -12,8 +12,9 @@ import (
 )
 
 type HeaderState struct {
-	Key   string `json:"key"`
-	Value string `json:"value"`
+	Key      string `json:"key"`
+	Value    string `json:"value"`
+	Disabled bool   `json:"disabled,omitempty"`
 }
 
 type TabState struct {
@@ -42,6 +43,7 @@ type TabState struct {
 	BinaryPath       string          `json:"binary_path,omitempty"`
 	Auth             *AuthState      `json:"auth,omitempty"`
 	Cookies          []HeaderState   `json:"cookies,omitempty"`
+	SuppressedAuto   []string        `json:"suppressed_auto,omitempty"`
 	WS               *WSTabState     `json:"ws,omitempty"`
 	GQL              *GQLTabState    `json:"gql,omitempty"`
 }
@@ -91,6 +93,7 @@ type FormPartState struct {
 	Kind     string `json:"kind"`
 	Value    string `json:"value,omitempty"`
 	FilePath string `json:"file_path,omitempty"`
+	Disabled bool   `json:"disabled,omitempty"`
 }
 
 type AppState struct {

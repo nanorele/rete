@@ -3243,9 +3243,6 @@ func TestScriptClickWithoutDragKeepsOrder(t *testing.T) {
 	if got := rig.rowIDs(); fmt.Sprint(got) != fmt.Sprint(before) {
 		t.Errorf("a click with sub-slop jitter must not reorder: %v, want %v", got, before)
 	}
-	if _, err := os.Stat(filepath.Join(persist.FlowsDir(), "order.json")); err == nil {
-		t.Error("no order file should be written without a real drag")
-	}
 }
 
 func TestSplitDragAppliesToAllTabs(t *testing.T) {

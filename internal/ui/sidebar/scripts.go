@@ -100,7 +100,7 @@ func scriptClick(gtx layout.Context, host *Host, row *ScriptRow, flowsMode bool)
 func scriptDragEvents(gtx layout.Context, host *Host, row *ScriptRow, flowsMode bool) {
 	slop := float32(gtx.Dp(unit.Dp(4)))
 	for {
-		e, ok := row.Drag.Update(gtx.Metric, gtx.Source, gesture.Vertical)
+		e, ok := row.Drag.Update(gtx.Metric, gtx.Source, gesture.Both)
 		if !ok {
 			break
 		}
@@ -130,7 +130,7 @@ func scriptDragEvents(gtx layout.Context, host *Host, row *ScriptRow, flowsMode 
 			if *host.DragScriptActive {
 				*host.DragScriptCurrentY = e.Position.Y
 				commitScriptDrop(host, row)
-			} else {
+			} else if releasedInside(e.Position, gtx.Constraints.Max.X, *host.ScriptRowH) {
 				scriptClick(gtx, host, row, flowsMode)
 			}
 			*host.DraggedScript = nil
@@ -144,7 +144,7 @@ func scriptDragEvents(gtx layout.Context, host *Host, row *ScriptRow, flowsMode 
 	}
 }
 
-func scriptsHeader(gtx layout.Context, host *Host) layout.Dimensions {
+func scriptsHeader(gtx layout.Context, host *Host, sidebarH int) layout.Dimensions {
 	if host.ScriptsHeaderClick.Clicked(gtx) {
 		*host.ScriptsExpanded = !*host.ScriptsExpanded
 		host.Window.Invalidate()
@@ -176,47 +176,11 @@ func scriptsHeader(gtx layout.Context, host *Host) layout.Dimensions {
 		}()
 	}
 
-	headerDims := layout.Inset{Bottom: unit.Dp(0)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		return layout.Stack{}.Layout(gtx,
-			layout.Expanded(func(gtx layout.Context) layout.Dimensions {
-				if host.ScriptsHeaderClick.Hovered() {
-					paint.FillShape(gtx.Ops, theme.BgHover, clip.Rect{Max: gtx.Constraints.Min}.Op())
-				}
-				return layout.Dimensions{Size: gtx.Constraints.Min}
-			}),
-			layout.Stacked(func(gtx layout.Context) layout.Dimensions {
-				return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-					layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-						return host.ScriptsHeaderClick.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-							gtx.Constraints.Min.Y = gtx.Dp(unit.Dp(26))
-							pointer.CursorPointer.Add(gtx.Ops)
-							return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-								layout.Rigid(layout.Spacer{Width: unit.Dp(12)}.Layout),
-								layout.Rigid(sectionCount(host.Theme, countScripts(*host.Scripts))),
-								layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
-								layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-									gtx.Constraints.Min.Y = 0
-									lbl := material.Label(host.Theme, unit.Sp(12), "Scripts")
-									lbl.LineHeightScale = 1.0
-									return lbl.Layout(gtx)
-								}),
-							)
-						})
-					}),
-					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return widgets.SquareBtnSized(gtx, host.AddScriptBtn, widgets.IconAdd, host.Theme, 26, 16)
-					}),
-					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return widgets.SquareBtnSized(gtx, host.ScriptsMenuBtn, widgets.IconMore, host.Theme, 26, 16)
-					}),
-				)
-			}),
-		)
-	})
+	headerDims := sectionHeaderRow(gtx, host.Theme, host.ScriptsHeaderClick, countScripts(*host.Scripts), "Scripts", host.AddScriptBtn, host.ScriptsMenuBtn)
 
 	if *host.ScriptsMenuOpen {
-		anchor := image.Pt(headerDims.Size.X, headerDims.Size.Y+gtx.Dp(unit.Dp(2)))
-		widgets.DeferMenu(gtx, host.Theme, host.ScriptsMenuOpen, anchor, widgets.MenuMinWidthDp, []widgets.MenuItem{
+		headerTop := *host.ScriptsDividerY + gtx.Dp(unit.Dp(1))
+		deferHeaderMenu(gtx, host, host.ScriptsMenuOpen, headerDims.Size, headerTop, sidebarH, []widgets.MenuItem{
 			{Label: "Import", Click: host.ImportScriptBtn, Icon: widgets.IconDownload},
 			{Separator: true},
 			{Label: "Add separator", Click: host.ScriptsAddSepBtn},
@@ -229,6 +193,7 @@ func scriptsHeader(gtx layout.Context, host *Host) layout.Dimensions {
 func scriptsBody(gtx layout.Context, host *Host) layout.Dimensions {
 	defer clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops).Pop()
 	pointer.CursorDefault.Add(gtx.Ops)
+	host.ScriptsBodyHover.Add(gtx.Ops)
 
 	anyScriptMenuOpen := false
 	for _, r := range *host.Scripts {
@@ -237,6 +202,7 @@ func scriptsBody(gtx layout.Context, host *Host) layout.Dimensions {
 			break
 		}
 	}
+	posBefore := host.ScriptList.Position
 	scriptsCut := listGutter(gtx, host.Theme, host.ScriptList)
 	blockHovered := host.ScriptsBodyHover.Update(gtx.Source) || anyScriptMenuOpen ||
 		host.ScriptList.Scrollbar.Dragging() || host.ScriptList.Scrollbar.IndicatorHovered() || host.ScriptList.Scrollbar.TrackHovered()
@@ -296,8 +262,6 @@ func scriptsBody(gtx layout.Context, host *Host) layout.Dimensions {
 		}
 	}
 
-	scriptBarW := sidebarBarWidth(gtx, host.Theme, host.ScriptList)
-	listMacro := op.Record(gtx.Ops)
 	dim := host.ScriptList.List.Layout(gtx, len(rows), func(gtx layout.Context, i int) layout.Dimensions {
 		row := rows[i]
 		isActive := row.ID == activeID
@@ -337,10 +301,17 @@ func scriptsBody(gtx layout.Context, host *Host) layout.Dimensions {
 				row.MenuOpen = false
 			}
 			for row.DelBtn.Clicked(gtx) {
-				if host.DeleteScript != nil {
-					host.DeleteScript(row.ID)
-				}
 				row.MenuOpen = false
+				if host.DeleteScript == nil {
+					continue
+				}
+				id := row.ID
+				do := func() { host.DeleteScript(id) }
+				if row.IsSeparator || (host.ScriptIsEmpty != nil && host.ScriptIsEmpty(id)) {
+					do()
+				} else {
+					confirmDelete(host, "Delete script \""+row.Name+"\"?", deleteNoUndo, do)
+				}
 			}
 			for row.SepBtn.Clicked(gtx) {
 				if host.AddScriptSep != nil {
@@ -386,7 +357,7 @@ func scriptsBody(gtx layout.Context, host *Host) layout.Dimensions {
 
 		rowHovered := row.RowHovered
 
-		rowDim := layout.Inset{}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		rowDim := layoutRowWithCtx(gtx, &row.CtxMenu, !isPlaceholder, !row.IsSeparator && !row.IsRenaming, func(gtx layout.Context) layout.Dimensions {
 			return layout.Stack{}.Layout(gtx,
 				layout.Expanded(func(gtx layout.Context) layout.Dimensions {
 					gtx.Constraints.Min.X = gtx.Constraints.Max.X
@@ -396,13 +367,8 @@ func scriptsBody(gtx layout.Context, host *Host) layout.Dimensions {
 						paint.FillShape(gtx.Ops, theme.BgDark, clip.Rect{Max: surf}.Op())
 						return layout.Dimensions{Size: size}
 					}
-					switch {
-					case isActive:
-						paint.FillShape(gtx.Ops, theme.AccentDim, clip.Rect{Max: surf}.Op())
-					case rowHovered:
-						paint.FillShape(gtx.Ops, theme.BgHover, clip.Rect{Max: surf}.Op())
-					case row.MenuOpen:
-						paint.FillShape(gtx.Ops, menuRowBg(theme.BgDark), clip.Rect{Max: surf}.Op())
+					if bg, ok := rowFill(isActive, rowHovered, row.MenuOpen); ok {
+						paint.FillShape(gtx.Ops, bg, clip.Rect{Max: surf}.Op())
 					}
 					if row.MenuOpen {
 						paintMenuOutline(gtx, surf)
@@ -468,30 +434,11 @@ func scriptsBody(gtx layout.Context, host *Host) layout.Dimensions {
 							}),
 						)
 					})
-					addCtxArea(gtx, &row.CtxMenu, d.Size)
 					return d
 				}),
 				layout.Stacked(func(gtx layout.Context) layout.Dimensions {
 					if !row.MenuOpen {
 						return layout.Dimensions{}
-					}
-					menuHeight := gtx.Dp(unit.Dp(150))
-					if row.IsSeparator {
-						menuHeight = gtx.Dp(unit.Dp(40))
-					}
-					menuY := gtx.Dp(unit.Dp(24))
-					windowH := host.WindowSize.Y
-					flip := windowH > 0 && int(row.MenuClickY)+menuHeight > windowH
-					if flip {
-						menuY = -menuHeight - gtx.Dp(unit.Dp(4))
-					}
-					anchor := widgets.MenuAnchor{
-						Pt:         image.Pt(gtx.Constraints.Max.X, menuY),
-						AlignRight: true,
-						Clamp:      image.Pt(gtx.Constraints.Max.X, 0),
-					}
-					if row.CtxMenu.AtPointer {
-						anchor = ctxMenuAnchor(gtx, row.CtxMenu.Pos, flip)
 					}
 					items := []widgets.MenuItem{
 						{Label: "Rename", Click: &row.RenameBtn, Icon: widgets.IconRename},
@@ -504,7 +451,7 @@ func scriptsBody(gtx layout.Context, host *Host) layout.Dimensions {
 					if row.IsSeparator {
 						items = separatorMenuItems(&row.DelBtn)
 					}
-					widgets.DeferMenuAt(gtx, host.Theme, &row.MenuOpen, anchor, widgets.MenuMinWidthDp, items)
+					deferRowMenu(gtx, host, &row.MenuOpen, row.CtxMenu.AtPointer, row.CtxMenu.Pos, row.MenuClickY, items)
 					return layout.Dimensions{}
 				}),
 			)
@@ -514,22 +461,13 @@ func scriptsBody(gtx layout.Context, host *Host) layout.Dimensions {
 		}
 		return rowDim
 	})
-	listCall := listMacro.Stop()
-	sbMacro := op.Record(gtx.Ops)
-	layoutSidebarScrollbar(gtx, host.Theme, host.ScriptList, len(rows), dim.Size.Y, host.ScriptsBodyFade.Value())
-	op.Defer(gtx.Ops, sbMacro.Stop())
-	listCall.Add(gtx.Ops)
+	layoutSidebarScrollbar(gtx, host, host.ScriptList, len(rows), dim.Size.Y, host.ScriptsBodyFade.Value(), host.ScriptBarScroll)
 	if draggingScript && *host.ScriptRowH > 0 {
 		layoutScriptDragOverlay(gtx, host, dim, draggedSrcIdx)
 	}
-
-	pass := pointer.PassOp{}.Push(gtx.Ops)
-	ov := clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops)
-	host.ScriptsBodyHover.Add(gtx.Ops)
-	ov.Pop()
-	pass.Pop()
-
-	addScrollBarStrip(gtx, host.ScriptBarScroll, dim.Size, scriptBarW)
+	if host.ScriptList.Position.First != posBefore.First || host.ScriptList.Position.Offset != posBefore.Offset {
+		requestFrame(host)
+	}
 
 	return dim
 }
@@ -571,6 +509,7 @@ func layoutScriptDragOverlay(gtx layout.Context, host *Host, dim layout.Dimensio
 	if target > srcIdx {
 		dropY = (target + 1) * rowH
 	}
+	dropY -= host.ScriptList.Position.First*rowH + host.ScriptList.Position.Offset
 	lineH := max(1, gtx.Dp(unit.Dp(2)))
 	lineTop := max(0, dropY-lineH/2)
 	if maxLine := dim.Size.Y - lineH; maxLine > 0 && lineTop > maxLine {
@@ -581,6 +520,7 @@ func layoutScriptDragOverlay(gtx layout.Context, host *Host, dim layout.Dimensio
 	paint.FillShape(gtx.Ops, theme.Accent, clip.Rect{Max: image.Pt(rowW, lineH)}.Op())
 	lineOff.Pop()
 	op.Defer(gtx.Ops, lineMacro.Stop())
+	debugOverlay("script-line", image.Rect(0, lineTop, rowW, lineTop+lineH))
 }
 
 func renderScriptGhost(gtx layout.Context, th *material.Theme, row *ScriptRow) layout.Dimensions {
@@ -590,26 +530,38 @@ func renderScriptGhost(gtx layout.Context, th *material.Theme, row *ScriptRow) l
 		rowH = gtx.Dp(unit.Dp(24))
 	}
 	size := image.Pt(gtx.Constraints.Max.X, rowH)
-	paint.FillShape(gtx.Ops, theme.BgDragGhost, clip.UniformRRect(image.Rectangle{Max: size}, 4).Op(gtx.Ops))
-	widgets.PaintBorder1px(gtx, size, theme.Accent)
+	ghostSurface(gtx, size)
 	gtx.Constraints.Min = size
 	gtx.Constraints.Max = size
-	return layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(4), Left: unit.Dp(8), Right: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		if row.IsSeparator {
-			lbl := material.Label(th, unit.Sp(12), "")
-			lbl.LineHeightScale = 1.0
-			return separatorContent(gtx, lbl)
-		}
+	layout.Inset{Left: unit.Dp(8), Right: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-			layout.Rigid(rowIcon(widgets.IconLab, theme.FgMuted)),
-			layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
 			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-				lbl := material.Label(th, unit.Sp(12), row.Name)
-				lbl.MaxLines = 1
-				lbl.Truncator = "…"
-				lbl.LineHeightScale = 1.0
-				return layout.W.Layout(gtx, lbl.Layout)
+				gtx.Constraints.Min = image.Pt(gtx.Constraints.Max.X, 0)
+				return layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					if row.IsSeparator {
+						lbl := material.Label(th, unit.Sp(12), "")
+						lbl.MaxLines = 1
+						lbl.LineHeightScale = 1.0
+						return separatorContent(gtx, lbl)
+					}
+					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+						layout.Rigid(rowIcon(widgets.IconLab, theme.FgMuted)),
+						layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
+						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+							lbl := material.Label(th, unit.Sp(12), row.Name)
+							lbl.MaxLines = 1
+							lbl.Truncator = "…"
+							lbl.LineHeightScale = 1.0
+							return lbl.Layout(gtx)
+						}),
+					)
+				})
+			}),
+			layout.Rigid(layout.Spacer{Width: unit.Dp(4)}.Layout),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return ghostMoreIcon(gtx, size.Y)
 			}),
 		)
 	})
+	return layout.Dimensions{Size: size}
 }

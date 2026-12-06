@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"os"
+	"sort"
 
 	"rete/internal/model"
 	"rete/internal/persist"
@@ -63,10 +64,14 @@ func TabFromState(ts persist.TabState) *RequestTab {
 				size = fi.Size()
 			}
 		}
-		rt.FormParts = append(rt.FormParts, NewFormPart(fp.Key, fp.Value, kind, fp.FilePath, size))
+		part := NewFormPart(fp.Key, fp.Value, kind, fp.FilePath, size)
+		part.Disabled = fp.Disabled
+		rt.FormParts = append(rt.FormParts, part)
 	}
 	for _, ue := range ts.URLEncoded {
-		rt.URLEncoded = append(rt.URLEncoded, NewURLEncodedPart(ue.Key, ue.Value))
+		part := NewURLEncodedPart(ue.Key, ue.Value)
+		part.Disabled = ue.Disabled
+		rt.URLEncoded = append(rt.URLEncoded, part)
 	}
 	rt.BinaryFilePath = ts.BinaryPath
 	if ts.BinaryPath != "" {
@@ -88,6 +93,9 @@ func TabFromState(ts persist.TabState) *RequestTab {
 			cookies = append(cookies, model.ParsedKV{Key: c.Key, Value: c.Value})
 		}
 		rt.ApplyCookies(cookies)
+	}
+	for _, k := range ts.SuppressedAuto {
+		rt.suppressAuto(k)
 	}
 	rt.UpdateSystemHeaders()
 	if ts.WS != nil {
@@ -139,19 +147,20 @@ func TabFromState(ts persist.TabState) *RequestTab {
 func StateFromTab(rt *RequestTab) persist.TabState {
 	reqWrap := rt.ReqWrapEnabled
 	kind := TabKindHTTP
-	method := rt.Method
-	if rt.Method == MethodWS {
+	src := rt.persistedFields()
+	method := src.method
+	if method == MethodWS {
 		kind = TabKindWebSocket
 	}
-	if rt.Method == MethodGraphQL {
+	if method == MethodGraphQL {
 		kind = TabKindGraphQL
 	}
 	ts := persist.TabState{
 		Kind:             kind,
 		Title:            rt.Title,
 		Method:           method,
-		URL:              rt.URLInput.Text(),
-		Body:             rt.ReqEditor.Text(),
+		URL:              src.url,
+		Body:             src.body,
 		SplitRatio:       rt.SplitRatio,
 		VStackRatio:      rt.VStackRatio,
 		LayoutMode:       rt.LayoutMode,
@@ -163,38 +172,37 @@ func StateFromTab(rt *RequestTab) persist.TabState {
 		ReqRatioSaved:    rt.reqRatioSaved,
 		RespRatioSaved:   rt.respRatioSaved,
 		ReqWrapEnabled:   &reqWrap,
-		BodyType:         rt.BodyType.PostmanMode(),
-		BinaryPath:       rt.BinaryFilePath,
+		BodyType:         src.bodyType.PostmanMode(),
+		BinaryPath:       src.binaryPath,
 	}
-	for _, p := range rt.FormParts {
+	for _, p := range src.formParts {
 		k := "text"
 		if p.Kind == model.FormPartFile {
 			k = "file"
 		}
 		ts.FormParts = append(ts.FormParts, persist.FormPartState{
-			Key:      p.Key.Text(),
+			Key:      p.Key,
 			Kind:     k,
-			Value:    p.Value.Text(),
+			Value:    p.Value,
 			FilePath: p.FilePath,
+			Disabled: p.Disabled,
 		})
 	}
-	for _, ue := range rt.URLEncoded {
+	for _, ue := range src.urlEncoded {
 		ts.URLEncoded = append(ts.URLEncoded, persist.HeaderState{
-			Key:   ue.Key.Text(),
-			Value: ue.Value.Text(),
+			Key:      ue.Key,
+			Value:    ue.Value,
+			Disabled: ue.Disabled,
 		})
 	}
 	if rt.LinkedNode != nil && rt.LinkedNode.Collection != nil {
 		ts.CollectionID = rt.LinkedNode.Collection.ID
 		ts.NodePath = collections.NodePathFrom(rt.LinkedNode.Collection.Root, rt.LinkedNode)
 	}
-	ts.Headers = make([]persist.HeaderState, 0, len(rt.Headers))
-	for _, h := range rt.Headers {
-		if !h.IsGenerated {
-			k := h.Key.Text()
-			if k != "" {
-				ts.Headers = append(ts.Headers, persist.HeaderState{Key: k, Value: h.Value.Text()})
-			}
+	ts.Headers = make([]persist.HeaderState, 0, len(src.headers))
+	for _, h := range src.headers {
+		if h[0] != "" {
+			ts.Headers = append(ts.Headers, persist.HeaderState{Key: h[0], Value: h[1]})
 		}
 	}
 	if am := rt.AuthModel(); am.Type != "" {
@@ -208,6 +216,10 @@ func StateFromTab(rt *RequestTab) persist.TabState {
 	for _, c := range rt.CookieModels() {
 		ts.Cookies = append(ts.Cookies, persist.HeaderState{Key: c.Key, Value: c.Value})
 	}
+	for k := range rt.suppressedAuto {
+		ts.SuppressedAuto = append(ts.SuppressedAuto, k)
+	}
+	sort.Strings(ts.SuppressedAuto)
 	if rt.WS != nil {
 		wsState := &persist.WSTabState{
 			Subprotocols:       rt.WS.SubprotocolList(),

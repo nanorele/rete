@@ -14,6 +14,9 @@ func (ui *AppUI) closeTab(idx int) {
 	widgets.GlobalVarHover = nil
 	widgets.GlobalVarClick = nil
 	ui.VarPopup.Close()
+	if ui.TabBar != nil {
+		ui.TabBar.TabCtxMenuOpen = false
+	}
 	tab := ui.Tabs[idx]
 	tab.CancelRequest()
 	tab.MarkClosed()

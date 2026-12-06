@@ -78,11 +78,18 @@ func DeleteButtonInside(gtx layout.Context) layout.Dimensions {
 }
 
 func DeleteButtonInsideAlpha(gtx layout.Context, reveal float32) layout.Dimensions {
+	return deleteButtonInside(gtx, reveal, false)
+}
+
+func deleteButtonInside(gtx layout.Context, reveal float32, hovered bool) layout.Dimensions {
 	if reveal > 1 {
 		reveal = 1
 	}
 	a := uint8(reveal * 255)
 	base := theme.Mix(theme.Bg, theme.Danger, 0.6)
+	if hovered {
+		base = theme.Mix(theme.Bg, theme.Danger, 0.85)
+	}
 	bg := theme.WithAlpha(base, a)
 	fg := theme.WithAlpha(theme.ContrastOn(base), a)
 	sz := gtx.Constraints.Min
@@ -165,6 +172,15 @@ func KVRowDragPrepass(gtx layout.Context, rowW, minKey int, keyW *float32, drag 
 	kvDragUpdate(gtx, drag, keyW, lastX, belowMin, flexTotal, valueMin, minKey)
 }
 
+func KVRowHeight(gtx layout.Context, th *material.Theme) int {
+	h := gtx.Dp(unit.Dp(26))
+	lineH, _ := LineMetrics(gtx, th, unit.Sp(11))
+	if t := lineH + 2*gtx.Dp(unit.Dp(5)); t > h {
+		h = t
+	}
+	return h
+}
+
 type KVRowLine struct {
 	Extend int
 	Active bool
@@ -175,14 +191,10 @@ func KVRow(gtx layout.Context, th *material.Theme, key, value *widget.Editor, de
 	if rowHover != nil && rowFade != nil {
 		reveal = rowFade.Update(gtx, rowHover.Update(gtx.Source), 100*time.Millisecond)
 	}
-	fieldH := gtx.Dp(unit.Dp(26))
+	fieldH := KVRowHeight(gtx, th)
 	dividerW := gtx.Dp(unit.Dp(kvDividerHitDp))
-	spacerW := 0
-	delW := 0
-	if reveal > 0 {
-		spacerW = gtx.Dp(unit.Dp(2))
-		delW = gtx.Dp(unit.Dp(20))
-	}
+	spacerW := gtx.Dp(unit.Dp(2))
+	delW := gtx.Dp(unit.Dp(20))
 	valueMin := gtx.Dp(unit.Dp(kvValueMinDp))
 
 	flexTotal := gtx.Constraints.Max.X - dividerW - spacerW - delW
@@ -227,14 +239,24 @@ func KVRow(gtx layout.Context, th *material.Theme, key, value *widget.Editor, de
 			if reveal <= 0 {
 				return layout.Dimensions{Size: gtx.Constraints.Min}
 			}
-			return del.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			if reveal < 0.5 {
 				return DeleteButtonInsideAlpha(gtx, reveal)
+			}
+			return del.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				pointer.CursorPointer.Add(gtx.Ops)
+				return deleteButtonInside(gtx, reveal, del.Hovered())
 			})
 		}),
 	)
 
+	lineExtend := 0
+	lineOptActive := false
+	if len(lineOpt) > 0 {
+		lineOptActive = lineOpt[0].Active
+		lineExtend = lineOpt[0].Extend
+	}
 	if drag != nil {
-		area := image.Rect(kw, 0, kw+dividerW, fieldH)
+		area := image.Rect(kw, 0, kw+dividerW, fieldH+lineExtend)
 		st := clip.Rect(area).Push(gtx.Ops)
 		pointer.CursorColResize.Add(gtx.Ops)
 		drag.Add(gtx.Ops)
@@ -242,12 +264,7 @@ func KVRow(gtx layout.Context, th *material.Theme, key, value *widget.Editor, de
 		st.Pop()
 	}
 	line := gtx.Dp(unit.Dp(1))
-	lineActive := drag != nil && drag.Dragging()
-	lineExtend := 0
-	if len(lineOpt) > 0 {
-		lineActive = lineActive || lineOpt[0].Active
-		lineExtend = lineOpt[0].Extend
-	}
+	lineActive := (drag != nil && drag.Dragging()) || lineOptActive
 	col := theme.BorderLight
 	if lineActive {
 		col = theme.Accent

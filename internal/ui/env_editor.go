@@ -48,8 +48,10 @@ func (ui *AppUI) layoutEnvEditor(gtx layout.Context) layout.Dimensions {
 }
 
 func (ui *AppUI) ensureDefaultEnvironment() *model.ParsedEnvironment {
-	if len(ui.Environments) > 0 {
-		return ui.Environments[0].Data
+	for _, e := range ui.Environments {
+		if e != nil && e.Data != nil && !e.IsSeparator {
+			return e.Data
+		}
 	}
 	env := &model.ParsedEnvironment{
 		ID:   persist.NewRandomID(),
@@ -87,6 +89,9 @@ func (ui *AppUI) saveVarPopup() {
 				updated = true
 				break
 			}
+		}
+		if !updated && ui.VarPopup.Editor.Text() == "" {
+			return
 		}
 		if !updated {
 			env.Data.Vars = append(env.Data.Vars, model.EnvVar{

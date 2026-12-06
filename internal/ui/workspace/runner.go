@@ -3,6 +3,7 @@ package workspace
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -98,6 +99,24 @@ type RequestRunner struct {
 	p50     int64
 	p90     int64
 	p99     int64
+
+	lastErr string
+
+	ConfigBtn  widget.Clickable
+	ResultsBtn widget.Clickable
+	showConfig bool
+}
+
+func (r *RequestRunner) setErr(msg string) {
+	r.mu.Lock()
+	r.lastErr = msg
+	r.mu.Unlock()
+}
+
+func (r *RequestRunner) errText() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.lastErr
 }
 
 func newRequestRunner() *RequestRunner {
@@ -127,6 +146,9 @@ func (t *RequestTab) EnsureRun() *RequestRunner {
 
 func (t *RequestTab) runnerStatusText() string {
 	r := t.EnsureRun()
+	if e := r.errText(); e != "" {
+		return "Multiple · cannot run: " + e
+	}
 	if !r.started {
 		return "Multiple · ready to start"
 	}
@@ -158,8 +180,7 @@ func runToggleSized(gtx layout.Context, th *material.Theme, clk *widget.Clickabl
 			return lbl.Layout(gtx)
 		})
 		call := macro.Stop()
-		rr := clip.UniformRRect(image.Rectangle{Max: dims.Size}, gtx.Dp(unit.Dp(3)))
-		paint.FillShape(gtx.Ops, bg, rr.Op(gtx.Ops))
+		paint.FillShape(gtx.Ops, bg, clip.Rect{Max: dims.Size}.Op())
 		widgets.PaintBorder1px(gtx, dims.Size, theme.Border)
 		call.Add(gtx.Ops)
 		return dims
@@ -237,6 +258,25 @@ type runSpec struct {
 	explicitCT   string
 	authHeader   string
 	cookieHeader string
+	pending      io.Reader
+	noAgent      bool
+}
+
+func (s *runSpec) loadBody() error {
+	if s.pending == nil {
+		return nil
+	}
+	src := s.pending
+	s.pending = nil
+	b, err := io.ReadAll(src)
+	if c, ok := src.(io.Closer); ok {
+		_ = c.Close()
+	}
+	if err != nil {
+		return err
+	}
+	s.bodyBytes = b
+	return nil
 }
 
 func (t *RequestTab) buildRunSpec(ctx context.Context, env map[string]string) (*runSpec, error) {
@@ -253,6 +293,7 @@ func (t *RequestTab) buildRunSpec(ctx context.Context, env map[string]string) (*
 	}
 	s.authHeader = t.authHeaderValue(env)
 	s.cookieHeader = t.cookieHeaderValue(env)
+	s.noAgent = t.suppressedAuto["user-agent"]
 	if t.Method == MethodGraphQL {
 		reader, ct, err := t.buildBody(ctx, env)
 		if err != nil {
@@ -278,7 +319,9 @@ func (t *RequestTab) buildRunSpec(ctx context.Context, env map[string]string) (*
 		if err != nil {
 			return nil, err
 		}
-		if reader != nil {
+		if t.BodyType == model.BodyFormData || t.BodyType == model.BodyBinary {
+			s.pending = reader
+		} else if reader != nil {
 			b, err := io.ReadAll(reader)
 			if err != nil {
 				return nil, err
@@ -335,6 +378,9 @@ func (s *runSpec) newRequest(ctx context.Context, env map[string]string) (*http.
 	}
 	if s.explicitCT != "" {
 		req.Header.Set("Content-Type", s.explicitCT)
+	}
+	if s.noAgent && req.Header.Get("User-Agent") == "" {
+		req.Header.Set("User-Agent", "")
 	}
 	return req, nil
 }
@@ -412,7 +458,7 @@ func (t *RequestTab) runnerSendLabel() (string, color.NRGBA) {
 	if r.running.Load() {
 		return "STOP", theme.VarMissing
 	}
-	if r.started {
+	if r.started && !r.showConfig {
 		return "RERUN", theme.VarFound
 	}
 	return "START", theme.VarFound
@@ -422,11 +468,6 @@ func (t *RequestTab) RunnerAction(parent context.Context, win *app.Window, baseE
 	r := t.EnsureRun()
 	if r.running.Load() {
 		r.stop()
-		return
-	}
-	if r.started {
-		r.backToConfig()
-		win.Invalidate()
 		return
 	}
 	t.StartRun(parent, win, baseEnv)
@@ -439,8 +480,12 @@ func (t *RequestTab) StartRun(parent context.Context, win *app.Window, baseEnv m
 	}
 	spec, err := t.buildRunSpec(parent, baseEnv)
 	if err != nil {
+		r.setErr(err.Error())
+		win.Invalidate()
 		return
 	}
+	r.setErr("")
+	r.showConfig = false
 
 	workers := atoiDefault(r.WorkEditor.Text(), 4, 1)
 	delay := time.Duration(atoiDefault(r.DelayEditor.Text(), 0, 0)) * time.Millisecond
@@ -477,7 +522,9 @@ func (t *RequestTab) StartRun(parent context.Context, win *app.Window, baseEnv m
 		defer tk.Stop()
 		for r.running.Load() {
 			<-tk.C
-			win.Invalidate()
+			if t.onScreen() {
+				win.Invalidate()
+			}
 		}
 		win.Invalidate()
 	}()
@@ -491,6 +538,11 @@ func (t *RequestTab) StartRun(parent context.Context, win *app.Window, baseEnv m
 			cancel()
 			win.Invalidate()
 		}()
+
+		if err := spec.loadBody(); err != nil {
+			r.setErr(err.Error())
+			return
+		}
 
 		work := make(chan int)
 		var wg sync.WaitGroup
@@ -559,6 +611,8 @@ func (r *RequestRunner) backToConfig() {
 		return
 	}
 	r.started = false
+	r.setErr("")
+	r.showConfig = false
 }
 
 type runSnapshot struct {
@@ -674,6 +728,22 @@ func statusLabel(code int) string {
 
 func cflag(c color.NRGBA) *color.NRGBA { return &c }
 
+func runOKColor() color.NRGBA { return theme.MethodGet }
+
+func runStatusColor(code int) color.NRGBA {
+	switch {
+	case code == 0, code >= 500:
+		return theme.Danger
+	case code >= 400:
+		return theme.MethodPost
+	case code >= 300:
+		return theme.Accent
+	case code >= 200:
+		return theme.MethodGet
+	}
+	return theme.Fg
+}
+
 func failColor(n int64) *color.NRGBA {
 	if n > 0 {
 		return cflag(theme.Danger)
@@ -771,6 +841,7 @@ func (t *RequestTab) captureBaseState() {
 }
 
 func (t *RequestTab) restoreBaseState(th *material.Theme) {
+	t.dropRunningRequest()
 	b := t.BaseState
 	t.Method = b.method
 	t.LastHTTPMethod = b.lastHTTPMethod
@@ -824,8 +895,8 @@ func (t *RequestTab) applyExample(th *material.Theme, i int) {
 	t.URLInput.SetText(ex.URL)
 	t.ReqEditor.SetText(ex.Body)
 	t.Headers = t.Headers[:0]
-	for k, v := range ex.Headers {
-		t.AddHeader(k, v)
+	for _, kv := range sortedHeaderRows(ex.Headers) {
+		t.AddHeader(kv.Key, kv.Value)
 	}
 	t.BodyType = ex.BodyType
 	t.applyFormParts(ex.FormParts)
@@ -842,10 +913,15 @@ func (t *RequestTab) applyExample(th *material.Theme, i int) {
 	t.showExampleResponse(th, ex)
 }
 
-func (t *RequestTab) showExampleResponse(th *material.Theme, ex model.ParsedExample) {
+func (t *RequestTab) dropRunningRequest() {
+	t.CancelRequest()
+	t.requestID.Add(1)
 	t.drainAppendChan()
 	t.isRequesting = false
-	t.cancelFn = nil
+}
+
+func (t *RequestTab) showExampleResponse(th *material.Theme, ex model.ParsedExample) {
+	t.dropRunningRequest()
 	t.respFile = ""
 	t.respContentType = ""
 	t.respSize = int64(len(ex.RespBody))
@@ -909,6 +985,7 @@ func (t *RequestTab) exampleSelLabel() string {
 func (t *RequestTab) layoutExampleSelector(gtx layout.Context, th *material.Theme) layout.Dimensions {
 	for t.ExampleBtn.Clicked(gtx) {
 		t.ExampleListOpen = !t.ExampleListOpen
+		t.exampleMenu.capture(&t.ExampleBtn)
 	}
 	for len(t.ExampleChoices) < len(t.Examples)+1 {
 		t.ExampleChoices = append(t.ExampleChoices, widget.Clickable{})
@@ -924,76 +1001,68 @@ func (t *RequestTab) layoutExampleSelector(gtx layout.Context, th *material.Them
 		}
 	}
 
-	return layout.Stack{Alignment: layout.NW}.Layout(gtx,
-		layout.Stacked(func(gtx layout.Context) layout.Dimensions {
-			if !t.ExampleListOpen {
-				return layout.Dimensions{}
+	dims := t.ExampleBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		bg := theme.BgField
+		if t.ExampleBtn.Hovered() {
+			bg = theme.BgHover
+		}
+		pointer.CursorPointer.Add(gtx.Ops)
+		macro := op.Record(gtx.Ops)
+		dim := layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(4), Left: unit.Dp(8), Right: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					gtx.Constraints.Max.X = max(gtx.Constraints.Max.X-gtx.Dp(unit.Dp(16)), 0)
+					lbl := widgets.MonoLabel(th, unit.Sp(11), t.exampleSelLabel())
+					if t.ExampleSel < 0 {
+						lbl.Color = theme.FgMuted
+					} else {
+						lbl.Font.Weight = font.Bold
+					}
+					lbl.MaxLines = 1
+					lbl.Truncator = "…"
+					return lbl.Layout(gtx)
+				}),
+				layout.Rigid(layout.Spacer{Width: unit.Dp(4)}.Layout),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					is := gtx.Dp(unit.Dp(12))
+					gtx.Constraints.Min = image.Pt(is, is)
+					gtx.Constraints.Max = gtx.Constraints.Min
+					return widgets.IconDropDown.Layout(gtx, theme.FgMuted)
+				}),
+			)
+		})
+		call := macro.Stop()
+		paint.FillShape(gtx.Ops, bg, clip.Rect{Max: dim.Size}.Op())
+		widgets.PaintBorder1px(gtx, dim.Size, theme.Border)
+		call.Add(gtx.Ops)
+		return dim
+	})
+	if t.ExampleListOpen {
+		items := make([]widgets.MenuItem, 0, len(t.Examples)+1)
+		items = append(items, widgets.MenuItem{
+			Label:   "Base request",
+			Click:   &t.ExampleChoices[0],
+			Checked: t.ExampleSel < 0,
+			Mono:    true,
+		})
+		if len(t.Examples) == 0 {
+			items = append(items, widgets.MenuItem{Label: "No examples", Mono: true, Disabled: true})
+		}
+		for i := range t.Examples {
+			label := exampleMenuLabel(i)
+			if c := t.Examples[i].Code; c != 0 {
+				label += " (" + strconv.Itoa(c) + ")"
 			}
-			items := make([]widgets.MenuItem, 0, len(t.Examples)+1)
 			items = append(items, widgets.MenuItem{
-				Label:   "Base request",
-				Click:   &t.ExampleChoices[0],
-				Checked: t.ExampleSel < 0,
+				Label:   label,
+				Click:   &t.ExampleChoices[i+1],
+				Checked: t.ExampleSel == i,
 				Mono:    true,
 			})
-			if len(t.Examples) == 0 {
-				items = append(items, widgets.MenuItem{Label: "No examples", Mono: true, Disabled: true})
-			}
-			for i := range t.Examples {
-				label := exampleMenuLabel(i)
-				if c := t.Examples[i].Code; c != 0 {
-					label += " (" + strconv.Itoa(c) + ")"
-				}
-				items = append(items, widgets.MenuItem{
-					Label:   label,
-					Click:   &t.ExampleChoices[i+1],
-					Checked: t.ExampleSel == i,
-					Mono:    true,
-				})
-			}
-			anchor := widgets.MenuAnchor{Pt: image.Pt(0, gtx.Dp(unit.Dp(28)))}
-			widgets.DeferMenuAt(gtx, th, &t.ExampleListOpen, anchor, 200, items)
-			return layout.Dimensions{}
-		}),
-		layout.Stacked(func(gtx layout.Context) layout.Dimensions {
-			return material.Clickable(gtx, &t.ExampleBtn, func(gtx layout.Context) layout.Dimensions {
-				bg := theme.BgField
-				if t.ExampleBtn.Hovered() {
-					bg = theme.BgHover
-				}
-				pointer.CursorPointer.Add(gtx.Ops)
-				macro := op.Record(gtx.Ops)
-				dim := layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(4), Left: unit.Dp(8), Right: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							lbl := widgets.MonoLabel(th, unit.Sp(11), t.exampleSelLabel())
-							if t.ExampleSel < 0 {
-								lbl.Color = theme.FgMuted
-							} else {
-								lbl.Font.Weight = font.Bold
-							}
-							lbl.MaxLines = 1
-							lbl.Truncator = "…"
-							return lbl.Layout(gtx)
-						}),
-						layout.Rigid(layout.Spacer{Width: unit.Dp(4)}.Layout),
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							is := gtx.Dp(unit.Dp(12))
-							gtx.Constraints.Min = image.Pt(is, is)
-							gtx.Constraints.Max = gtx.Constraints.Min
-							return widgets.IconDropDown.Layout(gtx, theme.FgMuted)
-						}),
-					)
-				})
-				call := macro.Stop()
-				rrFill := clip.UniformRRect(image.Rectangle{Max: dim.Size}, gtx.Dp(unit.Dp(4)))
-				paint.FillShape(gtx.Ops, bg, rrFill.Op(gtx.Ops))
-				widgets.PaintBorder1px(gtx, dim.Size, theme.Border)
-				call.Add(gtx.Ops)
-				return dim
-			})
-		}),
-	)
+		}
+		deferPlacedMenu(gtx, th, &t.ExampleListOpen, t.exampleMenu, dims.Size, false, 200, items)
+	}
+	return dims
 }
 
 func (t *RequestTab) layoutRunModeTabs(gtx layout.Context, th *material.Theme) layout.Dimensions {
@@ -1053,7 +1122,7 @@ func (t *RequestTab) layoutRunner(gtx layout.Context, th *material.Theme, win *a
 	op.Offset(image.Pt(bdr, 0)).Add(gtx.Ops)
 	gtx.Constraints.Min = image.Pt(inner.Dx(), inner.Dy())
 	gtx.Constraints.Max = gtx.Constraints.Min
-	if r.started {
+	if r.started && !r.showConfig {
 		return r.layoutStats(gtx, th, win)
 	}
 	return r.layoutConfig(gtx, th)
@@ -1072,7 +1141,7 @@ func (r *RequestRunner) numRow(th *material.Theme, ed *widget.Editor, label, hin
 				return lbl.Layout(gtx)
 			}),
 			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-				h := gtx.Dp(unit.Dp(26))
+				h := widgets.KVRowHeight(gtx, th)
 				gtx.Constraints.Min.Y = h
 				gtx.Constraints.Max.Y = h
 				return widgets.TextField(gtx, th, ed, hint, true, nil, 0, unit.Sp(11))
@@ -1149,10 +1218,20 @@ func (r *RequestRunner) layoutConfig(gtx layout.Context, th *material.Theme) lay
 	return layout.UniformInset(unit.Dp(10)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				lbl := material.Label(th, unit.Sp(12), "Load runner")
-				lbl.Font.Weight = font.Bold
-				lbl.MaxLines = 1
-				return lbl.Layout(gtx)
+				return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+					layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+						lbl := material.Label(th, unit.Sp(12), "Load runner")
+						lbl.Font.Weight = font.Bold
+						lbl.MaxLines = 1
+						return lbl.Layout(gtx)
+					}),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						if !r.started {
+							return layout.Dimensions{}
+						}
+						return wsMiniBtn(gtx, th, &r.ResultsBtn, "Results", theme.BgField, th.Fg)
+					}),
+				)
 			}),
 			layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
 			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
@@ -1167,14 +1246,14 @@ func (r *RequestRunner) layoutConfig(gtx layout.Context, th *material.Theme) lay
 func (r *RequestRunner) varRow(gtx layout.Context, th *material.Theme, v *RunVariable) layout.Dimensions {
 	return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 		layout.Flexed(0.4, func(gtx layout.Context) layout.Dimensions {
-			h := gtx.Dp(unit.Dp(26))
+			h := widgets.KVRowHeight(gtx, th)
 			gtx.Constraints.Min.Y = h
 			gtx.Constraints.Max.Y = h
 			return widgets.TextField(gtx, th, &v.Name, "name", true, nil, 0, unit.Sp(11))
 		}),
 		layout.Rigid(layout.Spacer{Width: unit.Dp(4)}.Layout),
 		layout.Flexed(0.6, func(gtx layout.Context) layout.Dimensions {
-			h := gtx.Dp(unit.Dp(26))
+			h := widgets.KVRowHeight(gtx, th)
 			gtx.Constraints.Min.Y = h
 			gtx.Constraints.Max.Y = h
 			return widgets.TextField(gtx, th, &v.Values, "value1, value2, value3", true, nil, 0, unit.Sp(11))
@@ -1230,7 +1309,7 @@ func (r *RequestRunner) layoutStats(gtx layout.Context, th *material.Theme, win 
 				statusCol = theme.FgMuted
 			} else {
 				statusTxt = "Finished"
-				statusCol = theme.VarFound
+				statusCol = runOKColor()
 			}
 		}
 		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
@@ -1241,6 +1320,12 @@ func (r *RequestRunner) layoutStats(gtx layout.Context, th *material.Theme, win 
 				return lbl.Layout(gtx)
 			}),
 			layout.Flexed(1, layout.Spacer{}.Layout),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				if running {
+					return layout.Dimensions{}
+				}
+				return wsMiniBtn(gtx, th, &r.ConfigBtn, "Configure", theme.BgField, th.Fg)
+			}),
 		)
 	}
 
@@ -1277,7 +1362,7 @@ func (r *RequestRunner) layoutStats(gtx layout.Context, th *material.Theme, win 
 						return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
 							cell("Sent", strconv.FormatInt(r.sent.Load(), 10), nil),
 							cell("Done", strconv.FormatInt(snap.completed, 10), nil),
-							cell("OK", strconv.FormatInt(snap.success, 10), cflag(theme.VarFound)),
+							cell("OK", strconv.FormatInt(snap.success, 10), cflag(runOKColor())),
 							cell("Fail", strconv.FormatInt(snap.failed, 10), failColor(snap.failed)),
 							cell("Unprocessed", unprocessed, nil),
 						)
@@ -1414,17 +1499,7 @@ func runBucketRow(gtx layout.Context, th *material.Theme, b statusBucket, total 
 	if b.count > 0 {
 		avg = b.totalLat / b.count
 	}
-	codeCol := theme.Fg
-	switch {
-	case b.code == 0:
-		codeCol = theme.Danger
-	case b.code >= 500:
-		codeCol = theme.Danger
-	case b.code >= 400:
-		codeCol = theme.MethodPatch
-	case b.code >= 200 && b.code < 300:
-		codeCol = theme.VarFound
-	}
+	codeCol := runStatusColor(b.code)
 	vals := []string{
 		statusLabel(b.code),
 		strconv.FormatInt(b.count, 10),
@@ -1451,4 +1526,44 @@ func runBucketRow(gtx layout.Context, th *material.Theme, b statusBucket, total 
 		}
 		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx, children...)
 	})
+}
+
+func sortedHeaderRows(headers map[string]string) []model.ParsedKV {
+	rows := make([]model.ParsedKV, 0, len(headers))
+	for k, v := range headers {
+		rows = append(rows, model.ParsedKV{Key: k, Value: v})
+	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].Key < rows[j].Key })
+	return rows
+}
+
+func RequestHeaderRows(req *model.ParsedRequest) []model.ParsedKV {
+	if req == nil {
+		return nil
+	}
+	if len(req.RawHeaders) > 0 {
+		var arr []map[string]json.RawMessage
+		if err := json.Unmarshal(req.RawHeaders, &arr); err == nil {
+			rows := make([]model.ParsedKV, 0, len(arr))
+			for _, h := range arr {
+				var disabled bool
+				if d, ok := h["disabled"]; ok {
+					_ = json.Unmarshal(d, &disabled)
+				}
+				if disabled {
+					continue
+				}
+				var k, v string
+				_ = json.Unmarshal(h["key"], &k)
+				_ = json.Unmarshal(h["value"], &v)
+				if k = strings.TrimSpace(utils.SanitizeText(k)); k != "" {
+					rows = append(rows, model.ParsedKV{Key: k, Value: strings.TrimSpace(utils.SanitizeText(v))})
+				}
+			}
+			if len(rows) > 0 || len(req.Headers) == 0 {
+				return rows
+			}
+		}
+	}
+	return sortedHeaderRows(req.Headers)
 }

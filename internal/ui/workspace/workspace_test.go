@@ -9112,8 +9112,9 @@ func TestRunnerAction_DispatchesByState(t *testing.T) {
 	}
 
 	tab.RunnerAction(context.Background(), win, nil)
-	if r.started {
-		t.Error("a finished run must go back to config on the next action")
+	waitRunFinished(t, r, 15*time.Second)
+	if !r.started || r.showConfig || r.sent.Load() != 2 {
+		t.Errorf("the action on a finished run must run again (started=%v showConfig=%v sent=%d)", r.started, r.showConfig, r.sent.Load())
 	}
 }
 

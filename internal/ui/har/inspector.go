@@ -34,6 +34,11 @@ func (s *Section) inspector(gtx layout.Context) layout.Dimensions {
 		return centered(th, gtx, "Select a request to inspect")
 	}
 	e := &s.Doc.Entries[s.SelReq]
+	if key := s.docKey("entry", s.SelReq); s.inspFor != key {
+		s.inspFor = key
+		s.ReqHdrList.Position = layout.Position{}
+		s.RespHdrList.Position = layout.Position{}
+	}
 	isWS := e.IsWebSocket()
 	respLabel := "Response"
 	respCount := ""
@@ -60,17 +65,17 @@ func (s *Section) inspector(gtx layout.Context) layout.Dimensions {
 		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 			if s.InspTab == 1 {
 				if isWS {
-					identity := "ws/" + strconv.Itoa(s.SelReq)
+					identity := s.docKey("ws", s.SelReq)
 					body := s.inspectorBody(identity+"|p="+boolStr(s.Pretty), func() []byte {
 						return wsText(e, s.Pretty)
 					})
 					return s.bodyPane(gtx, e.Response.Headers, &s.RespHdrList, body, "websocket/frames", identity)
 				}
-				identity := "resp/" + strconv.Itoa(s.SelReq)
+				identity := s.docKey("resp", s.SelReq)
 				body := s.inspectorBody(identity, func() []byte { return respBody(e) })
 				return s.bodyPane(gtx, e.Response.Headers, &s.RespHdrList, body, e.ContentType(), identity)
 			}
-			identity := "req/" + strconv.Itoa(s.SelReq)
+			identity := s.docKey("req", s.SelReq)
 			body := s.inspectorBody(identity, func() []byte { return []byte(e.Request.PostData.Text) })
 			return s.bodyPane(gtx, e.Request.Headers, &s.ReqHdrList, body, e.Request.PostData.MimeType, identity)
 		}),
@@ -174,7 +179,7 @@ func (s *Section) bodyPane(gtx layout.Context, headers []har.Header, hdrList *wi
 
 	line := gtx.Dp(unit.Dp(1))
 	rowH := paneRowPx(gtx)
-	sliderH := gtx.Dp(unit.Dp(4))
+	sliderH := gtx.Dp(unit.Dp(6))
 	h := gtx.Dp(unit.Dp(s.HdrH))
 	avail := gtx.Constraints.Max.Y - 2*rowH - 3*line - sliderH - gtx.Dp(unit.Dp(60))
 	if h > avail {
@@ -205,7 +210,11 @@ func (s *Section) bodyPane(gtx layout.Context, headers []har.Header, hdrList *wi
 			}
 			return layout.UniformInset(unit.Dp(6)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 				hdrList.Axis = layout.Vertical
-				return material.List(th, hdrList).Layout(gtx, len(headers), func(gtx layout.Context, i int) layout.Dimensions {
+				l := material.List(th, hdrList)
+				l.AnchorStrategy = material.Overlay
+				gutter := gtx.Dp(l.Width())
+				return l.Layout(gtx, len(headers), func(gtx layout.Context, i int) layout.Dimensions {
+					gtx.Constraints.Max.X = max(gtx.Constraints.Max.X-gutter, 0)
 					return headerRow(th, gtx, headers[i])
 				})
 			})
@@ -214,6 +223,11 @@ func (s *Section) bodyPane(gtx layout.Context, headers []har.Header, hdrList *wi
 
 	sliderHandle := func(gtx layout.Context) layout.Dimensions {
 		size := image.Point{X: gtx.Constraints.Max.X, Y: sliderH}
+		lineCol := theme.Border
+		if s.HdrSplitDrag.Dragging() {
+			lineCol = theme.Accent
+		}
+		paint.FillShape(gtx.Ops, lineCol, clip.Rect{Min: image.Pt(0, (sliderH-line)/2), Max: image.Pt(size.X, (sliderH-line)/2+line)}.Op())
 		defer clip.Rect{Max: size}.Push(gtx.Ops).Pop()
 		pointer.CursorRowResize.Add(gtx.Ops)
 		s.HdrSplitDrag.Add(gtx.Ops)
@@ -233,7 +247,8 @@ func (s *Section) bodyPane(gtx layout.Context, headers []har.Header, hdrList *wi
 		layout.Rigid(sliderHandle),
 		layout.Rigid(hLine),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return s.bodyHeader(gtx, rowH, "Body", mime, len(body), &s.PrettyBtn, s.Pretty, &s.ReqCopyBtn, len(body) > 0)
+			has := len(body) > 0
+			return s.bodyHeader(gtx, rowH, "Body", mime, len(body), &s.PrettyBtn, s.Pretty, &s.ReqCopyBtn, has && !binview.IsBinary(body, mime), has)
 		}),
 		layout.Rigid(hLine),
 		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
@@ -244,12 +259,13 @@ func (s *Section) bodyPane(gtx layout.Context, headers []har.Header, hdrList *wi
 	)
 }
 
-func (s *Section) bodyHeader(gtx layout.Context, rowH int, label, mime string, size int, prettyBtn *widget.Clickable, pretty bool, copyBtn *widget.Clickable, enabled bool) layout.Dimensions {
+func (s *Section) bodyHeader(gtx layout.Context, rowH int, label, mime string, size int, prettyBtn *widget.Clickable, pretty bool, copyBtn *widget.Clickable, prettyEnabled, enabled bool) layout.Dimensions {
 	th := s.host.Theme
 	return paneRow(gtx, rowH, func(gtx layout.Context) layout.Dimensions {
 		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return layout.Inset{Left: unit.Dp(9)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+				return layout.Inset{Left: unit.Dp(9), Right: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					gtx.Constraints.Min.X = gtx.Constraints.Max.X
 					txt := label
 					if mime != "" {
 						txt = label + " — " + mime
@@ -264,9 +280,8 @@ func (s *Section) bodyHeader(gtx layout.Context, rowH int, label, mime string, s
 					return lbl.Layout(gtx)
 				})
 			}),
-			layout.Flexed(1, layout.Spacer{Width: unit.Dp(1)}.Layout),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return s.toggleBtn(gtx, prettyBtn, "Pretty", pretty, enabled)
+				return s.toggleBtn(gtx, prettyBtn, "Pretty", pretty && prettyEnabled, prettyEnabled)
 			}),
 			layout.Rigid(layout.Spacer{Width: unit.Dp(4)}.Layout),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {

@@ -1030,7 +1030,10 @@ func TestHScrollThumbDrag(t *testing.T) {
 
 	y := float32(dims.Size.Y) - 3
 	before := GetEditorScrollX(ed)
-	rg.press(20, y)
+	rg.move(20, y-10)
+	rg.frames(8)
+	x := float32(GetHScroll(ed).barHitRect.Min.X + GetHScroll(ed).barHitRect.Dx()/2)
+	rg.press(x, y)
 	rg.dragTo(120, y)
 	rg.release(120, y)
 	if GetEditorScrollX(ed) == before {
@@ -1113,7 +1116,10 @@ func TestInlineRenameFieldScrollsAndClicks(t *testing.T) {
 
 	before := GetEditorScrollX(ed)
 	y := float32(dims.Size.Y) - 3
-	rg.press(20, y)
+	rg.move(20, 4)
+	rg.frames(8)
+	hit := GetHScroll(ed).barHitRect
+	rg.press(float32(hit.Min.X+hit.Dx()/2), float32(hit.Min.Y+hit.Dy()/2))
 	rg.dragTo(100, y)
 	rg.release(100, y)
 	if GetEditorScrollX(ed) == before {
@@ -1641,8 +1647,10 @@ func TestTextFieldScrollbarFadeOnHover(t *testing.T) {
 		t.Fatalf("fade should rise above 0 while hovering the field, got %v", f)
 	}
 
+	hit := GetHScroll(ed).barHitRect
+	tx, ty := float32(hit.Min.X+hit.Dx()/2), float32(hit.Min.Y+hit.Dy()/2)
 	for i := 0; i < 6; i++ {
-		r.Queue(pointer.Event{Kind: pointer.Move, Position: f32.Pt(w/2, h-1), Source: pointer.Mouse})
+		r.Queue(pointer.Event{Kind: pointer.Move, Position: f32.Pt(tx, ty), Source: pointer.Mouse})
 		frame()
 	}
 	if !GetHScroll(ed).hover.Hovered() {
@@ -1652,7 +1660,7 @@ func TestTextFieldScrollbarFadeOnHover(t *testing.T) {
 		t.Fatalf("fade must stay > 0 while the cursor is over the scrollbar thumb, got %v", f)
 	}
 
-	r.Queue(pointer.Event{Kind: pointer.Press, Position: f32.Pt(w/2, h-3), Buttons: pointer.ButtonPrimary, Source: pointer.Mouse})
+	r.Queue(pointer.Event{Kind: pointer.Press, Position: f32.Pt(tx, ty), Buttons: pointer.ButtonPrimary, Source: pointer.Mouse})
 	frame()
 	for i := 0; i < 6; i++ {
 		r.Queue(pointer.Event{Kind: pointer.Move, Position: f32.Pt(w+500, h+500), Source: pointer.Mouse})

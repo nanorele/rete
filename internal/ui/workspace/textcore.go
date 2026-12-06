@@ -51,6 +51,8 @@ type textCore struct {
 	revealInset   int
 	revealY       int
 	revealYValid  bool
+	revealX1      int
+	revealX2      int
 
 	selStart   int
 	selEnd     int
@@ -88,6 +90,10 @@ type textCore struct {
 	tokensTxt     int
 	tokensDirty   bool
 	tokensChanged time.Time
+	tokensGen     uint64
+	textGen       uint64
+	tokPending    bool
+	tokCh         chan tokenResult
 
 	layoutShaper *text.Shaper
 	layoutFont   font.Font
@@ -101,6 +107,51 @@ type textCore struct {
 	monoAdvance  fixed.Int26_6
 	lastCharAdv  fixed.Int26_6
 	measureOps   *op.Ops
+}
+
+type tokenResult struct {
+	gen    uint64
+	lang   syntax.Lang
+	n      int
+	tokens []syntax.Token
+}
+
+var asyncTokenizeMinBytes = 1 << 20
+
+const tokenPollInterval = 40 * time.Millisecond
+
+func (v *textCore) startTokenJob(lang syntax.Lang) {
+	if v.tokCh == nil {
+		v.tokCh = make(chan tokenResult, 1)
+	}
+	src := v.text[:len(v.text):len(v.text)]
+	gen, ch := v.textGen, v.tokCh
+	v.tokPending = true
+	go func() {
+		ch <- tokenResult{gen: gen, lang: lang, n: len(src), tokens: syntax.Tokenize(lang, src)}
+	}()
+}
+
+func (v *textCore) collectTokenJob(lang syntax.Lang) {
+	if !v.tokPending {
+		return
+	}
+	select {
+	case res := <-v.tokCh:
+		v.tokPending = false
+		if res.gen != v.textGen || res.lang != lang {
+			return
+		}
+		v.tokens = res.tokens
+		v.tokensLang = res.lang
+		v.tokensTxt = res.n
+		v.tokensGen = res.gen
+		v.tokensDirty = res.n != len(v.text)
+		if v.tokensDirty {
+			v.tokensChanged = time.Now()
+		}
+	default:
+	}
 }
 
 func (c *textCore) collapseSelection() {
@@ -668,6 +719,13 @@ func (v *textCore) Selection() (int, int) {
 
 func (v *textCore) SetSearchSpans(spans []matchSpan) { v.searchSpans = spans }
 
+func (v *textCore) SearchOrigin() int {
+	if v.selStart != v.selEnd {
+		return min(v.selStart, v.selEnd)
+	}
+	return v.TopContentOffset()
+}
+
 func (v *textCore) SetScrollCaret(bool) {}
 
 func (v *textCore) LayoutScrollbarHover(gtx layout.Context, keepVisible bool) layout.Dimensions {
@@ -724,6 +782,22 @@ func (v *textCore) GetScrollBounds() image.Rectangle {
 		totalH = len(v.lineStarts) * v.lastLineHeight
 	}
 	return image.Rectangle{Max: image.Point{Y: totalH}}
+}
+
+func (v *textCore) vScrollable(boxH int) bool {
+	viewH := boxH
+	if v.lastViewportH > 0 && v.lastViewportH < boxH {
+		viewH = v.lastViewportH
+	}
+	return v.GetScrollBounds().Max.Y > viewH
+}
+
+func (v *textCore) hScrollable(boxW int) bool {
+	viewW := boxW
+	if v.layoutInnerW > 0 && v.layoutInnerW < boxW {
+		viewW = v.layoutInnerW
+	}
+	return v.maxLineWidth > viewW
 }
 
 func (v *textCore) clampScroll() {
@@ -1471,6 +1545,8 @@ func (v *textCore) ClearSearchCaret() {
 // document is too short to scroll the match clear of it.
 func (v *textCore) RevealScreenY() (int, bool) { return v.revealY, v.revealYValid }
 
+func (v *textCore) RevealScreenX() (int, int) { return v.revealX1, v.revealX2 }
+
 func (v *textCore) applyReveal(gtx layout.Context, advance fixed.Int26_6, lineH, innerW, innerH int, wrap bool) {
 	if !v.revealPending || lineH <= 0 || len(v.lineStarts) == 0 {
 		return
@@ -1497,7 +1573,9 @@ func (v *textCore) applyReveal(gtx layout.Context, advance fixed.Int26_6, lineH,
 
 	chunkStart, chunkEnd := v.lineBounds(line)
 	if wrap {
-		_, sub := v.wrapCaretXY(line, chunkStart, chunkEnd, start, gtx, innerW)
+		x, sub := v.wrapCaretXY(line, chunkStart, chunkEnd, start, gtx, innerW)
+		v.revealX1 = x
+		v.revealX2 = x + colPx(advance, utf8.RuneCount(v.text[start:end]))
 		top += sub * lineH
 	}
 
@@ -1528,6 +1606,8 @@ func (v *textCore) applyReveal(gtx layout.Context, advance fixed.Int26_6, lineH,
 		end = chunkEnd
 	}
 	v.revealColumns(colPx(advance, v.columnAt(start)), colPx(advance, v.columnAt(end)), innerW, advance)
+	v.revealX1 = colPx(advance, v.columnAt(start)) - v.scrollX
+	v.revealX2 = colPx(advance, v.columnAt(end)) - v.scrollX
 }
 
 func (v *textCore) revealColumns(x1, x2, innerW int, advance fixed.Int26_6) {

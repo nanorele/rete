@@ -176,15 +176,33 @@ func (p *State) Color() color.NRGBA {
 	return hsvToRGB(p.H, p.S, p.V)
 }
 
+func rowHeight(gtx layout.Context) int {
+	h := gtx.Dp(unit.Dp(22))
+	if t := gtx.Sp(unit.Sp(11))*3/2 + gtx.Dp(unit.Dp(4)); t > h {
+		h = t
+	}
+	return h
+}
+
+func Size(gtx layout.Context) image.Point {
+	svH := gtx.Dp(unit.Dp(140))
+	hueH := gtx.Dp(unit.Dp(14))
+	gap := gtx.Dp(unit.Dp(6))
+	previewH := rowHeight(gtx)
+	innerPad := gtx.Dp(unit.Dp(10))
+	return image.Pt(gtx.Dp(unit.Dp(240)), innerPad+svH+gap+hueH+gap+previewH+innerPad)
+}
+
 func Render(gtx layout.Context, th *material.Theme, p *State) layout.Dimensions {
+	drawn := [3]float32{p.H, p.S, p.V}
 	width := gtx.Dp(unit.Dp(240))
 	svH := gtx.Dp(unit.Dp(140))
 	hueH := gtx.Dp(unit.Dp(14))
 	gap := gtx.Dp(unit.Dp(6))
 	previewW := gtx.Dp(unit.Dp(40))
-	previewH := gtx.Dp(unit.Dp(22))
+	previewH := rowHeight(gtx)
 	innerPad := gtx.Dp(unit.Dp(10))
-	totalH := innerPad + svH + gap + hueH + gap + previewH + innerPad
+	totalH := Size(gtx).Y
 
 	cardSize := image.Pt(width, totalH)
 	border := gtx.Dp(unit.Dp(1))
@@ -349,25 +367,43 @@ func Render(gtx layout.Context, th *material.Theme, p *State) layout.Dimensions 
 	paint.FillShape(gtx.Ops, p.Color(), clip.UniformRRect(innerPreview, 2).Op(gtx.Ops))
 
 	closeW := gtx.Dp(unit.Dp(64))
+	lblGtx := gtx
+	lblGtx.Constraints = layout.Constraints{Max: image.Pt(svW, previewH)}
+	lblMacro := op.Record(gtx.Ops)
+	lbl := material.Label(th, unit.Sp(11), "Close")
+	lbl.Color = theme.FgMuted
+	lbl.MaxLines = 1
+	lblDims := lbl.Layout(lblGtx)
+	lblCall := lblMacro.Stop()
+	if w := lblDims.Size.X + gtx.Dp(unit.Dp(16)); w > closeW {
+		closeW = w
+	}
+	if room := svW - previewW - gap; closeW > room {
+		closeW = room
+	}
 	closeMin := image.Pt(innerOff.X+svW-closeW, rowY)
 	closeStack := op.Offset(closeMin).Push(gtx.Ops)
 	closeGtx := gtx
 	closeGtx.Constraints.Min = image.Pt(closeW, previewH)
 	closeGtx.Constraints.Max = closeGtx.Constraints.Min
-	material.Clickable(closeGtx, &p.CloseBtn, func(gtx layout.Context) layout.Dimensions {
+	p.CloseBtn.Layout(closeGtx, func(gtx layout.Context) layout.Dimensions {
+		size := gtx.Constraints.Min
+		pointer.CursorPointer.Add(gtx.Ops)
 		bg := theme.BgField
 		if p.CloseBtn.Hovered() {
 			bg = theme.BgHover
 		}
-		paint.FillShape(gtx.Ops, bg, clip.Rect{Max: gtx.Constraints.Min}.Op())
-		return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			lbl := material.Label(th, unit.Sp(11), "Close")
-			lbl.Color = theme.FgMuted
-			return lbl.Layout(gtx)
-		})
+		paint.FillShape(gtx.Ops, bg, clip.Rect{Max: size}.Op())
+		off := op.Offset(image.Pt((size.X-lblDims.Size.X)/2, (size.Y-lblDims.Size.Y)/2)).Push(gtx.Ops)
+		lblCall.Add(gtx.Ops)
+		off.Pop()
+		return layout.Dimensions{Size: size}
 	})
 	closeStack.Pop()
 
+	if drawn != [3]float32{p.H, p.S, p.V} {
+		gtx.Execute(op.InvalidateCmd{})
+	}
 	return layout.Dimensions{Size: cardSize}
 }
 

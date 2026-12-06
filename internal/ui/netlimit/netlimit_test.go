@@ -242,11 +242,11 @@ func TestPickerRowSelectsProcess(t *testing.T) {
 		{PID: 22, Name: "beta.exe", Exe: "C:/beta.exe"},
 	})
 	rg.bodies(2)
-	if len(rg.s.procClicks) < 2 {
-		t.Fatalf("procClicks len = %d, want >=2", len(rg.s.procClicks))
+	if len(rg.s.procRows) < 2 {
+		t.Fatalf("procRows len = %d, want >=2", len(rg.s.procRows))
 	}
 
-	rg.s.procClicks[1].Click()
+	rg.s.procRow(netlim.ProcInfo{PID: 22, Exe: "C:/beta.exe"}).Click()
 	rg.body()
 	if !rg.s.hasApp {
 		t.Fatal("clicking a process row must set hasApp")
@@ -267,10 +267,10 @@ func TestPickerRowClickBeyondProcListIsNoop(t *testing.T) {
 	rg.bodies(2)
 	rg.s.setProcs([]netlim.ProcInfo{{PID: 11, Name: "alpha.exe"}})
 
-	rg.s.procClicks[1].Click()
+	rg.s.procRow(netlim.ProcInfo{PID: 22}).Click()
 	rg.body()
 	if rg.s.hasApp {
-		t.Error("clicking a stale row index must not select an application")
+		t.Error("clicking a row whose process is gone must not select an application")
 	}
 }
 

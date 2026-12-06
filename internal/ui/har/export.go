@@ -1,52 +1,74 @@
 package har
 
 import (
+	"errors"
 	"io"
 	"strconv"
 	"strings"
 
 	"rete/internal/har"
 	"rete/pkg/folderpick"
+
+	"github.com/nanorele/gio-x/explorer"
+	"github.com/nanorele/gio/app"
 )
+
+func dialogCancelled(err error) bool {
+	return errors.Is(err, explorer.ErrUserDecline)
+}
+
+func (s *Section) dialogBusy() bool {
+	return s.dialogOpen.Load()
+}
+
+func (s *Section) beginDialog() bool {
+	return s.dialogOpen.CompareAndSwap(false, true)
+}
+
+func (s *Section) endDialog(win *app.Window) {
+	s.dialogOpen.Store(false)
+	if win != nil {
+		win.Invalidate()
+	}
+}
 
 func (s *Section) browse() {
 	choose := s.host.ChooseHAR
-	win := s.host.Window
-	if choose == nil {
+	if choose == nil || !s.beginDialog() {
 		return
 	}
 	s.ensureLoaded()
+	win := s.host.Window
 	go func() {
+		defer s.endDialog(win)
 		rc, err := choose()
 		if err != nil || rc == nil {
-			if err != nil {
+			if err != nil && !dialogCancelled(err) {
 				s.queueLoad(nil, "", err)
-				win.Invalidate()
 			}
 			return
 		}
 		defer func() { _ = rc.Close() }()
 		data, rerr := io.ReadAll(rc)
-		s.queueLoad(data, "", rerr)
-		win.Invalidate()
+		s.queuePrepared(data, "", rerr)
 	}()
 }
 
 func (s *Section) exportZip() {
 	create := s.host.CreateFile
-	win := s.host.Window
-	if create == nil || len(s.Resources) == 0 {
+	if create == nil || len(s.Resources) == 0 || !s.beginDialog() {
 		return
 	}
 	resources := s.Resources
 	suggested := exportName(s.Source)
 	s.ensureLoaded()
+	win := s.host.Window
 	go func() {
+		defer s.endDialog(win)
 		w, err := create(suggested)
 		if err != nil || w == nil {
-			if err != nil {
+			if err != nil && !dialogCancelled(err) {
 				s.setBanner("Export failed: "+err.Error(), true)
-				win.Invalidate()
 			}
 			return
 		}
@@ -60,18 +82,18 @@ func (s *Section) exportZip() {
 		default:
 			s.setBanner(exportMsg(n, len(resources), suggested), false)
 		}
-		win.Invalidate()
 	}()
 }
 
 func (s *Section) exportDir() {
-	win := s.host.Window
-	if len(s.Resources) == 0 {
+	if len(s.Resources) == 0 || !s.beginDialog() {
 		return
 	}
 	resources := s.Resources
 	s.ensureLoaded()
+	win := s.host.Window
 	go func() {
+		defer s.endDialog(win)
 		dir, ok := folderpick.PickFolderDialog("Export HAR resources to folder")
 		if !ok {
 			return
@@ -82,7 +104,6 @@ func (s *Section) exportDir() {
 		} else {
 			s.setBanner(exportMsg(n, len(resources), dir), n < len(resources))
 		}
-		win.Invalidate()
 	}()
 }
 

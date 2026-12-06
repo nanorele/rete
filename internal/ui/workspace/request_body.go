@@ -17,6 +17,7 @@ type FormDataPart struct {
 	KindBtn   widget.Clickable
 	ChooseBtn widget.Clickable
 	DelBtn    widget.Clickable
+	EnableBtn widget.Clickable
 }
 
 type URLEncodedPart struct {
@@ -24,6 +25,7 @@ type URLEncodedPart struct {
 	Value      widget.Editor
 	Disabled   bool
 	DelBtn     widget.Clickable
+	EnableBtn  widget.Clickable
 	SplitDrag  gesture.Drag
 	splitLastX float32
 }

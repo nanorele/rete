@@ -1,8 +1,6 @@
 package ui
 
 import (
-	"image"
-	"image/color"
 	"strconv"
 
 	"rete/internal/ui/theme"
@@ -10,13 +8,8 @@ import (
 	"rete/internal/ui/workspace"
 
 	"github.com/nanorele/gio/font"
-	"github.com/nanorele/gio/io/event"
 	"github.com/nanorele/gio/io/key"
-	"github.com/nanorele/gio/io/pointer"
 	"github.com/nanorele/gio/layout"
-	"github.com/nanorele/gio/op"
-	"github.com/nanorele/gio/op/clip"
-	"github.com/nanorele/gio/op/paint"
 	"github.com/nanorele/gio/unit"
 	"github.com/nanorele/gio/widget"
 	"github.com/nanorele/gio/widget/material"
@@ -36,7 +29,11 @@ type closeConfirm struct {
 func unsavedTabs(tabs []*workspace.RequestTab) []*workspace.RequestTab {
 	var dirty []*workspace.RequestTab
 	for _, t := range tabs {
-		if t != nil && t.IsDirty && t.LinkedNode != nil {
+		if t == nil {
+			continue
+		}
+		t.RefreshDirty()
+		if t.IsDirty && t.LinkedNode != nil {
 			dirty = append(dirty, t)
 		}
 	}
@@ -78,17 +75,19 @@ func (ui *AppUI) closeTabsNow(tabs []*workspace.RequestTab) {
 			ui.closeTab(i)
 		}
 	}
-	if active == nil {
-		return
-	}
-	if _, closed := closing[active]; closed {
-		return
-	}
-	for i, t := range ui.Tabs {
-		if t == active {
-			ui.ActiveIdx = i
-			break
+	if active != nil {
+		if _, closed := closing[active]; !closed {
+			for i, t := range ui.Tabs {
+				if t == active {
+					ui.ActiveIdx = i
+					break
+				}
+			}
+			return
 		}
+	}
+	if ui.ActiveIdx >= 0 && ui.ActiveIdx < len(ui.Tabs) {
+		ui.revealLinkedNode(ui.Tabs[ui.ActiveIdx])
 	}
 }
 
@@ -119,11 +118,29 @@ func closeConfirmMessage(dirty []*workspace.RequestTab) (string, []string) {
 	if len(dirty) == 1 {
 		return "Do you want to save the changes you made to " + dirty[0].GetCleanTitle() + "?", nil
 	}
-	names := make([]string, 0, len(dirty))
-	for _, t := range dirty {
+	const shown = 8
+	names := make([]string, 0, shown+1)
+	for i, t := range dirty {
+		if i == shown {
+			names = append(names, "…and "+strconv.Itoa(len(dirty)-shown)+" more")
+			break
+		}
 		names = append(names, t.GetCleanTitle())
 	}
 	return "Do you want to save the changes to the following " + strconv.Itoa(len(dirty)) + " requests?", names
+}
+
+func (ui *AppUI) closeConfirmKeys(gtx layout.Context) bool {
+	name, ok := modalKeys(gtx)
+	if !ok {
+		return false
+	}
+	if name == key.NameEscape {
+		ui.cancelCloseConfirm()
+	} else {
+		ui.resolveCloseConfirm(true)
+	}
+	return true
 }
 
 func (ui *AppUI) layoutCloseConfirm(gtx layout.Context) {
@@ -143,65 +160,14 @@ func (ui *AppUI) layoutCloseConfirm(gtx layout.Context) {
 		ui.cancelCloseConfirm()
 		return
 	}
-	for {
-		ev, ok := gtx.Event(
-			key.Filter{Focus: &cc.tag, Name: key.NameEscape},
-			key.Filter{Focus: &cc.tag, Name: key.NameReturn},
-			key.Filter{Focus: &cc.tag, Name: key.NameEnter},
-		)
-		if !ok {
-			break
-		}
-		if e, ok := ev.(key.Event); ok && e.State == key.Press {
-			switch e.Name {
-			case key.NameEscape:
-				ui.cancelCloseConfirm()
-				return
-			case key.NameReturn, key.NameEnter:
-				ui.resolveCloseConfirm(true)
-				return
-			}
-		}
+	if ui.closeConfirmKeys(gtx) {
+		return
 	}
 	if !cc.focused {
 		cc.focused = true
-		gtx.Execute(key.FocusCmd{Tag: &cc.tag})
+		gtx.Execute(key.FocusCmd{})
 	}
-
-	size := gtx.Constraints.Max
-	macro := op.Record(gtx.Ops)
-	paint.FillShape(gtx.Ops, color.NRGBA{A: 120}, clip.Rect{Max: size}.Op())
-	scrim := clip.Rect{Max: size}.Push(gtx.Ops)
-	event.Op(gtx.Ops, &cc.tag)
-	pointer.CursorDefault.Add(gtx.Ops)
-	for {
-		if _, ok := gtx.Event(pointer.Filter{Target: &cc.tag, Kinds: pointer.Press | pointer.Release | pointer.Move | pointer.Drag | pointer.Scroll}); !ok {
-			break
-		}
-	}
-	scrim.Pop()
-
-	panelW := gtx.Dp(unit.Dp(400))
-	if maxW := size.X - gtx.Dp(unit.Dp(32)); panelW > maxW {
-		panelW = maxW
-	}
-	pGtx := gtx
-	pGtx.Constraints.Min = image.Pt(panelW, 0)
-	pGtx.Constraints.Max = image.Pt(panelW, size.Y-gtx.Dp(unit.Dp(32)))
-	rec := op.Record(gtx.Ops)
-	dims := ui.layoutCloseConfirmPanel(pGtx)
-	call := rec.Stop()
-
-	pos := image.Pt((size.X-dims.Size.X)/2, (size.Y-dims.Size.Y)/2)
-	if pos.Y < 0 {
-		pos.Y = 0
-	}
-	off := op.Offset(pos).Push(gtx.Ops)
-	widgets.MenuShadow(gtx, dims.Size)
-	widgets.PaintPopupSurface(gtx, dims.Size, 6, theme.BgPopup, widgets.MenuBorderColor())
-	call.Add(gtx.Ops)
-	off.Pop()
-	op.Defer(gtx.Ops, macro.Stop())
+	layoutModal(gtx, &cc.tag, ui.layoutCloseConfirmPanel)
 }
 
 func (ui *AppUI) layoutCloseConfirmPanel(gtx layout.Context) layout.Dimensions {

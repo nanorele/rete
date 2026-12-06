@@ -93,6 +93,18 @@ func (m menuStyler) surface(gtx layout.Context, tag event.Tag, content layout.Wi
 	return layout.Dimensions{Size: sz}
 }
 
+func (m menuStyler) Row(gtx layout.Context, it MenuItem) layout.Dimensions {
+	if it.Separator {
+		return m.AnchoredMenu.Row(gtx, it)
+	}
+	macro := op.Record(gtx.Ops)
+	dims := m.AnchoredMenu.Row(gtx, it)
+	call := macro.Stop()
+	defer clip.UniformRRect(image.Rectangle{Max: dims.Size}, gtx.Dp(unit.Dp(MenuRowRadiusDp))).Push(gtx.Ops).Pop()
+	call.Add(gtx.Ops)
+	return dims
+}
+
 func (m menuStyler) itemsContent(entries []MenuItem) layout.Widget {
 	return func(gtx layout.Context) layout.Dimensions {
 		rowMinX := gtx.Constraints.Min.X
@@ -106,7 +118,7 @@ func (m menuStyler) itemsContent(entries []MenuItem) layout.Widget {
 				it := entries[i]
 				children[i] = layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					gtx.Constraints.Min.X = rowMinX
-					return m.AnchoredMenu.Row(gtx, it)
+					return m.Row(gtx, it)
 				})
 			}
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
@@ -126,6 +138,26 @@ func (m menuStyler) deferSurfaceAt(gtx layout.Context, tag event.Tag, anchor Men
 	call := rec.Stop()
 
 	pos := anchor.Resolve(dims.Size)
+	macro := op.Record(gtx.Ops)
+	op.Offset(pos).Add(gtx.Ops)
+	call.Add(gtx.Ops)
+	op.Defer(gtx.Ops, macro.Stop())
+	return dims
+}
+
+func (m menuStyler) deferFlipAt(gtx layout.Context, tag event.Tag, anchor, flipped MenuAnchor, topY, limitY int, content layout.Widget) layout.Dimensions {
+	rec := op.Record(gtx.Ops)
+	mGtx := gtx
+	mGtx.Constraints.Min = image.Point{}
+	dims := m.surface(mGtx, tag, content)
+	call := rec.Stop()
+
+	pos := anchor.Resolve(dims.Size)
+	if over := pos.Y + dims.Size.Y - limitY; limitY > 0 && over > 0 {
+		if alt := flipped.Resolve(dims.Size); topY-alt.Y < over {
+			pos = alt
+		}
+	}
 	macro := op.Record(gtx.Ops)
 	op.Offset(pos).Add(gtx.Ops)
 	call.Add(gtx.Ops)

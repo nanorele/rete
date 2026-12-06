@@ -409,7 +409,7 @@ func TestCanvasWheelOverBodyNeverZooms(t *testing.T) {
 		t.Errorf("wheel down at the bottom of the body must not zoom the canvas, zoom %v -> %v", zoom0, ed.zoom)
 	}
 
-	scroll(f32.Pt(50, 50), 40)
+	scroll(f32.Pt(50, 50), 120)
 	if ed.zoom == zoom0 {
 		t.Error("wheel over empty canvas must still zoom")
 	}
@@ -1609,8 +1609,8 @@ func TestNewNodeAtAndAddNode(t *testing.T) {
 			t.Errorf("addNode must push one undo snapshot, got %d", len(ed.undoStack))
 		}
 		centre := ed.viewCenterWorld()
-		if n.X != centre.X-ed.nodeW/2+24 || n.Y != centre.Y-ed.nodeH/2+24 {
-			t.Errorf("node placed at (%v,%v), expected the view centre with a cascade offset", n.X, n.Y)
+		if n.X != centre.X-ed.nodeW/2 || n.Y != centre.Y-ed.nodeH/2 {
+			t.Errorf("node placed at (%v,%v), expected the free view centre", n.X, n.Y)
 		}
 	})
 }
@@ -2021,8 +2021,8 @@ func TestOpenScenario(t *testing.T) {
 		if !ed.pendingFit {
 			t.Error("opening must request a fit")
 		}
-		if len(ed.undoStack) != 1 {
-			t.Errorf("opening must push one undo snapshot, got %d", len(ed.undoStack))
+		if len(ed.undoStack) != 0 {
+			t.Errorf("undo history must not span scenarios, got %d snapshots after opening", len(ed.undoStack))
 		}
 	})
 
@@ -2206,7 +2206,7 @@ func TestToggleRunReportsValidationWarnings(t *testing.T) {
 	ed.ToggleRun(host)
 	waitRunner(t, ed.Runner)
 
-	if !strings.HasPrefix(ed.note, "⚠ ") || !strings.Contains(ed.note, "empty URL") {
+	if !strings.HasPrefix(ed.note, warnNote) || !strings.Contains(ed.note, "empty URL") {
 		t.Errorf("note = %q, want an empty URL warning", ed.note)
 	}
 	if ed.mode != modeHistory {
@@ -4391,8 +4391,12 @@ func TestOnPressInPortDetachesLastEdge(t *testing.T) {
 	ed.selEdgeID = e.ID
 
 	ed.onPress(press(ed.toScreen(ed.inPort(b))))
+	if ed.reconnectEdge != nil {
+		t.Fatal("a press alone must not detach the incoming edge")
+	}
+	ed.onDrag(ed.toScreen(ed.inPort(b)).Add(f32.Pt(9, 9)))
 	if ed.reconnectEdge != e {
-		t.Fatal("pressing an in port must detach the incoming edge")
+		t.Fatal("dragging from an in port must detach the incoming edge")
 	}
 	if ed.Scenario.EdgeByID(e.ID) != nil {
 		t.Error("the detached edge must leave the scenario while it is dragged")
@@ -4425,6 +4429,7 @@ func TestOnPressConditionSlots(t *testing.T) {
 		e := connect(ed, cond, target)
 
 		ed.onPress(press(ed.toScreen(ed.outPortAt(cond, 0))))
+		ed.onDrag(ed.toScreen(ed.outPortAt(cond, 0)).Add(f32.Pt(9, 9)))
 		if ed.reconnectEdge != e {
 			t.Fatalf("occupied slot must detach its edge, got %v", ed.reconnectEdge)
 		}
@@ -4595,8 +4600,12 @@ func TestTrySelectNodeShiftToggles(t *testing.T) {
 	if ed.selected[b.ID] {
 		t.Error("shift on a selected node must deselect it")
 	}
+	if ed.selNodeID != a.ID {
+		t.Errorf("deselecting the focused node must focus a node that is still selected, selNodeID = %q", ed.selNodeID)
+	}
+	ed.trySelectNode(a, shiftPress(f32.Pt(150, 120)), f32.Pt(150, 120), 0)
 	if ed.selNodeID != "" {
-		t.Error("deselecting the focused node must clear selNodeID")
+		t.Error("deselecting the last node must clear selNodeID")
 	}
 }
 
@@ -4869,6 +4878,7 @@ func TestOnReleaseRetargetsReconnectedEdge(t *testing.T) {
 	e := connect(ed, a, b)
 
 	ed.onPress(press(ed.toScreen(ed.inPort(b))))
+	ed.onDrag(ed.toScreen(ed.inPort(b)).Add(f32.Pt(9, 9)))
 	if ed.reconnectEdge != e {
 		t.Fatal("setup: the edge must be detached")
 	}
@@ -5121,8 +5131,11 @@ func TestLayoutClampsPanelWidth(t *testing.T) {
 			10000,
 			image.Pt(1200, 800),
 			func(t *testing.T, ed *Editor, size image.Point) {
-				if ed.panelW != size.X/2 {
-					t.Errorf("panelW = %d, want %d", ed.panelW, size.X/2)
+				if ed.panelShown != size.X/2 {
+					t.Errorf("panelShown = %d, want %d", ed.panelShown, size.X/2)
+				}
+				if ed.panelW != 10000 {
+					t.Errorf("panelW = %d, the wanted width must survive a narrow window", ed.panelW)
 				}
 			},
 		},
@@ -6262,7 +6275,7 @@ func TestListScenariosHonorsSavedOrder(t *testing.T) {
 	if err := DeleteScenario("c"); err != nil {
 		t.Fatal(err)
 	}
-	if got := readScenarioOrder(); !reflect.DeepEqual(got, []string{"b", "a"}) {
+	if got := readScenarioOrder(); !reflect.DeepEqual(got, []string{"fresh", "older", "b", "a"}) {
 		t.Errorf("delete must drop the id from the saved order, got %v", got)
 	}
 	if _, err := os.Stat(filepath.Join(dir, scenarioOrderFile)); err != nil {
@@ -6646,6 +6659,7 @@ func TestSingleOutgoingEdge(t *testing.T) {
 		e := connect(ed, a, b)
 
 		ed.onPress(press(ed.toScreen(ed.outPort(a))))
+		ed.onDrag(ed.toScreen(ed.outPort(a)).Add(f32.Pt(9, 9)))
 		if ed.connectFromID != "" {
 			t.Fatalf("connectFromID = %q, want none: the tail is the free end", ed.connectFromID)
 		}
@@ -6711,6 +6725,7 @@ func TestSingleOutgoingEdge(t *testing.T) {
 
 		ed.selEdgeID = ea.ID
 		ed.onPress(press(ed.toScreen(ed.inPort(target))))
+		ed.onDrag(ed.toScreen(ed.inPort(target)).Add(f32.Pt(9, 9)))
 		if ed.reconnectEdge != ea || ed.connectFromID != a.ID {
 			t.Fatalf("the selected arrow must be the grabbed one, got %v from %q", ed.reconnectEdge, ed.connectFromID)
 		}
@@ -6727,6 +6742,7 @@ func TestSingleOutgoingEdge(t *testing.T) {
 
 		ed.selEdgeID = ""
 		ed.onPress(press(ed.toScreen(ed.inPort(target))))
+		ed.onDrag(ed.toScreen(ed.inPort(target)).Add(f32.Pt(9, 9)))
 		if ed.reconnectEdge != eb {
 			t.Fatalf("with nothing selected the topmost arrow is grabbed, got %v", ed.reconnectEdge)
 		}
@@ -6751,8 +6767,12 @@ func TestSingleOutgoingEdge(t *testing.T) {
 		p0, p1 := ed.toScreen(w0), ed.toScreen(w1)
 		c0, c1 := ed.edgeControlsDir(p0, p1, o0, o1)
 		ed.onPress(press(bezierAt(p0, c0, c1, p1, 0.9)))
+		if ed.reconnectEdge != nil {
+			t.Fatal("a press alone must not detach the arrow")
+		}
+		ed.onDrag(nodeCenter(ed, c))
 		if ed.reconnectEdge != e || ed.connectFromID != a.ID {
-			t.Fatalf("pressing near the head must grab the head, got %v from %q", ed.reconnectEdge, ed.connectFromID)
+			t.Fatalf("dragging from near the head must grab the head, got %v from %q", ed.reconnectEdge, ed.connectFromID)
 		}
 		ed.onRelease(nodeCenter(ed, c))
 		if e.To != c.ID {

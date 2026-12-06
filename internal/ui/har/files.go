@@ -1,16 +1,14 @@
 package har
 
 import (
-	"image"
-	"strconv"
-
 	"rete/internal/har"
+	"rete/internal/ui/binview"
 	"rete/internal/ui/theme"
 	"rete/internal/ui/widgets"
 
+	"github.com/nanorele/gio/io/pointer"
+	"github.com/nanorele/gio/io/semantic"
 	"github.com/nanorele/gio/layout"
-	"github.com/nanorele/gio/op/clip"
-	"github.com/nanorele/gio/op/paint"
 	"github.com/nanorele/gio/text"
 	"github.com/nanorele/gio/unit"
 	"github.com/nanorele/gio/widget"
@@ -39,47 +37,59 @@ func (s *Section) fileList(gtx layout.Context) layout.Dimensions {
 	if len(s.Resources) == 0 {
 		return centered(th, gtx, "No files with bodies in this archive")
 	}
-	for len(s.FileRows) < len(s.Resources) {
-		s.FileRows = append(s.FileRows, &widget.Clickable{})
-	}
-	return material.List(th, &s.FileList).Layout(gtx, len(s.Resources), func(gtx layout.Context, i int) layout.Dimensions {
-		clk := s.FileRows[i]
+	for i, clk := range s.fileSet.live {
 		for clk.Clicked(gtx) {
-			s.SelFile = i
+			if i < len(s.Resources) {
+				s.SelFile = i
+			}
 		}
-		return fileRow(gtx, th, s.Resources[i], clk, s.SelFile == i)
+	}
+	s.FileRows = resetRowSlots(s.FileRows, len(s.Resources))
+	l := material.List(th, &s.FileList)
+	l.AnchorStrategy = material.Overlay
+	gutter := gtx.Dp(l.Width())
+	dims := l.Layout(gtx, len(s.Resources), func(gtx layout.Context, i int) layout.Dimensions {
+		clk := s.fileSet.at(i)
+		s.FileRows[i] = clk
+		return fileRow(gtx, th, s.Resources[i], clk, s.SelFile == i, gutter)
 	})
+	s.fileSet.commit()
+	return dims
 }
 
-func fileRow(gtx layout.Context, th *material.Theme, r har.Resource, clk *widget.Clickable, selected bool) layout.Dimensions {
+func fileRow(gtx layout.Context, th *material.Theme, r har.Resource, clk *widget.Clickable, selected bool, gutter int) layout.Dimensions {
 	return clk.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		rowH := gtx.Dp(unit.Dp(22))
-		gtx.Constraints.Min.Y = rowH
 		bg := theme.Bg
 		if selected {
 			bg = theme.AccentDim
 		} else if clk.Hovered() {
 			bg = theme.BgHover
 		}
-		paint.FillShape(gtx.Ops, bg, clip.Rect{Max: image.Pt(gtx.Constraints.Max.X, rowH)}.Op())
-		return layout.Inset{Top: unit.Dp(3), Bottom: unit.Dp(3), Left: unit.Dp(8), Right: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-					lbl := material.Label(th, unit.Sp(11), r.ZipPath)
-					lbl.MaxLines = 1
-					lbl.Truncator = "…"
-					lbl.Font.Typeface = widgets.MonoTypeface
-					return lbl.Layout(gtx)
-				}),
-				layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					lbl := material.Label(th, unit.Sp(11), humanSize(int64(r.Size)))
-					lbl.Color = theme.FgMuted
-					lbl.Alignment = text.End
-					lbl.Font.Typeface = widgets.MonoTypeface
-					return lbl.Layout(gtx)
-				}),
-			)
+		semantic.SelectedOp(selected).Add(gtx.Ops)
+		contentW := max(gtx.Constraints.Max.X-gutter, 0)
+		pointer.CursorPointer.Add(gtx.Ops)
+		return rowBand(gtx, bg, unit.Dp(listRowDp), func(gtx layout.Context) layout.Dimensions {
+			gtx.Constraints.Max.X = contentW
+			gtx.Constraints.Min.X = min(gtx.Constraints.Min.X, contentW)
+			return layout.Inset{Top: unit.Dp(3), Bottom: unit.Dp(3), Left: unit.Dp(8), Right: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+					layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+						lbl := material.Label(th, unit.Sp(11), r.ZipPath)
+						lbl.MaxLines = 1
+						lbl.Truncator = "…"
+						lbl.Font.Typeface = widgets.MonoTypeface
+						return lbl.Layout(gtx)
+					}),
+					layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						lbl := material.Label(th, unit.Sp(11), humanSize(int64(r.Size)))
+						lbl.Color = theme.FgMuted
+						lbl.Alignment = text.End
+						lbl.Font.Typeface = widgets.MonoTypeface
+						return lbl.Layout(gtx)
+					}),
+				)
+			})
 		})
 	})
 }
@@ -90,6 +100,8 @@ func (s *Section) filePreview(gtx layout.Context) layout.Dimensions {
 		return centered(th, gtx, "Select a file to preview")
 	}
 	r := s.Resources[s.SelFile]
+	identity := s.docKey("file", s.SelFile)
+	body := s.inspectorBody(identity, r.Bytes)
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(6), Left: unit.Dp(10), Right: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -100,13 +112,11 @@ func (s *Section) filePreview(gtx layout.Context) layout.Dimensions {
 		}),
 		layout.Rigid(hLine),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return s.bodyHeader(gtx, paneRowPx(gtx), "Content", r.MimeType, r.Size, &s.PrettyBtn, s.Pretty, &s.CopyBodyBtn, true)
+			return s.bodyHeader(gtx, paneRowPx(gtx), "Content", r.MimeType, r.Size, &s.PrettyBtn, s.Pretty, &s.CopyBodyBtn, !binview.IsBinary(body, r.MimeType), true)
 		}),
 		layout.Rigid(hLine),
 		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 			return paneSurface(gtx, func(gtx layout.Context) layout.Dimensions {
-				identity := "file/" + strconv.Itoa(s.SelFile)
-				body := s.inspectorBody(identity, r.Bytes)
 				return s.bodyViewer(gtx, s.FileViewer, &s.FileViewerKey, &s.FileSearch, &s.FileBin, &s.FileScrollDrag, &s.FileScrollDragY, identity, body, r.MimeType, s.Pretty)
 			})
 		}),

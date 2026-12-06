@@ -3,6 +3,7 @@ package settings
 import (
 	"fmt"
 	"image"
+	"image/color"
 	"rete/internal/model"
 	"rete/internal/persist"
 	"rete/internal/ui/colorpicker"
@@ -13,8 +14,11 @@ import (
 
 	"github.com/nanorele/gio/font"
 	"github.com/nanorele/gio/gesture"
+	"github.com/nanorele/gio/io/event"
+	"github.com/nanorele/gio/io/key"
 	"github.com/nanorele/gio/io/pointer"
 	"github.com/nanorele/gio/layout"
+	"github.com/nanorele/gio/op"
 	"github.com/nanorele/gio/op/clip"
 	"github.com/nanorele/gio/op/paint"
 	"github.com/nanorele/gio/unit"
@@ -44,9 +48,15 @@ type Editor struct {
 	Category    int
 	CategoryBtn []widget.Clickable
 
-	BackBtn     widget.Clickable
-	ResetBtn    widget.Clickable
-	ContentList widget.List
+	BackBtn        widget.Clickable
+	ResetBtn       widget.Clickable
+	ResetCancelBtn widget.Clickable
+	ResetArmed     bool
+	DelArmedID     string
+	newThemeRow    int
+	focusNewTheme  bool
+	scrollNewTheme bool
+	ContentList    widget.List
 
 	ThemeBtns []widget.Clickable
 
@@ -158,20 +168,23 @@ type Editor struct {
 
 	ColorPicker colorpicker.State
 
-	NewThemeBtn        widget.Clickable
-	NewThemeDialogOpen bool
-	NewThemeNameEditor widget.Editor
-	NewThemeBaseBtns   []widget.Clickable
-	NewThemeBaseID     string
-	NewThemeCreateBtn  widget.Clickable
-	NewThemeCancelBtn  widget.Clickable
-	CustomThemeBtns    []widget.Clickable
-	CustomThemeDelBtns []widget.Clickable
+	NewThemeBtn         widget.Clickable
+	NewThemeDialogOpen  bool
+	NewThemeNameEditor  widget.Editor
+	NewThemeNameMissing bool
+	NewThemeBaseBtns    []widget.Clickable
+	NewThemeBaseID      string
+	NewThemeCreateBtn   widget.Clickable
+	NewThemeCancelBtn   widget.Clickable
+	CustomThemeBtns     []widget.Clickable
+	CustomThemeDelBtns  []widget.Clickable
 
 	initialized bool
 }
 
 func NewEditor(current model.AppSettings) *Editor {
+	clear(stepperWasFocused)
+	clear(fieldScrolls)
 	s := &Editor{
 		Draft:                 current,
 		CategoryBtn:           make([]widget.Clickable, len(settingsCategories)),
@@ -363,12 +376,30 @@ func (e *Editor) putThemeOverride(i int, h string) {
 	e.Draft.ThemeOverrides[themeID] = ov
 }
 
+func handClickable(gtx layout.Context, btn *widget.Clickable, w layout.Widget) layout.Dimensions {
+	return btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		pointer.CursorPointer.Add(gtx.Ops)
+		return w(gtx)
+	})
+}
+
+func hand(gtx layout.Context, d layout.Dimensions) layout.Dimensions {
+	st := clip.Rect{Max: d.Size}.Push(gtx.Ops)
+	pointer.CursorPointer.Add(gtx.Ops)
+	st.Pop()
+	return d
+}
+
 func (e *Editor) Reset() {
 	if e == nil {
 		return
 	}
 	def := model.DefaultSettings()
+	keep := e.Draft.CustomThemes
 	e.Draft = def
+	e.Draft.CustomThemes = keep
+	e.ResetArmed = false
+	e.DelArmedID = ""
 	e.HideTabBar.Value = def.HideTabBar
 	e.HideSidebar.Value = def.HideSidebar
 	e.CompactMenus.Value = def.CompactMenus
@@ -430,13 +461,42 @@ func (e *Editor) Update(gtx layout.Context, host *Host) bool {
 		return true
 	}
 	resetChanged := false
+	for e.ResetCancelBtn.Clicked(gtx) {
+		e.ResetArmed = false
+	}
 	for e.ResetBtn.Clicked(gtx) {
+		if !e.ResetArmed {
+			e.ResetArmed = true
+			continue
+		}
 		e.Reset()
 		resetChanged = true
+	}
+	if e.ColorPicker.IsOpen() || e.NewThemeDialogOpen || e.ResetArmed || e.DelArmedID != "" {
+		for {
+			ev, ok := gtx.Event(key.Filter{Name: key.NameEscape})
+			if !ok {
+				break
+			}
+			if ke, ok := ev.(key.Event); !ok || ke.State != key.Press {
+				continue
+			}
+			switch {
+			case e.ColorPicker.IsOpen():
+				e.ColorPicker.Close()
+			case e.NewThemeDialogOpen:
+				e.NewThemeDialogOpen = false
+			default:
+				e.ResetArmed = false
+				e.DelArmedID = ""
+			}
+		}
 	}
 
 	for i := range e.CategoryBtn {
 		if e.CategoryBtn[i].Clicked(gtx) {
+			e.ResetArmed = false
+			e.DelArmedID = ""
 			if e.Category != i {
 				e.Category = i
 				e.ContentList.Position = layout.Position{}
@@ -466,6 +526,7 @@ func (e *Editor) Update(gtx layout.Context, host *Host) bool {
 		for e.CustomThemeBtns[i].Clicked(gtx) {
 			if i < len(e.Draft.CustomThemes) {
 				tid := e.Draft.CustomThemes[i].ID
+				e.DelArmedID = ""
 				if e.Draft.Theme != tid {
 					e.Draft.Theme = tid
 					e.ColorPicker.Close()
@@ -486,13 +547,35 @@ func (e *Editor) Update(gtx layout.Context, host *Host) bool {
 			break
 		}
 	}
-	if deleteIdx >= 0 && deleteIdx < len(e.Draft.CustomThemes) {
-		deletedID := e.Draft.CustomThemes[deleteIdx].ID
+	if deleteIdx >= 0 && deleteIdx < len(e.Draft.CustomThemes) && e.DelArmedID != e.Draft.CustomThemes[deleteIdx].ID {
+		e.DelArmedID = e.Draft.CustomThemes[deleteIdx].ID
+	} else if deleteIdx >= 0 && deleteIdx < len(e.Draft.CustomThemes) {
+		deleted := e.Draft.CustomThemes[deleteIdx]
+		e.DelArmedID = ""
 		e.Draft.CustomThemes = append(e.Draft.CustomThemes[:deleteIdx], e.Draft.CustomThemes[deleteIdx+1:]...)
 		e.CustomThemeBtns = make([]widget.Clickable, len(e.Draft.CustomThemes))
 		e.CustomThemeDelBtns = make([]widget.Clickable, len(e.Draft.CustomThemes))
-		if e.Draft.Theme == deletedID {
+		if e.Draft.Theme == deleted.ID {
 			e.Draft.Theme = "dark"
+			for _, t := range theme.Registry {
+				if t.ID == deleted.BasedOn {
+					e.Draft.Theme = t.ID
+				}
+			}
+			for _, ct := range e.Draft.CustomThemes {
+				if ct.ID == deleted.BasedOn {
+					e.Draft.Theme = ct.ID
+				}
+			}
+			e.ColorPicker.Close()
+		}
+		delete(e.Draft.ThemeOverrides, deleted.ID)
+		if len(e.Draft.ThemeOverrides) == 0 {
+			e.Draft.ThemeOverrides = nil
+		}
+		delete(e.Draft.SyntaxOverrides, deleted.ID)
+		if len(e.Draft.SyntaxOverrides) == 0 {
+			e.Draft.SyntaxOverrides = nil
 		}
 		changed = true
 	}
@@ -502,7 +585,10 @@ func (e *Editor) Update(gtx layout.Context, host *Host) bool {
 			e.NewThemeNameEditor.SingleLine = true
 			e.NewThemeNameEditor.Submit = true
 			e.NewThemeNameEditor.SetText("")
+			e.NewThemeNameMissing = false
 			e.NewThemeBaseID = e.Draft.Theme
+			e.focusNewTheme = true
+			e.scrollNewTheme = true
 		}
 	}
 	for i := range e.NewThemeBaseBtns {
@@ -513,32 +599,54 @@ func (e *Editor) Update(gtx layout.Context, host *Host) bool {
 	for e.NewThemeCancelBtn.Clicked(gtx) {
 		e.NewThemeDialogOpen = false
 	}
+	create := false
 	for e.NewThemeCreateBtn.Clicked(gtx) {
+		create = true
+	}
+	if e.NewThemeDialogOpen {
+		widgets.HandleEditorShortcuts(gtx, &e.NewThemeNameEditor)
+		for {
+			ev, ok := e.NewThemeNameEditor.Update(gtx)
+			if !ok {
+				break
+			}
+			switch ev.(type) {
+			case widget.SubmitEvent:
+				create = true
+			case widget.ChangeEvent:
+				e.NewThemeNameMissing = false
+			}
+		}
+	}
+	if create && e.NewThemeDialogOpen {
 		name := strings.TrimSpace(e.NewThemeNameEditor.Text())
 		if name == "" {
-			continue
+			e.NewThemeNameMissing = true
+			gtx.Execute(key.FocusCmd{Tag: &e.NewThemeNameEditor})
+		} else {
+			baseID := e.NewThemeBaseID
+			if baseID == "" {
+				baseID = "dark"
+			}
+			basePalette := theme.PaletteFor(baseID, e.Draft.CustomThemes)
+			newID := "custom-" + persist.NewRandomID()[:8]
+			ct := model.CustomTheme{
+				ID:      newID,
+				Name:    name,
+				BasedOn: baseID,
+				Palette: theme.PaletteToOverride(basePalette),
+				Syntax:  theme.SyntaxToOverride(basePalette.Syntax),
+			}
+			e.Draft.CustomThemes = append(e.Draft.CustomThemes, ct)
+			e.Draft.Theme = newID
+			e.NewThemeDialogOpen = false
+			e.NewThemeNameMissing = false
+			e.NewThemeNameEditor.SetText("")
+			e.CustomThemeBtns = make([]widget.Clickable, len(e.Draft.CustomThemes))
+			e.CustomThemeDelBtns = make([]widget.Clickable, len(e.Draft.CustomThemes))
+			e.ColorPicker.Close()
+			changed = true
 		}
-		baseID := e.NewThemeBaseID
-		if baseID == "" {
-			baseID = "dark"
-		}
-		basePalette := theme.PaletteFor(baseID, e.Draft.CustomThemes)
-		newID := "custom-" + persist.NewRandomID()[:8]
-		ct := model.CustomTheme{
-			ID:      newID,
-			Name:    name,
-			BasedOn: baseID,
-			Palette: theme.PaletteToOverride(basePalette),
-			Syntax:  theme.SyntaxToOverride(basePalette.Syntax),
-		}
-		e.Draft.CustomThemes = append(e.Draft.CustomThemes, ct)
-		e.Draft.Theme = newID
-		e.NewThemeDialogOpen = false
-		e.NewThemeNameEditor.SetText("")
-		e.CustomThemeBtns = make([]widget.Clickable, len(e.Draft.CustomThemes))
-		e.CustomThemeDelBtns = make([]widget.Clickable, len(e.Draft.CustomThemes))
-		e.ColorPicker.Close()
-		changed = true
 	}
 	e.syncSyntaxEditors()
 
@@ -1036,6 +1144,15 @@ func (e *Editor) Update(gtx layout.Context, host *Host) bool {
 		for i := range e.ThemeColorEditors {
 			e.ThemeColorEditors[i].SetText("")
 		}
+		if e.Draft.SyntaxOverrides != nil {
+			delete(e.Draft.SyntaxOverrides, e.Draft.Theme)
+			if len(e.Draft.SyntaxOverrides) == 0 {
+				e.Draft.SyntaxOverrides = nil
+			}
+		}
+		for i := range e.SyntaxOverrideEditors {
+			e.SyntaxOverrideEditors[i].SetText("")
+		}
 		changed = true
 	}
 	for e.ThemeColorsHeaderBtn.Clicked(gtx) {
@@ -1185,14 +1302,79 @@ func connsStep(current int) int {
 	}
 }
 
+func tileRows(gtx layout.Context, n, minW, gap, height int, tile func(gtx layout.Context, i int) layout.Dimensions) layout.Dimensions {
+	perRow := (gtx.Constraints.Max.X + gap) / (minW + gap)
+	if perRow < 1 {
+		perRow = 1
+	}
+	if perRow > n {
+		perRow = n
+	}
+	gapDp := unit.Dp(float32(gap) / gtx.Metric.PxPerDp)
+	rows := make([]layout.FlexChild, 0, 2*(n/perRow+1))
+	for start := 0; start < n; start += perRow {
+		start := start
+		if start > 0 {
+			rows = append(rows, layout.Rigid(layout.Spacer{Height: gapDp}.Layout))
+		}
+		rows = append(rows, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			children := make([]layout.FlexChild, 0, perRow*2)
+			for j := 0; j < perRow; j++ {
+				i := start + j
+				if j > 0 {
+					children = append(children, layout.Rigid(layout.Spacer{Width: gapDp}.Layout))
+				}
+				children = append(children, layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+					if i >= n {
+						return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, height)}
+					}
+					return tile(gtx, i)
+				}))
+			}
+			return layout.Flex{Axis: layout.Horizontal}.Layout(gtx, children...)
+		}))
+	}
+	return layout.Flex{Axis: layout.Vertical}.Layout(gtx, rows...)
+}
+
+func tileHeight(gtx layout.Context) int {
+	h := gtx.Dp(unit.Dp(28))
+	if t := gtx.Sp(unit.Sp(11)) + gtx.Dp(unit.Dp(14)); t > h {
+		h = t
+	}
+	return h
+}
+
+func tileMinW(gtx layout.Context, base float32) int {
+	w := gtx.Dp(unit.Dp(base))
+	if t := gtx.Sp(unit.Sp(base)); t > w {
+		w = t
+	}
+	return w
+}
+
+func labelSize(gtx layout.Context, th *material.Theme, size unit.Sp, weight font.Weight, txt string, wrapW int) image.Point {
+	m := op.Record(gtx.Ops)
+	gtx.Constraints = layout.Constraints{Max: image.Pt(1<<20, 1<<20)}
+	lbl := material.Label(th, size, txt)
+	lbl.Font.Weight = weight
+	if wrapW > 0 {
+		gtx.Constraints.Max.X = wrapW
+	} else {
+		lbl.MaxLines = 1
+	}
+	d := lbl.Layout(gtx)
+	m.Stop()
+	return d.Size
+}
+
 func methodGrid(th *material.Theme, e *Editor, gtx layout.Context) layout.Dimensions {
-	height := gtx.Dp(unit.Dp(28))
-	gap := gtx.Dp(unit.Dp(2))
-	children := make([]layout.FlexChild, 0, len(Methods)*2)
-	for i, m := range Methods {
-		i, m := i, m
-		children = append(children, layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-			return material.Clickable(gtx, &e.DefaultMethodBtn[i], func(gtx layout.Context) layout.Dimensions {
+	height := tileHeight(gtx)
+	gap := gtx.Dp(unit.Dp(4))
+	return tileRows(gtx, len(Methods), tileMinW(gtx, 64), gap, height, func(gtx layout.Context, i int) layout.Dimensions {
+		m := Methods[i]
+		{
+			return handClickable(gtx, &e.DefaultMethodBtn[i], func(gtx layout.Context) layout.Dimensions {
 				size := image.Pt(gtx.Constraints.Max.X, height)
 				gtx.Constraints.Min = size
 				gtx.Constraints.Max = size
@@ -1214,25 +1396,21 @@ func methodGrid(th *material.Theme, e *Editor, gtx layout.Context) layout.Dimens
 					if active {
 						lbl.Font.Weight = font.Bold
 					}
+					lbl.MaxLines = 1
 					return lbl.Layout(gtx)
 				})
 			})
-		}))
-		if i < len(Methods)-1 {
-			children = append(children, layout.Rigid(layout.Spacer{Width: unit.Dp(float32(gap) / gtx.Metric.PxPerDp)}.Layout))
 		}
-	}
-	return layout.Flex{Axis: layout.Horizontal}.Layout(gtx, children...)
+	})
 }
 
 func acceptEncodingGrid(th *material.Theme, e *Editor, gtx layout.Context) layout.Dimensions {
-	height := gtx.Dp(unit.Dp(28))
+	height := tileHeight(gtx)
 	gap := gtx.Dp(unit.Dp(4))
-	children := make([]layout.FlexChild, 0, len(acceptEncodingOptions)*2)
-	for i, opt := range acceptEncodingOptions {
-		i, opt := i, opt
-		children = append(children, layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-			return material.Clickable(gtx, &e.AcceptEncodingBtn[i], func(gtx layout.Context) layout.Dimensions {
+	return tileRows(gtx, len(acceptEncodingOptions), tileMinW(gtx, 96), gap, height, func(gtx layout.Context, i int) layout.Dimensions {
+		opt := acceptEncodingOptions[i]
+		{
+			return handClickable(gtx, &e.AcceptEncodingBtn[i], func(gtx layout.Context) layout.Dimensions {
 				size := image.Pt(gtx.Constraints.Max.X, height)
 				gtx.Constraints.Min = size
 				gtx.Constraints.Max = size
@@ -1254,21 +1432,18 @@ func acceptEncodingGrid(th *material.Theme, e *Editor, gtx layout.Context) layou
 					if active {
 						lbl.Font.Weight = font.Bold
 					}
+					lbl.MaxLines = 1
 					return lbl.Layout(gtx)
 				})
 			})
-		}))
-		if i < len(acceptEncodingOptions)-1 {
-			children = append(children, layout.Rigid(layout.Spacer{Width: unit.Dp(float32(gap) / gtx.Metric.PxPerDp)}.Layout))
 		}
-	}
-	return layout.Flex{Axis: layout.Horizontal}.Layout(gtx, children...)
+	})
 }
 
 func (e *Editor) layoutHeader(gtx layout.Context, host *Host) layout.Dimensions {
 	return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return material.Clickable(gtx, &e.BackBtn, func(gtx layout.Context) layout.Dimensions {
+			return handClickable(gtx, &e.BackBtn, func(gtx layout.Context) layout.Dimensions {
 				size := image.Pt(gtx.Dp(unit.Dp(28)), gtx.Dp(unit.Dp(28)))
 				gtx.Constraints.Min = size
 				gtx.Constraints.Max = size
@@ -1293,24 +1468,44 @@ func (e *Editor) layoutHeader(gtx layout.Context, host *Host) layout.Dimensions 
 			return layout.Dimensions{Size: image.Pt(gtx.Constraints.Min.X, 0)}
 		}),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return material.Clickable(gtx, &e.ResetBtn, func(gtx layout.Context) layout.Dimensions {
-				size := image.Pt(gtx.Dp(unit.Dp(140)), gtx.Dp(unit.Dp(32)))
-				gtx.Constraints.Min = size
-				gtx.Constraints.Max = size
-				bg := theme.Border
-				if e.ResetBtn.Hovered() {
-					bg = theme.BorderLight
-				}
-				paint.FillShape(gtx.Ops, bg, clip.Rect{Max: size}.Op())
-				return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					lbl := material.Label(host.Theme, unit.Sp(13), "Reset to defaults")
-					lbl.Color = host.Theme.Fg
-					lbl.Font.Weight = font.Bold
-					return lbl.Layout(gtx)
-				})
+			if !e.ResetArmed {
+				return layout.Dimensions{}
+			}
+			return layout.Inset{Right: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				return headerButton(gtx, host.Theme, &e.ResetCancelBtn, "Cancel", theme.Border, theme.BorderLight, host.Theme.Fg)
 			})
 		}),
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			if e.ResetArmed {
+				return headerButton(gtx, host.Theme, &e.ResetBtn, "Reset everything?", theme.Danger, theme.Mix(theme.Danger, theme.White, 0.15), theme.DangerFg)
+			}
+			return headerButton(gtx, host.Theme, &e.ResetBtn, "Reset to defaults", theme.Border, theme.BorderLight, host.Theme.Fg)
+		}),
 	)
+}
+
+func headerButton(gtx layout.Context, th *material.Theme, btn *widget.Clickable, label string, bg, hover, fg color.NRGBA) layout.Dimensions {
+	return handClickable(gtx, btn, func(gtx layout.Context) layout.Dimensions {
+		if btn.Hovered() {
+			bg = hover
+		}
+		return layout.Background{}.Layout(gtx,
+			func(gtx layout.Context) layout.Dimensions {
+				paint.FillShape(gtx.Ops, bg, clip.Rect{Max: gtx.Constraints.Min}.Op())
+				return layout.Dimensions{Size: gtx.Constraints.Min}
+			},
+			func(gtx layout.Context) layout.Dimensions {
+				gtx.Constraints.Min = image.Point{}
+				return layout.Inset{Top: unit.Dp(8), Bottom: unit.Dp(8), Left: unit.Dp(14), Right: unit.Dp(14)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					lbl := material.Label(th, unit.Sp(13), label)
+					lbl.Color = fg
+					lbl.Font.Weight = font.Bold
+					lbl.MaxLines = 1
+					return lbl.Layout(gtx)
+				})
+			},
+		)
+	})
 }
 
 func (e *Editor) layoutCategories(gtx layout.Context, host *Host) layout.Dimensions {
@@ -1318,8 +1513,8 @@ func (e *Editor) layoutCategories(gtx layout.Context, host *Host) layout.Dimensi
 	for i, name := range settingsCategories {
 		i, name := i, name
 		children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return material.Clickable(gtx, &e.CategoryBtn[i], func(gtx layout.Context) layout.Dimensions {
-				return layout.Inset{Top: unit.Dp(2), Bottom: unit.Dp(2)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			return layout.Inset{Top: unit.Dp(2), Bottom: unit.Dp(2)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				return handClickable(gtx, &e.CategoryBtn[i], func(gtx layout.Context) layout.Dimensions {
 					gtx.Constraints.Min.X = gtx.Constraints.Max.X
 					bg := theme.Transparent
 					fg := theme.FgMuted
@@ -1329,15 +1524,22 @@ func (e *Editor) layoutCategories(gtx layout.Context, host *Host) layout.Dimensi
 					} else if e.CategoryBtn[i].Hovered() {
 						bg = theme.BgSecondary
 					}
-					paint.FillShape(gtx.Ops, bg, clip.Rect{Max: image.Pt(gtx.Constraints.Max.X, gtx.Dp(unit.Dp(32)))}.Op())
-					return layout.Inset{Top: unit.Dp(8), Bottom: unit.Dp(8), Left: unit.Dp(12), Right: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-						lbl := material.Label(host.Theme, unit.Sp(13), name)
-						lbl.Color = fg
-						if e.Category == i {
-							lbl.Font.Weight = font.Bold
-						}
-						return lbl.Layout(gtx)
-					})
+					return layout.Background{}.Layout(gtx,
+						func(gtx layout.Context) layout.Dimensions {
+							paint.FillShape(gtx.Ops, bg, clip.Rect{Max: gtx.Constraints.Min}.Op())
+							return layout.Dimensions{Size: gtx.Constraints.Min}
+						},
+						func(gtx layout.Context) layout.Dimensions {
+							return layout.Inset{Top: unit.Dp(8), Bottom: unit.Dp(8), Left: unit.Dp(12), Right: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+								lbl := material.Label(host.Theme, unit.Sp(13), name)
+								lbl.Color = fg
+								if e.Category == i {
+									lbl.Font.Weight = font.Bold
+								}
+								return lbl.Layout(gtx)
+							})
+						},
+					)
 				})
 			})
 		}))
@@ -1356,6 +1558,12 @@ func (e *Editor) layoutContent(gtx layout.Context, host *Host) layout.Dimensions
 		sections = e.sectionsHTTP(host)
 	case 3:
 		sections = e.sectionsAdvanced(host)
+	}
+	if e.scrollNewTheme {
+		e.scrollNewTheme = false
+		if e.Category == 0 && e.newThemeRow > 0 && e.newThemeRow < len(sections) {
+			e.ContentList.ScrollTo(e.newThemeRow)
+		}
 	}
 	return material.List(host.Theme, &e.ContentList).Layout(gtx, len(sections), func(gtx layout.Context, i int) layout.Dimensions {
 		return layout.Inset{Right: unit.Dp(8)}.Layout(gtx, sections[i])
@@ -1396,44 +1604,44 @@ func (e *Editor) sectionsAppearance(host *Host) []layout.Widget {
 		spacerH(8),
 		func(gtx layout.Context) layout.Dimensions {
 			sw := styledSwitch(host.Theme, &e.HideTabBar)
-			return settingsSwitchRow(host.Theme, "Hide tab bar", tabHint, sw.Layout)(gtx)
+			return settingsSwitchRow(host.Theme, "Hide tab bar", tabHint, sw)(gtx)
 		},
 		spacerH(12),
 		func(gtx layout.Context) layout.Dimensions {
 			sw := styledSwitch(host.Theme, &e.HideSidebar)
-			return settingsSwitchRow(host.Theme, "Hide sidebar", sideHint, sw.Layout)(gtx)
+			return settingsSwitchRow(host.Theme, "Hide sidebar", sideHint, sw)(gtx)
 		},
 		spacerH(20),
 		settingsSectionTitle(host.Theme, "Menus"),
 		spacerH(8),
 		func(gtx layout.Context) layout.Dimensions {
 			sw := styledSwitch(host.Theme, &e.CompactMenus)
-			return settingsSwitchRow(host.Theme, "Compact menus", compactMenusHint, sw.Layout)(gtx)
+			return settingsSwitchRow(host.Theme, "Compact menus", compactMenusHint, sw)(gtx)
 		},
 		spacerH(20),
 		settingsSectionTitle(host.Theme, "Tab rows"),
 		spacerH(8),
 		func(gtx layout.Context) layout.Dimensions {
 			sw := styledSwitch(host.Theme, &e.LimitTabRows)
-			return settingsSwitchRow(host.Theme, "Limit tab rows", limitRowsHint, sw.Layout)(gtx)
+			return settingsSwitchRow(host.Theme, "Limit tab rows", limitRowsHint, sw)(gtx)
 		},
 		spacerH(12),
 		settingsHint(host.Theme, maxRowsHint),
 		spacerH(8),
-		stepperEditableRow(host.Theme, &e.MaxTabRowsDec, &e.MaxTabRowsInc, &e.MaxTabRowsEditor, "rows"),
+		stepperEditableRow(host.Theme, &e.MaxTabRowsDec, &e.MaxTabRowsInc, &e.MaxTabRowsEditor, "rows", e.Draft.MaxTabRows > 1, e.Draft.MaxTabRows < 10),
 		spacerH(20),
 		settingsSectionTitle(host.Theme, "Startup"),
 		spacerH(8),
 		func(gtx layout.Context) layout.Dimensions {
 			sw := styledSwitch(host.Theme, &e.RestoreTabsOnStartup)
-			return settingsSwitchRow(host.Theme, "Restore tabs on startup", restoreHint, sw.Layout)(gtx)
+			return settingsSwitchRow(host.Theme, "Restore tabs on startup", restoreHint, sw)(gtx)
 		},
 		spacerH(20),
 		settingsSectionTitle(host.Theme, "Environments"),
 		spacerH(8),
 		func(gtx layout.Context) layout.Dimensions {
 			sw := styledSwitch(host.Theme, &e.SelectEnvOnEdit)
-			return settingsSwitchRow(host.Theme, "Select environment on edit", selectEnvHint, sw.Layout)(gtx)
+			return settingsSwitchRow(host.Theme, "Select environment on edit", selectEnvHint, sw)(gtx)
 		},
 		spacerH(20),
 		settingsSectionTitle(host.Theme, "Color theme"),
@@ -1449,8 +1657,9 @@ func (e *Editor) sectionsAppearance(host *Host) []layout.Widget {
 		},
 		spacerH(20),
 		spoilerHeader(host.Theme, &e.ThemeColorsHeaderBtn, &e.ThemeColorResetAllBtn,
-			"Customize colors — "+activeThemeName, e.ThemeColorsExpanded),
+			"Customize colors — "+activeThemeName, e.ThemeColorsExpanded, e.hasColorOverrides()),
 	}
+	e.newThemeRow = len(widgets) - 3
 	if e.ThemeColorsExpanded {
 		widgets = append(widgets,
 			spacerH(4),
@@ -1489,45 +1698,133 @@ func (e *Editor) sectionsAppearance(host *Host) []layout.Widget {
 	return widgets
 }
 
-func spoilerHeader(th *material.Theme, headerBtn, resetBtn *widget.Clickable, title string, expanded bool) layout.Widget {
+func (e *Editor) hasColorOverrides() bool {
+	for i := range e.ThemeColorEditors {
+		if e.ThemeColorEditors[i].Len() > 0 {
+			return true
+		}
+	}
+	for i := range e.SyntaxOverrideEditors {
+		if e.SyntaxOverrideEditors[i].Len() > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func spoilerHeader(th *material.Theme, headerBtn, resetBtn *widget.Clickable, title string, expanded, canReset bool) layout.Widget {
+	hoverFill := func(gtx layout.Context, on bool) layout.Dimensions {
+		if on {
+			paint.FillShape(gtx.Ops, theme.BgHover, clip.UniformRRect(image.Rectangle{Max: gtx.Constraints.Min}, gtx.Dp(unit.Dp(4))).Op(gtx.Ops))
+		}
+		return layout.Dimensions{Size: gtx.Constraints.Min}
+	}
 	return func(gtx layout.Context) layout.Dimensions {
 		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-				return material.Clickable(gtx, headerBtn, func(gtx layout.Context) layout.Dimensions {
+				return handClickable(gtx, headerBtn, func(gtx layout.Context) layout.Dimensions {
 					gtx.Constraints.Min.X = gtx.Constraints.Max.X
-					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							chev := "▶"
-							if expanded {
-								chev = "▼"
-							}
-							lbl := material.Label(th, unit.Sp(10), chev)
-							lbl.Color = theme.FgMuted
-							return lbl.Layout(gtx)
-						}),
-						layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							lbl := material.Label(th, unit.Sp(13), title)
-							lbl.Font.Weight = font.Bold
-							return lbl.Layout(gtx)
-						}),
+					return layout.Background{}.Layout(gtx,
+						func(gtx layout.Context) layout.Dimensions { return hoverFill(gtx, headerBtn.Hovered()) },
+						func(gtx layout.Context) layout.Dimensions {
+							return layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(4), Left: unit.Dp(4), Right: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+								return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										ic := widgets.IconChevronR
+										if expanded {
+											ic = widgets.IconChevronD
+										}
+										sz := gtx.Sp(unit.Sp(16))
+										gtx.Constraints.Min = image.Pt(sz, sz)
+										gtx.Constraints.Max = gtx.Constraints.Min
+										return ic.Layout(gtx, theme.FgMuted)
+									}),
+									layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										lbl := material.Label(th, unit.Sp(13), title)
+										lbl.Font.Weight = font.Bold
+										return lbl.Layout(gtx)
+									}),
+								)
+							})
+						},
 					)
 				})
 			}),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return material.Clickable(gtx, resetBtn, func(gtx layout.Context) layout.Dimensions {
-					return layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(4), Left: unit.Dp(8), Right: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-						lbl := material.Label(th, unit.Sp(11), "Reset all")
-						lbl.Color = theme.FgMuted
-						if resetBtn.Hovered() {
-							lbl.Color = theme.Accent
-						}
-						return lbl.Layout(gtx)
-					})
-				})
+				body := func(gtx layout.Context) layout.Dimensions {
+					return layout.Background{}.Layout(gtx,
+						func(gtx layout.Context) layout.Dimensions {
+							return hoverFill(gtx, canReset && resetBtn.Hovered())
+						},
+						func(gtx layout.Context) layout.Dimensions {
+							return layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(4), Left: unit.Dp(8), Right: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+								lbl := material.Label(th, unit.Sp(11), "Reset all")
+								lbl.Color = theme.FgMuted
+								if !canReset {
+									lbl.Color = theme.FgDisabled
+								} else if resetBtn.Hovered() {
+									lbl.Color = theme.Accent
+								}
+								return lbl.Layout(gtx)
+							})
+						},
+					)
+				}
+				if !canReset {
+					return body(gtx)
+				}
+				return handClickable(gtx, resetBtn, body)
 			}),
 		)
 	}
+}
+
+func colorSwatch(gtx layout.Context, btn *widget.Clickable, open bool, col color.NRGBA) layout.Dimensions {
+	size := image.Pt(gtx.Dp(unit.Dp(20)), gtx.Dp(unit.Dp(20)))
+	gtx.Constraints.Min = size
+	gtx.Constraints.Max = size
+	return handClickable(gtx, btn, func(gtx layout.Context) layout.Dimensions {
+		border := gtx.Dp(unit.Dp(1))
+		borderC := theme.BorderLight
+		if open {
+			border = gtx.Dp(unit.Dp(2))
+			borderC = theme.Accent
+		} else if btn.Hovered() {
+			borderC = theme.Accent
+		}
+		paint.FillShape(gtx.Ops, borderC, clip.Rect{Max: size}.Op())
+		inner := clip.Rect(image.Rect(border, border, size.X-border, size.Y-border))
+		paint.FillShape(gtx.Ops, theme.Bg, inner.Op())
+		paint.FillShape(gtx.Ops, col, inner.Op())
+		return layout.Dimensions{Size: size}
+	})
+}
+
+func colorResetBtn(gtx layout.Context, btn *widget.Clickable, enabled bool) layout.Dimensions {
+	size := image.Pt(gtx.Dp(unit.Dp(22)), gtx.Dp(unit.Dp(22)))
+	gtx.Constraints.Min = size
+	gtx.Constraints.Max = size
+	body := func(gtx layout.Context) layout.Dimensions {
+		bg := theme.BgField
+		fg := theme.FgMuted
+		if !enabled {
+			fg = theme.FgDisabled
+		} else if btn.Hovered() {
+			bg = theme.BgHover
+		}
+		paint.FillShape(gtx.Ops, bg, clip.Rect{Max: size}.Op())
+		return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			isz := gtx.Dp(unit.Dp(14))
+			gtx.Constraints.Min = image.Pt(isz, isz)
+			gtx.Constraints.Max = gtx.Constraints.Min
+			return widgets.IconRefresh.Layout(gtx, fg)
+		})
+	}
+	if !enabled {
+		return body(gtx)
+	}
+	return handClickable(gtx, btn, body)
 }
 
 func themeColorRow(th *material.Theme, e *Editor, idx int) layout.Widget {
@@ -1540,25 +1837,7 @@ func themeColorRow(th *material.Theme, e *Editor, idx int) layout.Widget {
 		swatchColor := entry.GetBase(base)
 		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				size := image.Pt(gtx.Dp(unit.Dp(20)), gtx.Dp(unit.Dp(20)))
-				gtx.Constraints.Min = size
-				gtx.Constraints.Max = size
-				return material.Clickable(gtx, &e.ThemeColorSwatchBtns[idx], func(gtx layout.Context) layout.Dimensions {
-					border := gtx.Dp(unit.Dp(1))
-					if e.ColorPicker.Kind == colorpicker.KindTheme && e.ColorPicker.OpenIdx == idx {
-						border = gtx.Dp(unit.Dp(2))
-						paint.FillShape(gtx.Ops, theme.Accent, clip.Rect{Max: size}.Op())
-					} else {
-						borderC := theme.BorderLight
-						if e.ThemeColorSwatchBtns[idx].Hovered() {
-							borderC = theme.Accent
-						}
-						paint.FillShape(gtx.Ops, borderC, clip.Rect{Max: size}.Op())
-					}
-					inner := image.Rect(border, border, size.X-border, size.Y-border)
-					paint.FillShape(gtx.Ops, swatchColor, clip.Rect(inner).Op())
-					return layout.Dimensions{Size: size}
-				})
+				return colorSwatch(gtx, &e.ThemeColorSwatchBtns[idx], e.ColorPicker.Kind == colorpicker.KindTheme && e.ColorPicker.OpenIdx == idx, swatchColor)
 			}),
 			layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
 			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
@@ -1572,22 +1851,7 @@ func themeColorRow(th *material.Theme, e *Editor, idx int) layout.Widget {
 			}),
 			layout.Rigid(layout.Spacer{Width: unit.Dp(4)}.Layout),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				size := image.Pt(gtx.Dp(unit.Dp(22)), gtx.Dp(unit.Dp(22)))
-				gtx.Constraints.Min = size
-				gtx.Constraints.Max = size
-				return material.Clickable(gtx, &e.ThemeColorResetBtns[idx], func(gtx layout.Context) layout.Dimensions {
-					bg := theme.BgField
-					if e.ThemeColorResetBtns[idx].Hovered() {
-						bg = theme.BgHover
-					}
-					paint.FillShape(gtx.Ops, bg, clip.Rect{Max: size}.Op())
-					return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-						isz := gtx.Dp(unit.Dp(14))
-						gtx.Constraints.Min = image.Pt(isz, isz)
-						gtx.Constraints.Max = gtx.Constraints.Min
-						return widgets.IconRefresh.Layout(gtx, theme.FgMuted)
-					})
-				})
+				return colorResetBtn(gtx, &e.ThemeColorResetBtns[idx], e.ThemeColorEditors[idx].Len() > 0)
 			}),
 		)
 	}
@@ -1604,25 +1868,7 @@ func syntaxColorRow(th *material.Theme, e *Editor, idx int) layout.Widget {
 
 		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				size := image.Pt(gtx.Dp(unit.Dp(20)), gtx.Dp(unit.Dp(20)))
-				gtx.Constraints.Min = size
-				gtx.Constraints.Max = size
-				return material.Clickable(gtx, &e.SyntaxSwatchBtns[idx], func(gtx layout.Context) layout.Dimensions {
-					border := gtx.Dp(unit.Dp(1))
-					if e.ColorPicker.Kind == colorpicker.KindSyntax && e.ColorPicker.OpenIdx == idx {
-						border = gtx.Dp(unit.Dp(2))
-						paint.FillShape(gtx.Ops, theme.Accent, clip.Rect{Max: size}.Op())
-					} else {
-						borderC := theme.BorderLight
-						if e.SyntaxSwatchBtns[idx].Hovered() {
-							borderC = theme.Accent
-						}
-						paint.FillShape(gtx.Ops, borderC, clip.Rect{Max: size}.Op())
-					}
-					inner := image.Rect(border, border, size.X-border, size.Y-border)
-					paint.FillShape(gtx.Ops, swatchColor, clip.Rect(inner).Op())
-					return layout.Dimensions{Size: size}
-				})
+				return colorSwatch(gtx, &e.SyntaxSwatchBtns[idx], e.ColorPicker.Kind == colorpicker.KindSyntax && e.ColorPicker.OpenIdx == idx, swatchColor)
 			}),
 			layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
 			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
@@ -1636,22 +1882,7 @@ func syntaxColorRow(th *material.Theme, e *Editor, idx int) layout.Widget {
 			}),
 			layout.Rigid(layout.Spacer{Width: unit.Dp(4)}.Layout),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				size := image.Pt(gtx.Dp(unit.Dp(22)), gtx.Dp(unit.Dp(22)))
-				gtx.Constraints.Min = size
-				gtx.Constraints.Max = size
-				return material.Clickable(gtx, &e.SyntaxResetBtns[idx], func(gtx layout.Context) layout.Dimensions {
-					bg := theme.BgField
-					if e.SyntaxResetBtns[idx].Hovered() {
-						bg = theme.BgHover
-					}
-					paint.FillShape(gtx.Ops, bg, clip.Rect{Max: size}.Op())
-					return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-						isz := gtx.Dp(unit.Dp(14))
-						gtx.Constraints.Min = image.Pt(isz, isz)
-						gtx.Constraints.Max = gtx.Constraints.Min
-						return widgets.IconRefresh.Layout(gtx, theme.FgMuted)
-					})
-				})
+				return colorResetBtn(gtx, &e.SyntaxResetBtns[idx], e.SyntaxOverrideEditors[idx].Len() > 0)
 			}),
 		)
 	}
@@ -1664,49 +1895,49 @@ func (e *Editor) sectionsSizes(host *Host) []layout.Widget {
 		spacerH(4),
 		settingsHint(host.Theme, fmt.Sprintf("Scales all UI text. Default: %d pt.", def.UITextSize)),
 		spacerH(8),
-		stepperEditableRow(host.Theme, &e.UISizeDec, &e.UISizeInc, &e.UISizeEditor, "pt"),
+		stepperEditableRow(host.Theme, &e.UISizeDec, &e.UISizeInc, &e.UISizeEditor, "pt", e.Draft.UITextSize > 10, e.Draft.UITextSize < 28),
 		spacerH(20),
 		settingsSectionTitle(host.Theme, "Body text size"),
 		spacerH(4),
 		settingsHint(host.Theme, fmt.Sprintf("Size of the request and response body editors. Default: %d pt.", def.BodyTextSize)),
 		spacerH(8),
-		stepperEditableRow(host.Theme, &e.BodySizeDec, &e.BodySizeInc, &e.BodySizeEditor, "pt"),
+		stepperEditableRow(host.Theme, &e.BodySizeDec, &e.BodySizeInc, &e.BodySizeEditor, "pt", e.Draft.BodyTextSize > 10, e.Draft.BodyTextSize < 28),
 		spacerH(20),
 		settingsSectionTitle(host.Theme, "UI scale"),
 		spacerH(4),
 		settingsHint(host.Theme, fmt.Sprintf("Overall size of layout spacing and controls. Default: %.2fx.", def.UIScale)),
 		spacerH(8),
-		stepperEditableRow(host.Theme, &e.UIScaleDec, &e.UIScaleInc, &e.UIScaleEditor, "x"),
+		stepperEditableRow(host.Theme, &e.UIScaleDec, &e.UIScaleInc, &e.UIScaleEditor, "x", e.Draft.UIScale > 0.751, e.Draft.UIScale < 1.999),
 		spacerH(20),
 		settingsSectionTitle(host.Theme, "Response body padding"),
 		spacerH(4),
 		settingsHint(host.Theme, fmt.Sprintf("Inner padding around the response body text. Same for wrap and no-wrap modes. Default: %d px.", def.ResponseBodyPadding)),
 		spacerH(8),
-		stepperEditableRow(host.Theme, &e.BodyPaddingDec, &e.BodyPaddingInc, &e.BodyPaddingEditor, "px"),
+		stepperEditableRow(host.Theme, &e.BodyPaddingDec, &e.BodyPaddingInc, &e.BodyPaddingEditor, "px", e.Draft.ResponseBodyPadding > 0, e.Draft.ResponseBodyPadding < 32),
 		spacerH(20),
 		settingsSectionTitle(host.Theme, "Default request/response split"),
 		spacerH(4),
 		settingsHint(host.Theme, fmt.Sprintf("Initial width ratio of the request pane in new tabs. Default: %.0f%%.", def.DefaultSplitRatio*100)),
 		spacerH(8),
-		stepperEditableRow(host.Theme, &e.SplitRatioDec, &e.SplitRatioInc, &e.SplitRatioEditor, "%"),
+		stepperEditableRow(host.Theme, &e.SplitRatioDec, &e.SplitRatioInc, &e.SplitRatioEditor, "%", e.Draft.DefaultSplitRatio > 0.201, e.Draft.DefaultSplitRatio < 0.799),
 		spacerH(20),
 		settingsSectionTitle(host.Theme, "Adaptive stack breakpoint"),
 		spacerH(4),
 		settingsHint(host.Theme, fmt.Sprintf("Stack request and response panes vertically when the tab content area is narrower than this width. Set to 0 to always keep them side-by-side. Default: %d dp.", def.StackBreakpointDp)),
 		spacerH(8),
-		stepperEditableRow(host.Theme, &e.StackBpDec, &e.StackBpInc, &e.StackBpEditor, "dp"),
+		stepperEditableRow(host.Theme, &e.StackBpDec, &e.StackBpInc, &e.StackBpEditor, "dp", e.Draft.StackBreakpointDp > 0, e.Draft.StackBreakpointDp < 2000),
 		spacerH(20),
 		settingsSectionTitle(host.Theme, "Default sidebar width"),
 		spacerH(4),
 		settingsHint(host.Theme, fmt.Sprintf("Initial width of the collections/environments sidebar on first launch. Existing windows keep their dragged width. Default: %d px.", def.DefaultSidebarWidthPx)),
 		spacerH(8),
-		stepperEditableRow(host.Theme, &e.SidebarWidthDec, &e.SidebarWidthInc, &e.SidebarWidthEditor, "px"),
+		stepperEditableRow(host.Theme, &e.SidebarWidthDec, &e.SidebarWidthInc, &e.SidebarWidthEditor, "px", e.Draft.DefaultSidebarWidthPx > 160, e.Draft.DefaultSidebarWidthPx < 1000),
 		spacerH(20),
 		settingsSectionTitle(host.Theme, "Sticky headers"),
 		spacerH(4),
 		settingsHint(host.Theme, fmt.Sprintf("Maximum number of pinned sticky-scroll header lines in the collections tree. Default: %d.", def.StickyMaxLines)),
 		spacerH(8),
-		stepperEditableRow(host.Theme, &e.StickyMaxDec, &e.StickyMaxInc, &e.StickyMaxEditor, ""),
+		stepperEditableRow(host.Theme, &e.StickyMaxDec, &e.StickyMaxInc, &e.StickyMaxEditor, "", e.Draft.StickyMaxLines > 1, e.Draft.StickyMaxLines < 12),
 	}
 }
 
@@ -1723,28 +1954,28 @@ func (e *Editor) sectionsHTTP(host *Host) []layout.Widget {
 		spacerH(4),
 		settingsHint(host.Theme, "Cancel a request if no response arrives in this many seconds. 0 = no timeout. "+defaultTimeout(def.RequestTimeoutSec, "no timeout")),
 		spacerH(8),
-		stepperEditableRow(host.Theme, &e.TimeoutDec, &e.TimeoutInc, &e.TimeoutEditor, "s"),
+		stepperEditableRow(host.Theme, &e.TimeoutDec, &e.TimeoutInc, &e.TimeoutEditor, "s", e.Draft.RequestTimeoutSec > 0, e.Draft.RequestTimeoutSec < 3600),
 		spacerH(20),
 
 		settingsSectionTitle(host.Theme, "Connect timeout"),
 		spacerH(4),
 		settingsHint(host.Theme, "Maximum time to establish a TCP connection. 0 = system default. "+defaultTimeout(def.ConnectTimeoutSec, "system default")),
 		spacerH(8),
-		stepperEditableRow(host.Theme, &e.ConnectTimeoutDec, &e.ConnectTimeoutInc, &e.ConnectTimeoutEditor, "s"),
+		stepperEditableRow(host.Theme, &e.ConnectTimeoutDec, &e.ConnectTimeoutInc, &e.ConnectTimeoutEditor, "s", e.Draft.ConnectTimeoutSec > 0, e.Draft.ConnectTimeoutSec < 600),
 		spacerH(20),
 
 		settingsSectionTitle(host.Theme, "TLS handshake timeout"),
 		spacerH(4),
 		settingsHint(host.Theme, "Maximum time waiting for the TLS handshake. 0 = system default. "+defaultTimeout(def.TLSHandshakeTimeoutSec, "system default")),
 		spacerH(8),
-		stepperEditableRow(host.Theme, &e.TLSTimeoutDec, &e.TLSTimeoutInc, &e.TLSTimeoutEditor, "s"),
+		stepperEditableRow(host.Theme, &e.TLSTimeoutDec, &e.TLSTimeoutInc, &e.TLSTimeoutEditor, "s", e.Draft.TLSHandshakeTimeoutSec > 0, e.Draft.TLSHandshakeTimeoutSec < 600),
 		spacerH(20),
 
 		settingsSectionTitle(host.Theme, "Idle connection timeout"),
 		spacerH(4),
 		settingsHint(host.Theme, "Close idle keep-alive connections after this many seconds. 0 = never. "+defaultTimeout(def.IdleConnTimeoutSec, "never")),
 		spacerH(8),
-		stepperEditableRow(host.Theme, &e.IdleTimeoutDec, &e.IdleTimeoutInc, &e.IdleTimeoutEditor, "s"),
+		stepperEditableRow(host.Theme, &e.IdleTimeoutDec, &e.IdleTimeoutInc, &e.IdleTimeoutEditor, "s", e.Draft.IdleConnTimeoutSec > 0, e.Draft.IdleConnTimeoutSec < 3600),
 		spacerH(20),
 
 		settingsSectionTitle(host.Theme, "Default request method"),
@@ -1769,19 +2000,19 @@ func (e *Editor) sectionsHTTP(host *Host) []layout.Widget {
 		spacerH(8),
 		func(gtx layout.Context) layout.Dimensions {
 			sw := styledSwitch(host.Theme, &e.FollowRedirects)
-			return settingsSwitchRow(host.Theme, "Follow redirects", redirectHint, sw.Layout)(gtx)
+			return settingsSwitchRow(host.Theme, "Follow redirects", redirectHint, sw)(gtx)
 		},
 		spacerH(12),
 		settingsHint(host.Theme, fmt.Sprintf("Maximum redirect chain length. 0 = unlimited. Default: %d.", def.MaxRedirects)),
 		spacerH(8),
-		stepperEditableRow(host.Theme, &e.MaxRedirectsDec, &e.MaxRedirectsInc, &e.MaxRedirectsEditor, ""),
+		stepperEditableRow(host.Theme, &e.MaxRedirectsDec, &e.MaxRedirectsInc, &e.MaxRedirectsEditor, "", e.Draft.MaxRedirects > 0, e.Draft.MaxRedirects < 50),
 		spacerH(20),
 
 		settingsSectionTitle(host.Theme, "TLS"),
 		spacerH(8),
 		func(gtx layout.Context) layout.Dimensions {
 			sw := styledSwitch(host.Theme, &e.VerifySSL)
-			return settingsSwitchRow(host.Theme, "Verify SSL certificates", verifyHint, sw.Layout)(gtx)
+			return settingsSwitchRow(host.Theme, "Verify SSL certificates", verifyHint, sw)(gtx)
 		},
 		spacerH(20),
 
@@ -1789,27 +2020,27 @@ func (e *Editor) sectionsHTTP(host *Host) []layout.Widget {
 		spacerH(8),
 		func(gtx layout.Context) layout.Dimensions {
 			sw := styledSwitch(host.Theme, &e.KeepAlive)
-			return settingsSwitchRow(host.Theme, "Keep-Alive", keepAliveHint, sw.Layout)(gtx)
+			return settingsSwitchRow(host.Theme, "Keep-Alive", keepAliveHint, sw)(gtx)
 		},
 		spacerH(12),
 		func(gtx layout.Context) layout.Dimensions {
 			sw := styledSwitch(host.Theme, &e.DisableHTTP2)
-			return settingsSwitchRow(host.Theme, "Disable HTTP/2", http2Hint, sw.Layout)(gtx)
+			return settingsSwitchRow(host.Theme, "Disable HTTP/2", http2Hint, sw)(gtx)
 		},
 		spacerH(12),
 		func(gtx layout.Context) layout.Dimensions {
 			sw := styledSwitch(host.Theme, &e.SendConnClose)
-			return settingsSwitchRow(host.Theme, "Send Connection: close", connCloseHint, sw.Layout)(gtx)
+			return settingsSwitchRow(host.Theme, "Send Connection: close", connCloseHint, sw)(gtx)
 		},
 		spacerH(12),
 		func(gtx layout.Context) layout.Dimensions {
 			sw := styledSwitch(host.Theme, &e.CookieJar)
-			return settingsSwitchRow(host.Theme, "Cookie jar", cookieHint, sw.Layout)(gtx)
+			return settingsSwitchRow(host.Theme, "Cookie jar", cookieHint, sw)(gtx)
 		},
 		spacerH(12),
 		settingsHint(host.Theme, fmt.Sprintf("Maximum concurrent connections per host. 0 = unlimited. Default: %d.", def.MaxConnsPerHost)),
 		spacerH(8),
-		stepperEditableRow(host.Theme, &e.MaxConnsDec, &e.MaxConnsInc, &e.MaxConnsEditor, ""),
+		stepperEditableRow(host.Theme, &e.MaxConnsDec, &e.MaxConnsInc, &e.MaxConnsEditor, "", e.Draft.MaxConnsPerHost > 0, e.Draft.MaxConnsPerHost < 10000),
 		spacerH(20),
 
 		settingsSectionTitle(host.Theme, "Default Accept-Encoding"),
@@ -1838,7 +2069,8 @@ func (e *Editor) sectionsHTTP(host *Host) []layout.Widget {
 		func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints.Max.X = gtx.Dp(unit.Dp(480))
 			gtx.Constraints.Min.Y = gtx.Dp(unit.Dp(96))
-			return widgets.TextField(gtx, host.Theme, &e.DefaultHdrEdit, "Accept: application/json", true, nil, 0, unit.Sp(13))
+			gtx.Constraints.Max.Y = gtx.Dp(unit.Dp(240))
+			return multiLineField(gtx, host.Theme, &e.DefaultHdrEdit, "Accept: application/json", unit.Sp(13))
 		},
 	}
 }
@@ -1856,28 +2088,28 @@ func (e *Editor) sectionsAdvanced(host *Host) []layout.Widget {
 		spacerH(4),
 		settingsHint(host.Theme, fmt.Sprintf("Spaces per level in the JSON pretty-printer. 0 = minified. Default: %d.", def.JSONIndentSpaces)),
 		spacerH(8),
-		stepperEditableRow(host.Theme, &e.JSONIndentDec, &e.JSONIndentInc, &e.JSONIndentEditor, ""),
+		stepperEditableRow(host.Theme, &e.JSONIndentDec, &e.JSONIndentInc, &e.JSONIndentEditor, "", e.Draft.JSONIndentSpaces > 0, e.Draft.JSONIndentSpaces < 8),
 		spacerH(20),
 
 		settingsSectionTitle(host.Theme, "Response preview cap"),
 		spacerH(4),
 		settingsHint(host.Theme, fmt.Sprintf("Maximum response size loaded into the preview editor before 'Load more' is required. Default: %d MB.", def.PreviewMaxMB)),
 		spacerH(8),
-		stepperEditableRow(host.Theme, &e.PreviewMaxDec, &e.PreviewMaxInc, &e.PreviewMaxEditor, "MB"),
+		stepperEditableRow(host.Theme, &e.PreviewMaxDec, &e.PreviewMaxInc, &e.PreviewMaxEditor, "MB", e.Draft.PreviewMaxMB > 1, e.Draft.PreviewMaxMB < 500),
 		spacerH(20),
 
 		settingsSectionTitle(host.Theme, "Syntax highlighting cap"),
 		spacerH(4),
 		settingsHint(host.Theme, fmt.Sprintf("Maximum response size that still gets syntax highlighting. Larger bodies render as plain text to stay responsive. Default: %d MB.", def.SyntaxHighlightMaxMB)),
 		spacerH(8),
-		stepperEditableRow(host.Theme, &e.SyntaxHLMaxDec, &e.SyntaxHLMaxInc, &e.SyntaxHLMaxEditor, "MB"),
+		stepperEditableRow(host.Theme, &e.SyntaxHLMaxDec, &e.SyntaxHLMaxInc, &e.SyntaxHLMaxEditor, "MB", e.Draft.SyntaxHighlightMaxMB > 1, e.Draft.SyntaxHighlightMaxMB < 500),
 		spacerH(20),
 
 		settingsSectionTitle(host.Theme, "Editors"),
 		spacerH(8),
 		func(gtx layout.Context) layout.Dimensions {
 			sw := styledSwitch(host.Theme, &e.WrapLines)
-			return settingsSwitchRow(host.Theme, "Wrap long lines by default", wrapHint, sw.Layout)(gtx)
+			return settingsSwitchRow(host.Theme, "Wrap long lines by default", wrapHint, sw)(gtx)
 		},
 		spacerH(20),
 
@@ -1885,17 +2117,17 @@ func (e *Editor) sectionsAdvanced(host *Host) []layout.Widget {
 		spacerH(8),
 		func(gtx layout.Context) layout.Dimensions {
 			sw := styledSwitch(host.Theme, &e.AutoFormatJSON)
-			return settingsSwitchRow(host.Theme, "Auto-format JSON responses", autoFmtHint, sw.Layout)(gtx)
+			return settingsSwitchRow(host.Theme, "Auto-format JSON responses", autoFmtHint, sw)(gtx)
 		},
 		spacerH(12),
 		func(gtx layout.Context) layout.Dimensions {
 			sw := styledSwitch(host.Theme, &e.AutoFormatJSONRequest)
-			return settingsSwitchRow(host.Theme, "Auto-format JSON request before send", autoFmtReqHint, sw.Layout)(gtx)
+			return settingsSwitchRow(host.Theme, "Auto-format JSON request before send", autoFmtReqHint, sw)(gtx)
 		},
 		spacerH(12),
 		func(gtx layout.Context) layout.Dimensions {
 			sw := styledSwitch(host.Theme, &e.StripJSONComments)
-			return settingsSwitchRow(host.Theme, "Strip // comments before send", stripHint, sw.Layout)(gtx)
+			return settingsSwitchRow(host.Theme, "Strip // comments before send", stripHint, sw)(gtx)
 		},
 		spacerH(20),
 
@@ -1903,7 +2135,7 @@ func (e *Editor) sectionsAdvanced(host *Host) []layout.Widget {
 		spacerH(8),
 		func(gtx layout.Context) layout.Dimensions {
 			sw := styledSwitch(host.Theme, &e.TrimTrailingWS)
-			return settingsSwitchRow(host.Theme, "Trim trailing whitespace before send", trimHint, sw.Layout)(gtx)
+			return settingsSwitchRow(host.Theme, "Trim trailing whitespace before send", trimHint, sw)(gtx)
 		},
 		spacerH(20),
 
@@ -1911,7 +2143,7 @@ func (e *Editor) sectionsAdvanced(host *Host) []layout.Widget {
 		spacerH(8),
 		func(gtx layout.Context) layout.Dimensions {
 			sw := styledSwitch(host.Theme, &e.BracketPairColorization)
-			return settingsSwitchRow(host.Theme, "Bracket pair colorization", bracketHint, sw.Layout)(gtx)
+			return settingsSwitchRow(host.Theme, "Bracket pair colorization", bracketHint, sw)(gtx)
 		},
 	}
 }
@@ -1957,28 +2189,34 @@ func settingsSectionTitle(th *material.Theme, text string) layout.Widget {
 	}
 }
 
-func stepperEditableRow(th *material.Theme, dec, inc *widget.Clickable, ed *widget.Editor, unit_ string) layout.Widget {
+func stepperEditableRow(th *material.Theme, dec, inc *widget.Clickable, ed *widget.Editor, unit_ string, can ...bool) layout.Widget {
+	canDec := len(can) < 1 || can[0]
+	canInc := len(can) < 2 || can[1]
 	return func(gtx layout.Context) layout.Dimensions {
-		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-			layout.Rigid(stepperBtn(th, dec, "-")),
+		children := []layout.FlexChild{
+			layout.Rigid(stepperBtn(th, dec, "-", canDec)),
 			layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				gtx.Constraints.Min.X = gtx.Dp(unit.Dp(80))
 				gtx.Constraints.Max.X = gtx.Constraints.Min.X
 				return widgets.TextField(gtx, th, ed, "", true, nil, 0, unit.Sp(13))
 			}),
-			layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				if unit_ == "" {
-					return layout.Dimensions{}
-				}
-				lbl := material.Label(th, unit.Sp(12), unit_)
-				lbl.Color = theme.FgMuted
-				return lbl.Layout(gtx)
-			}),
+		}
+		if unit_ != "" {
+			children = append(children,
+				layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					lbl := material.Label(th, unit.Sp(12), unit_)
+					lbl.Color = theme.FgMuted
+					return lbl.Layout(gtx)
+				}),
+			)
+		}
+		children = append(children,
 			layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
-			layout.Rigid(stepperBtn(th, inc, "+")),
+			layout.Rigid(stepperBtn(th, inc, "+", canInc)),
 		)
+		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx, children...)
 	}
 }
 
@@ -2094,52 +2332,137 @@ func floatStepperUpdate(gtx layout.Context, ed *widget.Editor, current, lo, hi f
 	return current, false
 }
 
-func stepperBtn(th *material.Theme, btn *widget.Clickable, label string) layout.Widget {
+func stepperBtn(th *material.Theme, btn *widget.Clickable, label string, can ...bool) layout.Widget {
+	enabled := len(can) < 1 || can[0]
 	return func(gtx layout.Context) layout.Dimensions {
-		return material.Clickable(gtx, btn, func(gtx layout.Context) layout.Dimensions {
-			size := image.Pt(gtx.Dp(unit.Dp(28)), gtx.Dp(unit.Dp(28)))
+		body := func(gtx layout.Context) layout.Dimensions {
+			side := gtx.Dp(unit.Dp(28))
+			if h := labelSize(gtx, th, unit.Sp(14), font.Bold, label, 0).Y + gtx.Dp(unit.Dp(4)); h > side {
+				side = h
+			}
+			size := image.Pt(side, side)
 			gtx.Constraints.Min = size
 			gtx.Constraints.Max = size
 			bg := theme.Border
-			if btn.Hovered() {
+			if enabled && btn.Hovered() {
 				bg = theme.BorderLight
 			}
 			paint.FillShape(gtx.Ops, bg, clip.Rect{Max: size}.Op())
 			return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 				lbl := material.Label(th, unit.Sp(14), label)
 				lbl.Font.Weight = font.Bold
+				lbl.MaxLines = 1
+				if !enabled {
+					lbl.Color = theme.FgDisabled
+				}
 				return lbl.Layout(gtx)
 			})
+		}
+		if !enabled {
+			return body(gtx)
+		}
+		return handClickable(gtx, btn, body)
+	}
+}
+
+func styledSwitch(th *material.Theme, b *widget.Bool) widgets.SwitchStyle {
+	return widgets.Switch(th, b, "")
+}
+
+func settingsSwitchRow(th *material.Theme, title, hint string, sw widgets.SwitchStyle) layout.Widget {
+	return func(gtx layout.Context) layout.Dimensions {
+		return sw.LayoutRowEnd(gtx, unit.Dp(12), func(gtx layout.Context) layout.Dimensions {
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					lbl := material.Label(th, unit.Sp(13), title)
+					return lbl.Layout(gtx)
+				}),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					lbl := material.Label(th, unit.Sp(11), hint)
+					lbl.Color = theme.FgMuted
+					return lbl.Layout(gtx)
+				}),
+			)
 		})
 	}
 }
 
-func styledSwitch(th *material.Theme, b *widget.Bool) material.SwitchStyle {
-	sw := material.Switch(th, b, "")
-	sw.Color.Disabled = theme.Mix(theme.Bg, theme.Fg, 0.55)
-	sw.Color.Track = theme.Mix(theme.Bg, theme.Fg, 0.3)
-	return sw
+type fieldFrame struct{ ed *widget.Editor }
+
+type fieldScroll struct {
+	drag  gesture.Drag
+	dragY float32
 }
 
-func settingsSwitchRow(th *material.Theme, title, hint string, control layout.Widget) layout.Widget {
-	return func(gtx layout.Context) layout.Dimensions {
-		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						lbl := material.Label(th, unit.Sp(13), title)
-						return lbl.Layout(gtx)
-					}),
-					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						lbl := material.Label(th, unit.Sp(11), hint)
-						lbl.Color = theme.FgMuted
-						return lbl.Layout(gtx)
-					}),
-				)
-			}),
-			layout.Rigid(control),
-		)
+type editorScroll struct {
+	ed    *widget.Editor
+	viewH int
+}
+
+func (s editorScroll) GetScrollBounds() image.Rectangle {
+	b := s.ed.GetScrollBounds()
+	b.Max.Y += s.viewH
+	return b
+}
+
+func (s editorScroll) GetScrollY() int { return s.ed.GetScrollY() }
+
+func (s editorScroll) SetScrollY(y int) { s.ed.SetScrollY(y) }
+
+var fieldScrolls = map[*widget.Editor]*fieldScroll{}
+
+func multiLineField(gtx layout.Context, th *material.Theme, ed *widget.Editor, hint string, textSize unit.Sp) layout.Dimensions {
+	ed.SingleLine = false
+	ed.Submit = false
+	tag := fieldFrame{ed}
+	for {
+		ev, ok := gtx.Event(pointer.Filter{Target: tag, Kinds: pointer.Press})
+		if !ok {
+			break
+		}
+		if pe, ok := ev.(pointer.Event); ok && pe.Kind == pointer.Press {
+			gtx.Execute(key.FocusCmd{Tag: ed})
+		}
 	}
+	sc := fieldScrolls[ed]
+	if sc == nil {
+		sc = new(fieldScroll)
+		fieldScrolls[ed] = sc
+	}
+	return layout.Background{}.Layout(gtx,
+		func(gtx layout.Context) layout.Dimensions {
+			size := gtx.Constraints.Min
+			paint.FillShape(gtx.Ops, theme.BgField, clip.Rect{Max: size}.Op())
+			border := theme.Border
+			if gtx.Focused(ed) {
+				border = theme.Accent
+			}
+			widgets.PaintBorder1px(gtx, size, border)
+			area := clip.Rect{Max: size}.Push(gtx.Ops)
+			event.Op(gtx.Ops, tag)
+			pointer.CursorText.Add(gtx.Ops)
+			area.Pop()
+			return layout.Dimensions{Size: size}
+		},
+		func(gtx layout.Context) layout.Dimensions {
+			return layout.UniformInset(unit.Dp(6)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				gtx.Constraints.Min.X = gtx.Constraints.Max.X
+				me := material.Editor(th, ed, hint)
+				me.TextSize = textSize
+				me.Font = widgets.MonoFont
+				me.HintColor = theme.FgDim
+				d := me.Layout(gtx)
+				if ed.GetScrollBounds().Max.Y > 0 {
+					sgtx := gtx
+					sgtx.Constraints = layout.Exact(d.Size)
+					if _, moved := widgets.ViewerScrollbar(sgtx, editorScroll{ed, d.Size.Y}, &sc.drag, &sc.dragY); moved {
+						gtx.Execute(op.InvalidateCmd{})
+					}
+				}
+				return d
+			})
+		},
+	)
 }
 
 func (e *Editor) layoutNewThemeRow(gtx layout.Context, host *Host) layout.Dimensions {
@@ -2166,7 +2489,22 @@ func (e *Editor) layoutNewThemeRow(gtx layout.Context, host *Host) layout.Dimens
 				}),
 				layout.Rigid(layout.Spacer{Height: unit.Dp(2)}.Layout),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return widgets.TextField(gtx, host.Theme, &e.NewThemeNameEditor, "My theme", true, nil, 0, unit.Sp(12))
+					d := widgets.TextField(gtx, host.Theme, &e.NewThemeNameEditor, "My theme", true, nil, 0, unit.Sp(12))
+					if e.focusNewTheme {
+						e.focusNewTheme = false
+						gtx.Execute(key.FocusCmd{Tag: &e.NewThemeNameEditor})
+					}
+					return d
+				}),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					if !e.NewThemeNameMissing {
+						return layout.Dimensions{}
+					}
+					return layout.Inset{Top: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						lbl := material.Label(host.Theme, unit.Sp(11), "Enter a name for the theme")
+						lbl.Color = theme.Danger
+						return lbl.Layout(gtx)
+					})
 				}),
 				layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -2184,13 +2522,13 @@ func (e *Editor) layoutNewThemeRow(gtx layout.Context, host *Host) layout.Dimens
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 							btn := widgets.PrimaryButton(host.Theme, &e.NewThemeCreateBtn, "Create")
 							btn.Inset = layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(6), Left: unit.Dp(14), Right: unit.Dp(14)}
-							return btn.Layout(gtx)
+							return hand(gtx, btn.Layout(gtx))
 						}),
 						layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 							btn := widgets.FilledButton(host.Theme, &e.NewThemeCancelBtn, "Cancel", theme.Border, host.Theme.Fg)
 							btn.Inset = layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(6), Left: unit.Dp(14), Right: unit.Dp(14)}
-							return btn.Layout(gtx)
+							return hand(gtx, btn.Layout(gtx))
 						}),
 					)
 				}),
@@ -2200,8 +2538,13 @@ func (e *Editor) layoutNewThemeRow(gtx layout.Context, host *Host) layout.Dimens
 }
 
 func (e *Editor) layoutBaseThemePicker(gtx layout.Context, host *Host) layout.Dimensions {
-	tileW := gtx.Dp(unit.Dp(110))
+	tileW := tileMinW(gtx, 110)
 	tileH := gtx.Dp(unit.Dp(40))
+	for _, t := range theme.Registry {
+		if h := labelSize(gtx, host.Theme, unit.Sp(11), font.Normal, t.Name, tileW).Y + gtx.Dp(unit.Dp(8)); h > tileH {
+			tileH = h
+		}
+	}
 	gap := gtx.Dp(unit.Dp(6))
 	perRow := (gtx.Constraints.Max.X + gap) / (tileW + gap)
 	if perRow < 1 {
@@ -2220,16 +2563,21 @@ func (e *Editor) layoutBaseThemePicker(gtx layout.Context, host *Host) layout.Di
 			for j, t := range slice {
 				j, t := j, t
 				cols = append(cols, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return material.Clickable(gtx, &e.NewThemeBaseBtns[baseIdx+j], func(gtx layout.Context) layout.Dimensions {
-						gtx.Constraints.Min = image.Pt(tileW, tileH)
-						gtx.Constraints.Max = gtx.Constraints.Min
-						bg := t.Palette.Bg
-						paint.FillShape(gtx.Ops, bg, clip.Rect{Max: gtx.Constraints.Min}.Op())
+					btn := &e.NewThemeBaseBtns[baseIdx+j]
+					return handClickable(gtx, btn, func(gtx layout.Context) layout.Dimensions {
+						size := image.Pt(tileW, tileH)
+						gtx.Constraints.Min = size
+						gtx.Constraints.Max = size
+						borderC := theme.Border
+						borderW := gtx.Dp(unit.Dp(1))
 						if e.NewThemeBaseID == t.ID {
-							paint.FillShape(gtx.Ops, theme.Accent, clip.Stroke{Path: clip.UniformRRect(image.Rectangle{Max: gtx.Constraints.Min}, 0).Path(gtx.Ops), Width: 2}.Op())
-						} else {
-							widgets.PaintBorder1px(gtx, gtx.Constraints.Min, theme.BorderLight)
+							borderC = theme.Accent
+							borderW = gtx.Dp(unit.Dp(2))
+						} else if btn.Hovered() {
+							borderC = theme.BorderLight
 						}
+						paint.FillShape(gtx.Ops, borderC, clip.Rect{Max: size}.Op())
+						paint.FillShape(gtx.Ops, t.Palette.Bg, clip.Rect(image.Rect(borderW, borderW, size.X-borderW, size.Y-borderW)).Op())
 						return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 							lbl := material.Label(host.Theme, unit.Sp(11), t.Name)
 							lbl.Color = t.Palette.Fg
@@ -2249,8 +2597,14 @@ func (e *Editor) layoutBaseThemePicker(gtx layout.Context, host *Host) layout.Di
 }
 
 func themeGrid(th *material.Theme, e *Editor, gtx layout.Context) layout.Dimensions {
-	tileW := gtx.Dp(unit.Dp(150))
+	tileW := tileMinW(gtx, 150)
 	tileH := gtx.Dp(unit.Dp(90))
+	if h := labelSize(gtx, th, unit.Sp(28), font.Normal, "+", 0).Y + labelSize(gtx, th, unit.Sp(11), font.Normal, "New theme", 0).Y + gtx.Dp(unit.Dp(8)); h > tileH {
+		tileH = h
+	}
+	if h := gtx.Dp(unit.Dp(40)) + labelSize(gtx, th, unit.Sp(12), font.Bold, "Ag", 0).Y + gtx.Dp(unit.Dp(8)); h > tileH {
+		tileH = h
+	}
 	gap := gtx.Dp(unit.Dp(10))
 	perRow := (gtx.Constraints.Max.X + gap) / (tileW + gap)
 	if perRow < 1 {
@@ -2296,7 +2650,7 @@ func themeGrid(th *material.Theme, e *Editor, gtx layout.Context) layout.Dimensi
 				if te.isAdd {
 					w = themeTileFixedNew(th, te.btn, e.NewThemeDialogOpen, tileW, tileH)
 				} else {
-					w = themeTileFixedCustom(th, te.btn, te.delBtn, te.def, e.Draft.Theme == te.def.ID, te.isCustom, tileW, tileH)
+					w = themeTileFixedCustom(th, te.btn, te.delBtn, te.def, e.Draft.Theme == te.def.ID, te.isCustom, tileW, tileH, e.DelArmedID != "" && e.DelArmedID == te.def.ID)
 				}
 				cols = append(cols, layout.Rigid(w))
 				if j < len(slice)-1 {
@@ -2312,7 +2666,7 @@ func themeGrid(th *material.Theme, e *Editor, gtx layout.Context) layout.Dimensi
 
 func themeTileFixedNew(th *material.Theme, btn *widget.Clickable, active bool, tileW, tileH int) layout.Widget {
 	return func(gtx layout.Context) layout.Dimensions {
-		return material.Clickable(gtx, btn, func(gtx layout.Context) layout.Dimensions {
+		return handClickable(gtx, btn, func(gtx layout.Context) layout.Dimensions {
 			size := image.Pt(tileW, tileH)
 			gtx.Constraints.Min = size
 			gtx.Constraints.Max = size
@@ -2347,22 +2701,28 @@ func themeTileFixedNew(th *material.Theme, btn *widget.Clickable, active bool, t
 	}
 }
 
-func themeTileFixedCustom(th *material.Theme, btn *widget.Clickable, delBtn *widget.Clickable, def theme.Def, active bool, isCustom bool, tileW, tileH int) layout.Widget {
-	tileFn := themeTileFixed(th, btn, def, active, tileW, tileH)
+func themeTileFixedCustom(th *material.Theme, btn *widget.Clickable, delBtn *widget.Clickable, def theme.Def, active bool, isCustom bool, tileW, tileH int, armed bool) layout.Widget {
 	if !isCustom || delBtn == nil {
-		return tileFn
+		return themeTileFixed(th, btn, nil, def, active, tileW, tileH)
 	}
+	tileFn := themeTileFixed(th, btn, delBtn, def, active, tileW, tileH)
 	return func(gtx layout.Context) layout.Dimensions {
 		return layout.Stack{}.Layout(gtx,
 			layout.Stacked(tileFn),
 			layout.Stacked(func(gtx layout.Context) layout.Dimensions {
-				return layout.Inset{Top: unit.Dp(4), Right: unit.Dp(4), Left: unit.Dp(float32(tileW-22-4) / gtx.Metric.PxPerDp)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					sz := gtx.Dp(unit.Dp(20))
+				sz := gtx.Dp(unit.Dp(20))
+				margin := gtx.Dp(unit.Dp(4))
+				left := tileW - sz - margin
+				if left < 0 {
+					left = 0
+				}
+				defer op.Offset(image.Pt(left, margin)).Push(gtx.Ops).Pop()
+				{
 					gtx.Constraints.Min = image.Pt(sz, sz)
 					gtx.Constraints.Max = gtx.Constraints.Min
-					return material.Clickable(gtx, delBtn, func(gtx layout.Context) layout.Dimensions {
+					handClickable(gtx, delBtn, func(gtx layout.Context) layout.Dimensions {
 						bg := theme.BgField
-						if delBtn.Hovered() {
+						if delBtn.Hovered() || armed {
 							bg = theme.Danger
 						}
 						paint.FillShape(gtx.Ops, bg, clip.Rect{Max: gtx.Constraints.Min}.Op())
@@ -2372,21 +2732,25 @@ func themeTileFixedCustom(th *material.Theme, btn *widget.Clickable, delBtn *wid
 							gtx.Constraints.Min = image.Pt(isz, isz)
 							gtx.Constraints.Max = gtx.Constraints.Min
 							col := theme.FgMuted
-							if delBtn.Hovered() {
+							if delBtn.Hovered() || armed {
 								col = theme.DangerFg
+							}
+							if armed {
+								return widgets.IconCheck.Layout(gtx, col)
 							}
 							return widgets.IconClose.Layout(gtx, col)
 						})
 					})
-				})
+				}
+				return layout.Dimensions{Size: image.Pt(left+sz, margin+sz)}
 			}),
 		)
 	}
 }
 
-func themeTileFixed(th *material.Theme, btn *widget.Clickable, def theme.Def, active bool, tileW, tileH int) layout.Widget {
+func themeTileFixed(th *material.Theme, btn, inner *widget.Clickable, def theme.Def, active bool, tileW, tileH int) layout.Widget {
 	return func(gtx layout.Context) layout.Dimensions {
-		return material.Clickable(gtx, btn, func(gtx layout.Context) layout.Dimensions {
+		return handClickable(gtx, btn, func(gtx layout.Context) layout.Dimensions {
 			size := image.Pt(tileW, tileH)
 			gtx.Constraints.Min = size
 			gtx.Constraints.Max = size
@@ -2395,7 +2759,7 @@ func themeTileFixed(th *material.Theme, btn *widget.Clickable, def theme.Def, ac
 			if active {
 				borderC = theme.Accent
 				borderW = gtx.Dp(unit.Dp(2))
-			} else if btn.Hovered() {
+			} else if btn.Hovered() || (inner != nil && inner.Hovered()) {
 				borderC = theme.BorderLight
 			}
 			p := def.Palette

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"rete/internal/persist"
@@ -120,6 +121,22 @@ type Node struct {
 	bodyScrollPending bool
 	hitTag            bool
 	warnRect          image.Rectangle
+	chipW             int
+	chipH             int
+	chipTxt           image.Rectangle
+	chipOff           bool
+	usedKey           uint64
+	usedOK            bool
+	used              []string
+	nameRev           uint64
+	nameOK            bool
+	nameKind          NodeKind
+	nameTxt           string
+	sumKey            uint64
+	sumOK             bool
+	sumKind           NodeKind
+	sumMethod         string
+	sumTxt            string
 	CountEd           widget.Editor
 	DelayEd           widget.Editor
 	VarNameEd         widget.Editor
@@ -186,14 +203,60 @@ func NewNode(kind NodeKind, x, y float32) *Node {
 }
 
 func (n *Node) DisplayName() string {
-	name := strings.TrimSpace(n.NameEd.Text())
-	if name == "" {
-		return n.Kind.Title()
+	if rev := n.NameEd.Revision(); !n.nameOK || rev != n.nameRev || n.nameKind != n.Kind {
+		name := strings.TrimSpace(n.NameEd.Text())
+		if name == "" {
+			name = n.Kind.Title()
+		}
+		n.nameTxt, n.nameRev, n.nameKind, n.nameOK = name, rev, n.Kind, true
 	}
-	return name
+	return n.nameTxt
+}
+
+func (n *Node) placeholders() []string {
+	var eds [8]*widget.Editor
+	var list []*widget.Editor
+	switch n.Kind {
+	case KindRequest, KindWSRequest, KindGQLRequest, KindWSSend:
+		eds = [8]*widget.Editor{&n.URLEd, &n.HeadersEd, &n.BodyEd, &n.CookiesEd, &n.AuthTokenEd, &n.AuthUserEd, &n.AuthPassEd, &n.VarsEd}
+		list = eds[:]
+	case KindSetVar:
+		eds[0] = &n.VarValueEd
+		list = eds[:1]
+	default:
+		return nil
+	}
+	key := uint64(n.Kind)
+	for _, e := range list {
+		key += e.Revision() << 8
+	}
+	if n.usedOK && n.usedKey == key {
+		return n.used
+	}
+	found := map[string]bool{}
+	for _, e := range list {
+		collectPlaceholders(e.Text(), found)
+	}
+	n.used = n.used[:0]
+	for name := range found {
+		n.used = append(n.used, name)
+	}
+	sort.Strings(n.used)
+	n.usedKey, n.usedOK = key, true
+	return n.used
 }
 
 func (n *Node) Summary() string {
+	key := n.URLEd.Revision() + n.BodyEd.Revision() + n.LoopSrcEd.Revision() + n.CountEd.Revision() +
+		n.DelayEd.Revision() + n.VarNameEd.Revision() + n.VarValueEd.Revision()
+	if !n.sumOK || key != n.sumKey || n.sumKind != n.Kind || n.sumMethod != n.Method {
+		n.sumTxt = n.summaryText()
+		n.sumKey, n.sumKind, n.sumMethod, n.sumOK = key, n.Kind, n.Method, true
+	}
+	return n.sumTxt
+}
+
+func (n *Node) summaryText() string {
 	switch n.Kind {
 	case KindStart:
 		return "entry point"
@@ -285,6 +348,8 @@ func (n *Node) CanvasBodyEditor() *widget.Editor {
 
 func (n *Node) canvasBodyEditor() (*widget.Editor, string) {
 	src, hint := n.bodySource()
+	n.canvasEd.SingleLine = src.SingleLine
+	n.canvasEd.Submit = src.SingleLine
 	n.syncCanvasEditor(src)
 	return &n.canvasEd, hint
 }
@@ -432,6 +497,9 @@ type Edge struct {
 	Op      string
 	CountEd widget.Editor
 	Val2Ed  widget.Editor
+
+	pill    image.Rectangle
+	pillTxt image.Rectangle
 }
 
 func NewEdge(from, to string) *Edge {
@@ -763,16 +831,48 @@ func ChangeSeq() int64 {
 	return changeSeq.Load()
 }
 
+var (
+	saveMu  sync.Mutex
+	saveGen = map[string]uint64{}
+	saveWG  sync.WaitGroup
+)
+
+func scenarioPath(id string) string {
+	return filepath.Join(persist.FlowsDir(), id+".json")
+}
+
+func scenarioFileState(id string) (exists, gone bool) {
+	_, err := os.Stat(scenarioPath(id))
+	return err == nil, errors.Is(err, os.ErrNotExist)
+}
+
 func (s *Scenario) Save() error {
-	data, err := json.MarshalIndent(s.toDTO(), "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := persist.AtomicWriteFile(filepath.Join(persist.FlowsDir(), s.ID+".json"), data); err != nil {
-		return err
-	}
-	changeSeq.Add(1)
-	return nil
+	return writeScenarioDTO(s.toDTO())
+}
+
+func saveScenarioAsync(dto scenarioDTO, done func(error)) {
+	path := scenarioPath(dto.ID)
+	saveMu.Lock()
+	saveGen[dto.ID]++
+	gen := saveGen[dto.ID]
+	saveMu.Unlock()
+	saveWG.Add(1)
+	go func() {
+		defer saveWG.Done()
+		data, err := json.MarshalIndent(dto, "", "  ")
+		if err == nil {
+			saveMu.Lock()
+			if saveGen[dto.ID] == gen {
+				if err = persist.AtomicWriteFile(path, data); err == nil {
+					changeSeq.Add(1)
+				}
+			}
+			saveMu.Unlock()
+		}
+		if done != nil {
+			done(err)
+		}
+	}()
 }
 
 func readScenarioDTO(id string) (scenarioDTO, error) {
@@ -790,7 +890,10 @@ func writeScenarioDTO(dto scenarioDTO) error {
 	if err != nil {
 		return err
 	}
-	if err := persist.AtomicWriteFile(filepath.Join(persist.FlowsDir(), dto.ID+".json"), data); err != nil {
+	saveMu.Lock()
+	defer saveMu.Unlock()
+	saveGen[dto.ID]++
+	if err := persist.AtomicWriteFile(scenarioPath(dto.ID), data); err != nil {
 		return err
 	}
 	changeSeq.Add(1)
@@ -807,6 +910,9 @@ func RenameScenario(id, name string) error {
 }
 
 func DuplicateScenario(id string) (string, error) {
+	if ed := openEditor; ed != nil && ed.Scenario != nil && ed.Scenario.ID == id {
+		ed.FlushView()
+	}
 	dto, err := readScenarioDTO(id)
 	if err != nil {
 		return "", err
@@ -819,7 +925,83 @@ func DuplicateScenario(id string) (string, error) {
 	if err := writeScenarioDTO(dto); err != nil {
 		return "", err
 	}
+	insertScenarioAfter(id, dto.ID)
+	changeSeq.Add(1)
 	return dto.ID, nil
+}
+
+func insertScenarioAfter(afterID, id string) {
+	ListScenarios()
+	order := readScenarioOrder()
+	kept := order[:0:0]
+	for _, o := range order {
+		if o != id {
+			kept = append(kept, o)
+		}
+	}
+	at := len(kept)
+	for i, o := range kept {
+		if o == afterID {
+			at = i + 1
+			break
+		}
+	}
+	kept = append(kept[:at:at], append([]string{id}, kept[at:]...)...)
+	_ = writeScenarioOrder(kept)
+}
+
+var (
+	goneMu        sync.Mutex
+	goneNeighbour = map[string]string{}
+)
+
+func rememberNeighbour(id string) {
+	var ids []string
+	for _, inf := range ListScenarios() {
+		if !inf.Separator {
+			ids = append(ids, inf.ID)
+		}
+	}
+	for i, o := range ids {
+		if o != id {
+			continue
+		}
+		n := ""
+		if i+1 < len(ids) {
+			n = ids[i+1]
+		} else if i > 0 {
+			n = ids[i-1]
+		}
+		goneMu.Lock()
+		if len(goneNeighbour) > 256 {
+			goneNeighbour = map[string]string{}
+		}
+		goneNeighbour[id] = n
+		goneMu.Unlock()
+		return
+	}
+}
+
+func takeNeighbour(id string) string {
+	goneMu.Lock()
+	defer goneMu.Unlock()
+	n := goneNeighbour[id]
+	delete(goneNeighbour, id)
+	return n
+}
+
+const lastOpenFile = "last_open"
+
+func readLastOpen() string {
+	data, err := os.ReadFile(filepath.Join(persist.FlowsDir(), lastOpenFile))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(data))
+}
+
+func writeLastOpen(id string) {
+	_ = persist.AtomicWriteFile(filepath.Join(persist.FlowsDir(), lastOpenFile), []byte(id))
 }
 
 func ImportScenario(data []byte) (string, error) {
@@ -893,6 +1075,43 @@ type ScenarioInfo struct {
 	Name      string
 	Separator bool
 	mod       int64
+}
+
+type scenarioMeta struct {
+	mod  int64
+	size int64
+	id   string
+	name string
+}
+
+var (
+	listMu       sync.Mutex
+	listCacheDir string
+	listCache    = map[string]scenarioMeta{}
+)
+
+func scenarioMetaFor(dir string, ent os.DirEntry) scenarioMeta {
+	meta := scenarioMeta{mod: -1, size: -1}
+	if info, err := ent.Info(); err == nil {
+		meta.mod = info.ModTime().UnixNano()
+		meta.size = info.Size()
+		if c, ok := listCache[ent.Name()]; ok && c.mod == meta.mod && c.size == meta.size {
+			return c
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(dir, ent.Name()))
+	if err != nil {
+		return meta
+	}
+	var head struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(data, &head); err == nil {
+		meta.id = head.ID
+		meta.name = head.Name
+	}
+	return meta
 }
 
 const scenarioOrderFile = "order.json"
@@ -991,26 +1210,39 @@ func ListScenarios() []ScenarioInfo {
 		return nil
 	}
 	var out []ScenarioInfo
+	listMu.Lock()
+	if listCacheDir != dir {
+		listCacheDir = dir
+		listCache = map[string]scenarioMeta{}
+	}
+	seen := make(map[string]bool, len(entries))
 	for _, ent := range entries {
 		if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".json") || ent.Name() == scenarioOrderFile {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(dir, ent.Name()))
-		if err != nil {
+		meta := scenarioMetaFor(dir, ent)
+		if meta.mod >= 0 {
+			listCache[ent.Name()] = meta
+			seen[ent.Name()] = true
+		}
+		if meta.id == "" {
 			continue
 		}
-		var dto scenarioDTO
-		if err := json.Unmarshal(data, &dto); err != nil || dto.ID == "" {
-			continue
+		mod := meta.mod
+		if mod < 0 {
+			mod = 0
 		}
-		var mod int64
-		if info, err := ent.Info(); err == nil {
-			mod = info.ModTime().UnixNano()
-		}
-		out = append(out, ScenarioInfo{ID: dto.ID, Name: dto.Name, mod: mod})
+		out = append(out, ScenarioInfo{ID: meta.id, Name: meta.name, mod: mod})
 	}
-	rank := make(map[string]int)
-	for i, id := range readScenarioOrder() {
+	for name := range listCache {
+		if !seen[name] {
+			delete(listCache, name)
+		}
+	}
+	listMu.Unlock()
+	order := readScenarioOrder()
+	rank := make(map[string]int, len(order))
+	for i, id := range order {
 		if _, dup := rank[id]; dup {
 			continue
 		}
@@ -1019,17 +1251,28 @@ func ListScenarios() []ScenarioInfo {
 			out = append(out, ScenarioInfo{ID: id, Separator: true})
 		}
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		ri, oki := rank[out[i].ID]
-		rj, okj := rank[out[j].ID]
-		if oki != okj {
-			return !oki
+	var fresh []ScenarioInfo
+	for _, inf := range out {
+		if _, ok := rank[inf.ID]; !ok {
+			fresh = append(fresh, inf)
 		}
-		if oki {
-			return ri < rj
+	}
+	if len(fresh) > 0 {
+		sort.SliceStable(fresh, func(i, j int) bool { return fresh[i].mod > fresh[j].mod })
+		merged := make([]string, 0, len(fresh)+len(order))
+		for _, inf := range fresh {
+			merged = append(merged, inf.ID)
 		}
-		return out[i].mod > out[j].mod
-	})
+		merged = append(merged, order...)
+		_ = writeScenarioOrder(merged)
+		rank = make(map[string]int, len(merged))
+		for i, id := range merged {
+			if _, dup := rank[id]; !dup {
+				rank[id] = i
+			}
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return rank[out[i].ID] < rank[out[j].ID] })
 	return out
 }
 
@@ -1051,7 +1294,12 @@ func DeleteScenario(id string) error {
 		changeSeq.Add(1)
 		return nil
 	}
-	if err := os.Remove(filepath.Join(persist.FlowsDir(), id+".json")); err != nil {
+	rememberNeighbour(id)
+	saveMu.Lock()
+	saveGen[id]++
+	err := os.Remove(scenarioPath(id))
+	saveMu.Unlock()
+	if err != nil {
 		return err
 	}
 	dropFromScenarioOrder(id)
@@ -1144,31 +1392,32 @@ func LoadLatest() *Scenario {
 	if err != nil {
 		return NewScenario()
 	}
-	var bestPath string
-	var bestMod int64
+	type candidate struct {
+		path string
+		mod  int64
+	}
+	var cands []candidate
 	for _, ent := range entries {
-		if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".json") {
+		if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".json") || ent.Name() == scenarioOrderFile {
 			continue
 		}
 		info, err := ent.Info()
 		if err != nil {
 			continue
 		}
-		if mod := info.ModTime().UnixNano(); bestPath == "" || mod > bestMod {
-			bestPath = filepath.Join(dir, ent.Name())
-			bestMod = mod
+		cands = append(cands, candidate{filepath.Join(dir, ent.Name()), info.ModTime().UnixNano()})
+	}
+	sort.SliceStable(cands, func(i, j int) bool { return cands[i].mod > cands[j].mod })
+	for _, c := range cands {
+		data, err := os.ReadFile(c.path)
+		if err != nil {
+			continue
 		}
+		var dto scenarioDTO
+		if err := json.Unmarshal(data, &dto); err != nil || dto.ID == "" {
+			continue
+		}
+		return scenarioFromDTO(dto)
 	}
-	if bestPath == "" {
-		return NewScenario()
-	}
-	data, err := os.ReadFile(bestPath)
-	if err != nil {
-		return NewScenario()
-	}
-	var dto scenarioDTO
-	if err := json.Unmarshal(data, &dto); err != nil {
-		return NewScenario()
-	}
-	return scenarioFromDTO(dto)
+	return NewScenario()
 }

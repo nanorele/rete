@@ -741,7 +741,7 @@ func easyjsonBd887cf1DecodeReteInternalPersist2(in *jlexer.Lexer, out *TabState)
 				in.Delim('[')
 				if out.Headers == nil {
 					if !in.IsDelim(']') {
-						out.Headers = make([]HeaderState, 0, 2)
+						out.Headers = make([]HeaderState, 0, 1)
 					} else {
 						out.Headers = []HeaderState{}
 					}
@@ -881,7 +881,7 @@ func easyjsonBd887cf1DecodeReteInternalPersist2(in *jlexer.Lexer, out *TabState)
 				in.Delim('[')
 				if out.FormParts == nil {
 					if !in.IsDelim(']') {
-						out.FormParts = make([]FormPartState, 0, 1)
+						out.FormParts = make([]FormPartState, 0, 0)
 					} else {
 						out.FormParts = []FormPartState{}
 					}
@@ -908,7 +908,7 @@ func easyjsonBd887cf1DecodeReteInternalPersist2(in *jlexer.Lexer, out *TabState)
 				in.Delim('[')
 				if out.URLEncoded == nil {
 					if !in.IsDelim(']') {
-						out.URLEncoded = make([]HeaderState, 0, 2)
+						out.URLEncoded = make([]HeaderState, 0, 1)
 					} else {
 						out.URLEncoded = []HeaderState{}
 					}
@@ -955,7 +955,7 @@ func easyjsonBd887cf1DecodeReteInternalPersist2(in *jlexer.Lexer, out *TabState)
 				in.Delim('[')
 				if out.Cookies == nil {
 					if !in.IsDelim(']') {
-						out.Cookies = make([]HeaderState, 0, 2)
+						out.Cookies = make([]HeaderState, 0, 1)
 					} else {
 						out.Cookies = []HeaderState{}
 					}
@@ -970,6 +970,33 @@ func easyjsonBd887cf1DecodeReteInternalPersist2(in *jlexer.Lexer, out *TabState)
 						(v13).UnmarshalEasyJSON(in)
 					}
 					out.Cookies = append(out.Cookies, v13)
+					in.WantComma()
+				}
+				in.Delim(']')
+			}
+		case "suppressed_auto":
+			if in.IsNull() {
+				in.Skip()
+				out.SuppressedAuto = nil
+			} else {
+				in.Delim('[')
+				if out.SuppressedAuto == nil {
+					if !in.IsDelim(']') {
+						out.SuppressedAuto = make([]string, 0, 4)
+					} else {
+						out.SuppressedAuto = []string{}
+					}
+				} else {
+					out.SuppressedAuto = (out.SuppressedAuto)[:0]
+				}
+				for !in.IsDelim(']') {
+					var v14 string
+					if in.IsNull() {
+						in.Skip()
+					} else {
+						v14 = string(in.String())
+					}
+					out.SuppressedAuto = append(out.SuppressedAuto, v14)
 					in.WantComma()
 				}
 				in.Delim(']')
@@ -1042,7 +1069,7 @@ func easyjsonBd887cf1DecodeReteInternalPersist2(in *jlexer.Lexer, out *TabState)
 					in.Delim('[')
 					if out.Headers == nil {
 						if !in.IsDelim(']') {
-							out.Headers = make([]HeaderState, 0, 2)
+							out.Headers = make([]HeaderState, 0, 1)
 						} else {
 							out.Headers = []HeaderState{}
 						}
@@ -1050,13 +1077,13 @@ func easyjsonBd887cf1DecodeReteInternalPersist2(in *jlexer.Lexer, out *TabState)
 						out.Headers = (out.Headers)[:0]
 					}
 					for !in.IsDelim(']') {
-						var v14 HeaderState
+						var v15 HeaderState
 						if in.IsNull() {
 							in.Skip()
 						} else {
-							(v14).UnmarshalEasyJSON(in)
+							(v15).UnmarshalEasyJSON(in)
 						}
-						out.Headers = append(out.Headers, v14)
+						out.Headers = append(out.Headers, v15)
 						in.WantComma()
 					}
 					in.Delim(']')
@@ -1157,13 +1184,13 @@ func easyjsonBd887cf1DecodeReteInternalPersist2(in *jlexer.Lexer, out *TabState)
 						out.NodePath = (out.NodePath)[:0]
 					}
 					for !in.IsDelim(']') {
-						var v15 int
+						var v16 int
 						if in.IsNull() {
 							in.Skip()
 						} else {
-							v15 = int(in.Int())
+							v16 = int(in.Int())
 						}
-						out.NodePath = append(out.NodePath, v15)
+						out.NodePath = append(out.NodePath, v16)
 						in.WantComma()
 					}
 					in.Delim(']')
@@ -1182,7 +1209,7 @@ func easyjsonBd887cf1DecodeReteInternalPersist2(in *jlexer.Lexer, out *TabState)
 					in.Delim('[')
 					if out.FormParts == nil {
 						if !in.IsDelim(']') {
-							out.FormParts = make([]FormPartState, 0, 1)
+							out.FormParts = make([]FormPartState, 0, 0)
 						} else {
 							out.FormParts = []FormPartState{}
 						}
@@ -1190,13 +1217,13 @@ func easyjsonBd887cf1DecodeReteInternalPersist2(in *jlexer.Lexer, out *TabState)
 						out.FormParts = (out.FormParts)[:0]
 					}
 					for !in.IsDelim(']') {
-						var v16 FormPartState
+						var v17 FormPartState
 						if in.IsNull() {
 							in.Skip()
 						} else {
-							(v16).UnmarshalEasyJSON(in)
+							(v17).UnmarshalEasyJSON(in)
 						}
-						out.FormParts = append(out.FormParts, v16)
+						out.FormParts = append(out.FormParts, v17)
 						in.WantComma()
 					}
 					in.Delim(']')
@@ -1209,7 +1236,7 @@ func easyjsonBd887cf1DecodeReteInternalPersist2(in *jlexer.Lexer, out *TabState)
 					in.Delim('[')
 					if out.URLEncoded == nil {
 						if !in.IsDelim(']') {
-							out.URLEncoded = make([]HeaderState, 0, 2)
+							out.URLEncoded = make([]HeaderState, 0, 1)
 						} else {
 							out.URLEncoded = []HeaderState{}
 						}
@@ -1217,13 +1244,13 @@ func easyjsonBd887cf1DecodeReteInternalPersist2(in *jlexer.Lexer, out *TabState)
 						out.URLEncoded = (out.URLEncoded)[:0]
 					}
 					for !in.IsDelim(']') {
-						var v17 HeaderState
+						var v18 HeaderState
 						if in.IsNull() {
 							in.Skip()
 						} else {
-							(v17).UnmarshalEasyJSON(in)
+							(v18).UnmarshalEasyJSON(in)
 						}
-						out.URLEncoded = append(out.URLEncoded, v17)
+						out.URLEncoded = append(out.URLEncoded, v18)
 						in.WantComma()
 					}
 					in.Delim(']')
@@ -1256,7 +1283,7 @@ func easyjsonBd887cf1DecodeReteInternalPersist2(in *jlexer.Lexer, out *TabState)
 					in.Delim('[')
 					if out.Cookies == nil {
 						if !in.IsDelim(']') {
-							out.Cookies = make([]HeaderState, 0, 2)
+							out.Cookies = make([]HeaderState, 0, 1)
 						} else {
 							out.Cookies = []HeaderState{}
 						}
@@ -1264,13 +1291,40 @@ func easyjsonBd887cf1DecodeReteInternalPersist2(in *jlexer.Lexer, out *TabState)
 						out.Cookies = (out.Cookies)[:0]
 					}
 					for !in.IsDelim(']') {
-						var v18 HeaderState
+						var v19 HeaderState
 						if in.IsNull() {
 							in.Skip()
 						} else {
-							(v18).UnmarshalEasyJSON(in)
+							(v19).UnmarshalEasyJSON(in)
 						}
-						out.Cookies = append(out.Cookies, v18)
+						out.Cookies = append(out.Cookies, v19)
+						in.WantComma()
+					}
+					in.Delim(']')
+				}
+			case "suppressed_auto":
+				if in.IsNull() {
+					in.Skip()
+					out.SuppressedAuto = nil
+				} else {
+					in.Delim('[')
+					if out.SuppressedAuto == nil {
+						if !in.IsDelim(']') {
+							out.SuppressedAuto = make([]string, 0, 4)
+						} else {
+							out.SuppressedAuto = []string{}
+						}
+					} else {
+						out.SuppressedAuto = (out.SuppressedAuto)[:0]
+					}
+					for !in.IsDelim(']') {
+						var v20 string
+						if in.IsNull() {
+							in.Skip()
+						} else {
+							v20 = string(in.String())
+						}
+						out.SuppressedAuto = append(out.SuppressedAuto, v20)
 						in.WantComma()
 					}
 					in.Delim(']')
@@ -1356,11 +1410,11 @@ func easyjsonBd887cf1EncodeReteInternalPersist2(out *jwriter.Writer, in TabState
 			out.RawString("null")
 		} else {
 			out.RawByte('[')
-			for v19, v20 := range in.Headers {
-				if v19 > 0 {
+			for v21, v22 := range in.Headers {
+				if v21 > 0 {
 					out.RawByte(',')
 				}
-				(v20).MarshalEasyJSON(out)
+				(v22).MarshalEasyJSON(out)
 			}
 			out.RawByte(']')
 		}
@@ -1430,11 +1484,11 @@ func easyjsonBd887cf1EncodeReteInternalPersist2(out *jwriter.Writer, in TabState
 		out.RawString(prefix)
 		{
 			out.RawByte('[')
-			for v21, v22 := range in.NodePath {
-				if v21 > 0 {
+			for v23, v24 := range in.NodePath {
+				if v23 > 0 {
 					out.RawByte(',')
 				}
-				out.Int(int(v22))
+				out.Int(int(v24))
 			}
 			out.RawByte(']')
 		}
@@ -1449,11 +1503,11 @@ func easyjsonBd887cf1EncodeReteInternalPersist2(out *jwriter.Writer, in TabState
 		out.RawString(prefix)
 		{
 			out.RawByte('[')
-			for v23, v24 := range in.FormParts {
-				if v23 > 0 {
+			for v25, v26 := range in.FormParts {
+				if v25 > 0 {
 					out.RawByte(',')
 				}
-				(v24).MarshalEasyJSON(out)
+				(v26).MarshalEasyJSON(out)
 			}
 			out.RawByte(']')
 		}
@@ -1463,11 +1517,11 @@ func easyjsonBd887cf1EncodeReteInternalPersist2(out *jwriter.Writer, in TabState
 		out.RawString(prefix)
 		{
 			out.RawByte('[')
-			for v25, v26 := range in.URLEncoded {
-				if v25 > 0 {
+			for v27, v28 := range in.URLEncoded {
+				if v27 > 0 {
 					out.RawByte(',')
 				}
-				(v26).MarshalEasyJSON(out)
+				(v28).MarshalEasyJSON(out)
 			}
 			out.RawByte(']')
 		}
@@ -1487,11 +1541,25 @@ func easyjsonBd887cf1EncodeReteInternalPersist2(out *jwriter.Writer, in TabState
 		out.RawString(prefix)
 		{
 			out.RawByte('[')
-			for v27, v28 := range in.Cookies {
-				if v27 > 0 {
+			for v29, v30 := range in.Cookies {
+				if v29 > 0 {
 					out.RawByte(',')
 				}
-				(v28).MarshalEasyJSON(out)
+				(v30).MarshalEasyJSON(out)
+			}
+			out.RawByte(']')
+		}
+	}
+	if len(in.SuppressedAuto) != 0 {
+		const prefix string = ",\"suppressed_auto\":"
+		out.RawString(prefix)
+		{
+			out.RawByte('[')
+			for v31, v32 := range in.SuppressedAuto {
+				if v31 > 0 {
+					out.RawByte(',')
+				}
+				out.String(string(v32))
 			}
 			out.RawByte(']')
 		}
@@ -1558,6 +1626,12 @@ func easyjsonBd887cf1DecodeReteInternalPersist3(in *jlexer.Lexer, out *HeaderSta
 			} else {
 				out.Value = string(in.String())
 			}
+		case "disabled":
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.Disabled = bool(in.Bool())
+			}
 		default:
 			switch strings.ToLower(key) {
 			case "key":
@@ -1571,6 +1645,12 @@ func easyjsonBd887cf1DecodeReteInternalPersist3(in *jlexer.Lexer, out *HeaderSta
 					in.Skip()
 				} else {
 					out.Value = string(in.String())
+				}
+			case "disabled":
+				if in.IsNull() {
+					in.Skip()
+				} else {
+					out.Disabled = bool(in.Bool())
 				}
 			default:
 				in.SkipRecursive()
@@ -1596,6 +1676,11 @@ func easyjsonBd887cf1EncodeReteInternalPersist3(out *jwriter.Writer, in HeaderSt
 		const prefix string = ",\"value\":"
 		out.RawString(prefix)
 		out.String(string(in.Value))
+	}
+	if in.Disabled {
+		const prefix string = ",\"disabled\":"
+		out.RawString(prefix)
+		out.Bool(bool(in.Disabled))
 	}
 	out.RawByte('}')
 }
@@ -1780,6 +1865,12 @@ func easyjsonBd887cf1DecodeReteInternalPersist5(in *jlexer.Lexer, out *FormPartS
 			} else {
 				out.FilePath = string(in.String())
 			}
+		case "disabled":
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.Disabled = bool(in.Bool())
+			}
 		default:
 			switch strings.ToLower(key) {
 			case "key":
@@ -1805,6 +1896,12 @@ func easyjsonBd887cf1DecodeReteInternalPersist5(in *jlexer.Lexer, out *FormPartS
 					in.Skip()
 				} else {
 					out.FilePath = string(in.String())
+				}
+			case "disabled":
+				if in.IsNull() {
+					in.Skip()
+				} else {
+					out.Disabled = bool(in.Bool())
 				}
 			default:
 				in.SkipRecursive()
@@ -1840,6 +1937,11 @@ func easyjsonBd887cf1EncodeReteInternalPersist5(out *jwriter.Writer, in FormPart
 		const prefix string = ",\"file_path\":"
 		out.RawString(prefix)
 		out.String(string(in.FilePath))
+	}
+	if in.Disabled {
+		const prefix string = ",\"disabled\":"
+		out.RawString(prefix)
+		out.Bool(bool(in.Disabled))
 	}
 	out.RawByte('}')
 }
@@ -2038,13 +2140,13 @@ func easyjsonBd887cf1DecodeReteInternalPersist7(in *jlexer.Lexer, out *AppState)
 					out.Tabs = (out.Tabs)[:0]
 				}
 				for !in.IsDelim(']') {
-					var v29 TabState
+					var v33 TabState
 					if in.IsNull() {
 						in.Skip()
 					} else {
-						(v29).UnmarshalEasyJSON(in)
+						(v33).UnmarshalEasyJSON(in)
 					}
-					out.Tabs = append(out.Tabs, v29)
+					out.Tabs = append(out.Tabs, v33)
 					in.WantComma()
 				}
 				in.Delim(']')
@@ -2103,13 +2205,13 @@ func easyjsonBd887cf1DecodeReteInternalPersist7(in *jlexer.Lexer, out *AppState)
 					out.EnvIDsOrder = (out.EnvIDsOrder)[:0]
 				}
 				for !in.IsDelim(']') {
-					var v30 string
+					var v34 string
 					if in.IsNull() {
 						in.Skip()
 					} else {
-						v30 = string(in.String())
+						v34 = string(in.String())
 					}
-					out.EnvIDsOrder = append(out.EnvIDsOrder, v30)
+					out.EnvIDsOrder = append(out.EnvIDsOrder, v34)
 					in.WantComma()
 				}
 				in.Delim(']')
@@ -2130,13 +2232,13 @@ func easyjsonBd887cf1DecodeReteInternalPersist7(in *jlexer.Lexer, out *AppState)
 					out.CollectionIDsOrder = (out.CollectionIDsOrder)[:0]
 				}
 				for !in.IsDelim(']') {
-					var v31 string
+					var v35 string
 					if in.IsNull() {
 						in.Skip()
 					} else {
-						v31 = string(in.String())
+						v35 = string(in.String())
 					}
-					out.CollectionIDsOrder = append(out.CollectionIDsOrder, v31)
+					out.CollectionIDsOrder = append(out.CollectionIDsOrder, v35)
 					in.WantComma()
 				}
 				in.Delim(']')
@@ -2166,55 +2268,55 @@ func easyjsonBd887cf1DecodeReteInternalPersist7(in *jlexer.Lexer, out *AppState)
 				for !in.IsDelim('}') {
 					key := string(in.String())
 					in.WantColon()
-					var v32 [][]int
+					var v36 [][]int
 					if in.IsNull() {
 						in.Skip()
-						v32 = nil
+						v36 = nil
 					} else {
 						in.Delim('[')
-						if v32 == nil {
+						if v36 == nil {
 							if !in.IsDelim(']') {
-								v32 = make([][]int, 0, 2)
+								v36 = make([][]int, 0, 2)
 							} else {
-								v32 = [][]int{}
+								v36 = [][]int{}
 							}
 						} else {
-							v32 = (v32)[:0]
+							v36 = (v36)[:0]
 						}
 						for !in.IsDelim(']') {
-							var v33 []int
+							var v37 []int
 							if in.IsNull() {
 								in.Skip()
-								v33 = nil
+								v37 = nil
 							} else {
 								in.Delim('[')
-								if v33 == nil {
+								if v37 == nil {
 									if !in.IsDelim(']') {
-										v33 = make([]int, 0, 8)
+										v37 = make([]int, 0, 8)
 									} else {
-										v33 = []int{}
+										v37 = []int{}
 									}
 								} else {
-									v33 = (v33)[:0]
+									v37 = (v37)[:0]
 								}
 								for !in.IsDelim(']') {
-									var v34 int
+									var v38 int
 									if in.IsNull() {
 										in.Skip()
 									} else {
-										v34 = int(in.Int())
+										v38 = int(in.Int())
 									}
-									v33 = append(v33, v34)
+									v37 = append(v37, v38)
 									in.WantComma()
 								}
 								in.Delim(']')
 							}
-							v32 = append(v32, v33)
+							v36 = append(v36, v37)
 							in.WantComma()
 						}
 						in.Delim(']')
 					}
-					(out.CollectionExpanded)[key] = v32
+					(out.CollectionExpanded)[key] = v36
 					in.WantComma()
 				}
 				in.Delim('}')
@@ -2325,13 +2427,13 @@ func easyjsonBd887cf1DecodeReteInternalPersist7(in *jlexer.Lexer, out *AppState)
 						out.Tabs = (out.Tabs)[:0]
 					}
 					for !in.IsDelim(']') {
-						var v35 TabState
+						var v39 TabState
 						if in.IsNull() {
 							in.Skip()
 						} else {
-							(v35).UnmarshalEasyJSON(in)
+							(v39).UnmarshalEasyJSON(in)
 						}
-						out.Tabs = append(out.Tabs, v35)
+						out.Tabs = append(out.Tabs, v39)
 						in.WantComma()
 					}
 					in.Delim(']')
@@ -2390,13 +2492,13 @@ func easyjsonBd887cf1DecodeReteInternalPersist7(in *jlexer.Lexer, out *AppState)
 						out.EnvIDsOrder = (out.EnvIDsOrder)[:0]
 					}
 					for !in.IsDelim(']') {
-						var v36 string
+						var v40 string
 						if in.IsNull() {
 							in.Skip()
 						} else {
-							v36 = string(in.String())
+							v40 = string(in.String())
 						}
-						out.EnvIDsOrder = append(out.EnvIDsOrder, v36)
+						out.EnvIDsOrder = append(out.EnvIDsOrder, v40)
 						in.WantComma()
 					}
 					in.Delim(']')
@@ -2417,13 +2519,13 @@ func easyjsonBd887cf1DecodeReteInternalPersist7(in *jlexer.Lexer, out *AppState)
 						out.CollectionIDsOrder = (out.CollectionIDsOrder)[:0]
 					}
 					for !in.IsDelim(']') {
-						var v37 string
+						var v41 string
 						if in.IsNull() {
 							in.Skip()
 						} else {
-							v37 = string(in.String())
+							v41 = string(in.String())
 						}
-						out.CollectionIDsOrder = append(out.CollectionIDsOrder, v37)
+						out.CollectionIDsOrder = append(out.CollectionIDsOrder, v41)
 						in.WantComma()
 					}
 					in.Delim(']')
@@ -2453,55 +2555,55 @@ func easyjsonBd887cf1DecodeReteInternalPersist7(in *jlexer.Lexer, out *AppState)
 					for !in.IsDelim('}') {
 						key := string(in.String())
 						in.WantColon()
-						var v38 [][]int
+						var v42 [][]int
 						if in.IsNull() {
 							in.Skip()
-							v38 = nil
+							v42 = nil
 						} else {
 							in.Delim('[')
-							if v38 == nil {
+							if v42 == nil {
 								if !in.IsDelim(']') {
-									v38 = make([][]int, 0, 2)
+									v42 = make([][]int, 0, 2)
 								} else {
-									v38 = [][]int{}
+									v42 = [][]int{}
 								}
 							} else {
-								v38 = (v38)[:0]
+								v42 = (v42)[:0]
 							}
 							for !in.IsDelim(']') {
-								var v39 []int
+								var v43 []int
 								if in.IsNull() {
 									in.Skip()
-									v39 = nil
+									v43 = nil
 								} else {
 									in.Delim('[')
-									if v39 == nil {
+									if v43 == nil {
 										if !in.IsDelim(']') {
-											v39 = make([]int, 0, 8)
+											v43 = make([]int, 0, 8)
 										} else {
-											v39 = []int{}
+											v43 = []int{}
 										}
 									} else {
-										v39 = (v39)[:0]
+										v43 = (v43)[:0]
 									}
 									for !in.IsDelim(']') {
-										var v40 int
+										var v44 int
 										if in.IsNull() {
 											in.Skip()
 										} else {
-											v40 = int(in.Int())
+											v44 = int(in.Int())
 										}
-										v39 = append(v39, v40)
+										v43 = append(v43, v44)
 										in.WantComma()
 									}
 									in.Delim(']')
 								}
-								v38 = append(v38, v39)
+								v42 = append(v42, v43)
 								in.WantComma()
 							}
 							in.Delim(']')
 						}
-						(out.CollectionExpanded)[key] = v38
+						(out.CollectionExpanded)[key] = v42
 						in.WantComma()
 					}
 					in.Delim('}')
@@ -2616,11 +2718,11 @@ func easyjsonBd887cf1EncodeReteInternalPersist7(out *jwriter.Writer, in AppState
 			out.RawString("null")
 		} else {
 			out.RawByte('[')
-			for v41, v42 := range in.Tabs {
-				if v41 > 0 {
+			for v45, v46 := range in.Tabs {
+				if v45 > 0 {
 					out.RawByte(',')
 				}
-				(v42).MarshalEasyJSON(out)
+				(v46).MarshalEasyJSON(out)
 			}
 			out.RawByte(']')
 		}
@@ -2655,11 +2757,11 @@ func easyjsonBd887cf1EncodeReteInternalPersist7(out *jwriter.Writer, in AppState
 		out.RawString(prefix)
 		{
 			out.RawByte('[')
-			for v43, v44 := range in.EnvIDsOrder {
-				if v43 > 0 {
+			for v47, v48 := range in.EnvIDsOrder {
+				if v47 > 0 {
 					out.RawByte(',')
 				}
-				out.String(string(v44))
+				out.String(string(v48))
 			}
 			out.RawByte(']')
 		}
@@ -2669,11 +2771,11 @@ func easyjsonBd887cf1EncodeReteInternalPersist7(out *jwriter.Writer, in AppState
 		out.RawString(prefix)
 		{
 			out.RawByte('[')
-			for v45, v46 := range in.CollectionIDsOrder {
-				if v45 > 0 {
+			for v49, v50 := range in.CollectionIDsOrder {
+				if v49 > 0 {
 					out.RawByte(',')
 				}
-				out.String(string(v46))
+				out.String(string(v50))
 			}
 			out.RawByte(']')
 		}
@@ -2693,32 +2795,32 @@ func easyjsonBd887cf1EncodeReteInternalPersist7(out *jwriter.Writer, in AppState
 		out.RawString(prefix)
 		{
 			out.RawByte('{')
-			v47First := true
-			for v47Name, v47Value := range in.CollectionExpanded {
-				if v47First {
-					v47First = false
+			v51First := true
+			for v51Name, v51Value := range in.CollectionExpanded {
+				if v51First {
+					v51First = false
 				} else {
 					out.RawByte(',')
 				}
-				out.String(string(v47Name))
+				out.String(string(v51Name))
 				out.RawByte(':')
-				if v47Value == nil && (out.Flags&jwriter.NilSliceAsEmpty) == 0 {
+				if v51Value == nil && (out.Flags&jwriter.NilSliceAsEmpty) == 0 {
 					out.RawString("null")
 				} else {
 					out.RawByte('[')
-					for v48, v49 := range v47Value {
-						if v48 > 0 {
+					for v52, v53 := range v51Value {
+						if v52 > 0 {
 							out.RawByte(',')
 						}
-						if v49 == nil && (out.Flags&jwriter.NilSliceAsEmpty) == 0 {
+						if v53 == nil && (out.Flags&jwriter.NilSliceAsEmpty) == 0 {
 							out.RawString("null")
 						} else {
 							out.RawByte('[')
-							for v50, v51 := range v49 {
-								if v50 > 0 {
+							for v54, v55 := range v53 {
+								if v54 > 0 {
 									out.RawByte(',')
 								}
-								out.Int(int(v51))
+								out.Int(int(v55))
 							}
 							out.RawByte(']')
 						}

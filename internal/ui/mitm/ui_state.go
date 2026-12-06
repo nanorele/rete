@@ -1,11 +1,13 @@
 package mitm
 
 import (
+	"image"
 	"os"
 	"time"
 
 	"rete/internal/persist"
 	"rete/internal/ui/binview"
+	"rete/internal/ui/widgets"
 	"rete/internal/ui/workspace"
 
 	"github.com/nanorele/gio/gesture"
@@ -23,7 +25,8 @@ type UIState struct {
 	Store *Store
 	Proxy *Proxy
 
-	host *Host
+	host   *Host
+	redraw redrawGate
 
 	AutoStart     bool
 	AutoInstallCA bool
@@ -61,8 +64,10 @@ type UIState struct {
 	LocalPtr     struct{ X, Y int }
 	PtrTag       int
 	OverlayCatch int
-	CtxCopyURL, CtxCopyCurl, CtxCopyReq, CtxRepeat, CtxAddScope,
-	CtxDelete, CtxAnnotate, CtxToRepeater widget.Clickable
+	modalTag     int
+	ctxMenuTag   int
+	CtxCopyURL, CtxCopyCurl, CtxCopyReq, CtxAddScope,
+	CtxDelete, CtxAnnotate widget.Clickable
 	// annotate popup
 	AnnotateOpen    bool
 	AnnotateFlowID  uint64
@@ -79,6 +84,14 @@ type UIState struct {
 
 	InspectorCollapsed bool
 	InspectorToggle    widget.Clickable
+	narrow             bool
+	narrowInspector    bool
+
+	StatusClose   widget.Clickable
+	statusShown   string
+	statusAt      time.Time
+	statusLeaving string
+	statusLeaveAt time.Time
 
 	TabReq  widget.Clickable
 	TabResp widget.Clickable
@@ -90,10 +103,12 @@ type UIState struct {
 	SecHeaders, SecBody, SecParams, SecCookies widget.Clickable
 	SecTab                                     int // 0=headers 1=body 2=params 3=cookies
 
-	ReqHeadersList                                                                  widget.List
-	RespHeadersList                                                                 widget.List
-	BodyList                                                                        widget.List
-	InspSendRepeater, InspSendIntruder, InspSendComparer, InspSendDecoder, InspCopy widget.Clickable
+	ReqHeadersList  widget.List
+	RespHeadersList widget.List
+	ParamsList      widget.List
+	CookiesList     widget.List
+	BodyList        widget.List
+	InspCopy        widget.Clickable
 
 	// The inspector's text panes (raw / body / hex / render) share one viewer:
 	// only one of them is on screen at a time, and the pane key below tells the
@@ -108,18 +123,43 @@ type UIState struct {
 	WSBin         binview.Picker
 
 	// ---- websockets (zone C) ----
-	WSList     widget.List
-	WSRowClk   []*widget.Clickable
-	WSSelected uint64
+	WSList   widget.List
+	WSRowClk []*widget.Clickable
+
+	WSCtxOpen    bool
+	WSCtxID      uint64
+	WSCtxCopyMsg widget.Clickable
+	WSCtxCopyURL widget.Clickable
+	wsCtxMenuTag int
+	wsDetailFor  uint64
+
+	menuView      string
+	inspectedFor  uint64
+	annotateFocus bool
+	filterTag     int
+	WSSelected    uint64
 
 	// Reused across frames so filtering does not allocate a result slice per
 	// redraw, and does not write over the stores' cached snapshots. Each
 	// result is only valid until the next rebuild.
-	flowFilterBuf []*Flow
-	wsFilterBuf   []*WSMessage
-	wsFilterRev   uint64
-	wsFilterQuery string
-	wsFilterValid bool
+	histVis         [len(histCols)]bool
+	wsVis           [len(wsColWidths)]bool
+	flowFilterBuf   []*Flow
+	flowFilterKey   flowFilterKey
+	flowFilterValid bool
+	rowLive         map[uint64]*rowWidgets
+	rowNext         map[uint64]*rowWidgets
+	wsRowLive       map[uint64]*rowWidgets
+	wsRowNext       map[uint64]*rowWidgets
+	wsBinID         uint64
+	wsBin           bool
+	wsFilterBuf     []*WSMessage
+	wsFilterRev     uint64
+	wsFilterQuery   string
+	wsFilterValid   bool
+
+	paramsKey   paneTextKey
+	paramsCache [][2]string
 
 	paneCacheKey paneTextKey
 	paneCache    struct {
@@ -132,11 +172,14 @@ type UIState struct {
 	InterceptRespSw widget.Bool
 	HeldEditor      widget.Editor
 	HeldEditorFor   uint64
+	heldLoaded      string
+	heldTail        []byte
+	heldNote        string
 	ForwardBtn      widget.Clickable
 	DropBtn         widget.Clickable
-	ActionBtn       widget.Clickable
 
-	BindAddr widget.Editor
+	BindAddr   widget.Editor
+	bindSeeded bool
 
 	// ---- TLS / CA (zone B) ----
 	GenCABtn        widget.Clickable
@@ -149,8 +192,12 @@ type UIState struct {
 	RevealBtn       widget.Clickable
 	CopyPathBtn     widget.Clickable
 	CABanner        string
+	DecryptHint     string
 	HelpOpen        bool
 	caLoadAttempted bool
+	caBusy          bool
+	caDone          chan caJobResult
+	caQueue         []caQueued
 	TrustNotifySet  bool
 	NotifySet       bool
 
@@ -166,6 +213,19 @@ type UIState struct {
 	SecMRHdr       widget.Clickable
 	SecScopeHdr    widget.Clickable
 	SidebarList    widget.List
+	sbRowH         []int
+	sbRowW         int
+	sbScrollable   bool
+	sbTotal        int
+	sbViewH        int
+	sbPad          int
+	sbTrack        int
+	sbThumb        image.Rectangle
+	sbGrabY        float32
+	sbDrag         gesture.Drag
+	sbHover        widgets.Hover
+	sbThumbHover   widgets.Hover
+	sbFade         widgets.Fade
 
 	// ---- Targets section (zone B) ----
 	TargetInput  widget.Editor
@@ -217,6 +277,20 @@ type UIState struct {
 	savePending  bool
 }
 
+type rowWidgets struct {
+	Click widget.Clickable
+	More  widget.Clickable
+	ctx   int
+}
+
+type flowFilterKey struct {
+	rev       uint64
+	query     string
+	hideNoise bool
+	col       string
+	asc       bool
+}
+
 type TargetRow struct {
 	Edit, Remove, Copy, Expand   widget.Clickable
 	Expanded                     bool
@@ -224,6 +298,7 @@ type TargetRow struct {
 	TLSDecrypt, TLSTunnel        widget.Clickable
 	AddrInput, DelayInput        widget.Editor
 	DoH                          widget.Bool
+	delaySeeded                  bool
 }
 
 type CondRow struct {
@@ -264,11 +339,15 @@ func (s *UIState) Ensure() {
 		s.SortColumn = "#"
 		s.SortAsc = true
 	}
-	if s.BindAddr.Text() == "" {
-		s.BindAddr.SetText(DefaultAddr)
+	if !s.bindSeeded {
+		s.bindSeeded = true
+		if s.BindAddr.Text() == "" {
+			s.BindAddr.SetText(DefaultAddr)
+		}
 	}
 	s.BindAddr.SingleLine = true
 	s.Filter.SingleLine = true
+	s.Filter.Submit = true
 	s.TargetInput.SingleLine = true
 	s.IRuleValInput.SingleLine = true
 	s.MRPatInput.SingleLine = true
@@ -291,6 +370,7 @@ func (s *UIState) Ensure() {
 	if !s.caLoadAttempted {
 		s.caLoadAttempted = true
 		dir := persist.MITMDir()
+		MigrateLegacyCA(dir)
 		if _, err := os.Stat(CACertPath(dir)); err == nil {
 			if ca, err := LoadCA(dir); err == nil {
 				s.Proxy.SetCA(ca)

@@ -76,6 +76,7 @@ type ScopeConfig struct {
 type CondConfig struct {
 	Enabled bool   `json:"enabled"`
 	Or      bool   `json:"or,omitempty"`
+	Not     bool   `json:"not,omitempty"`
 	Field   string `json:"field"`
 	Value   string `json:"value"`
 }
@@ -140,10 +141,10 @@ func (c Config) ApplyTo(p *Proxy) {
 		p.ScopeR.Add(ScopeRule{Enabled: s.Enabled, Kind: s.Kind, Field: s.Field, Pattern: s.Pattern, IsRegex: s.IsRegex})
 	}
 	for _, cc := range c.InterceptReq {
-		p.IRules.Add(HeldRequest, InterceptCond{Enabled: cc.Enabled, Or: cc.Or, Field: cc.Field, Value: cc.Value})
+		p.IRules.Add(HeldRequest, InterceptCond{Enabled: cc.Enabled, Or: cc.Or, Not: cc.Not, Field: cc.Field, Value: cc.Value})
 	}
 	for _, cc := range c.InterceptResp {
-		p.IRules.Add(HeldResponse, InterceptCond{Enabled: cc.Enabled, Or: cc.Or, Field: cc.Field, Value: cc.Value})
+		p.IRules.Add(HeldResponse, InterceptCond{Enabled: cc.Enabled, Or: cc.Or, Not: cc.Not, Field: cc.Field, Value: cc.Value})
 	}
 	if c.IReqEnabled != nil {
 		p.IRules.SetEnabled(HeldRequest, *c.IReqEnabled)
@@ -182,11 +183,11 @@ func (c *Config) CaptureFrom(p *Proxy) {
 	respEnabled, respConds := p.IRules.Snapshot(HeldResponse)
 	c.InterceptReq = c.InterceptReq[:0]
 	for _, cc := range reqConds {
-		c.InterceptReq = append(c.InterceptReq, CondConfig{Enabled: cc.Enabled, Or: cc.Or, Field: cc.Field, Value: cc.Value})
+		c.InterceptReq = append(c.InterceptReq, CondConfig{Enabled: cc.Enabled, Or: cc.Or, Not: cc.Not, Field: cc.Field, Value: cc.Value})
 	}
 	c.InterceptResp = c.InterceptResp[:0]
 	for _, cc := range respConds {
-		c.InterceptResp = append(c.InterceptResp, CondConfig{Enabled: cc.Enabled, Or: cc.Or, Field: cc.Field, Value: cc.Value})
+		c.InterceptResp = append(c.InterceptResp, CondConfig{Enabled: cc.Enabled, Or: cc.Or, Not: cc.Not, Field: cc.Field, Value: cc.Value})
 	}
 	c.IReqEnabled = &reqEnabled
 	c.IRespEnabled = &respEnabled

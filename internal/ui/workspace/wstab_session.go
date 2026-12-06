@@ -21,7 +21,30 @@ import (
 
 type wsDebouncer struct {
 	win   *app.Window
+	tab   *RequestTab
 	armed atomic.Bool
+	fire  func()
+}
+
+var visibleTab atomic.Pointer[RequestTab]
+
+func SetVisibleTab(t *RequestTab) { visibleTab.Store(t) }
+
+func (t *RequestTab) onScreen() bool { return visibleTab.Load() == t }
+
+const (
+	wsMaxMessages     = 10000
+	wsMaxMessageBytes = 64 << 20
+	wsWriteTimeout    = 15 * time.Second
+	wsCloseGrace      = 2 * time.Second
+	wsMaxQueuedWrites = 256
+)
+
+type wsOutJob struct {
+	conn    *ws.Conn
+	op      ws.Opcode
+	payload []byte
+	msg     WSDisplayMessage
 }
 
 func newWSDebouncer(win *app.Window) *wsDebouncer { return &wsDebouncer{win: win} }
@@ -30,13 +53,19 @@ func (d *wsDebouncer) trigger() {
 	if d == nil || d.win == nil {
 		return
 	}
+	if d.tab != nil && !d.tab.onScreen() {
+		return
+	}
 	if d.armed.Swap(true) {
 		return
 	}
-	win := d.win
+	fire := d.fire
+	if fire == nil {
+		fire = d.win.Invalidate
+	}
 	time.AfterFunc(16*time.Millisecond, func() {
 		d.armed.Store(false)
-		win.Invalidate()
+		fire()
 	})
 }
 
@@ -62,14 +91,16 @@ func (t *RequestTab) AttachWSWindow(win *app.Window) {
 	s := t.EnsureWS()
 	if s.notify == nil {
 		s.notify = newWSDebouncer(win)
+		s.notify.tab = t
 	}
 }
 
 func (t *RequestTab) WSConnect(ctx context.Context, tlsCfg *tls.Config, env map[string]string, extraHeaders http.Header) {
 	s := t.EnsureWS()
-	if s.State() == WSStateConnecting || s.State() == WSStateOpen {
+	if st := s.State(); st == WSStateConnecting || st == WSStateOpen || st == WSStateClosing {
 		return
 	}
+	s.followTail = true
 	raw := strings.TrimSpace(t.URLInput.Text())
 	if raw == "" {
 		s.appendError("URL is empty")
@@ -115,6 +146,14 @@ func (t *RequestTab) WSConnect(ctx context.Context, tlsCfg *tls.Config, env map[
 			DialTimeout:  15 * time.Second,
 		}
 		res, err := ws.Dial(dialCtx, url, opts)
+		if err != nil && dialCtx.Err() != nil {
+			s.setState(WSStateClosed)
+			s.setStatus("Disconnected", false)
+			if s.notify != nil {
+				s.notify.trigger()
+			}
+			return
+		}
 		if err != nil {
 			s.appendError(formatDialError(err, res))
 			s.setState(WSStateClosed)
@@ -134,10 +173,11 @@ func (t *RequestTab) WSConnect(ctx context.Context, tlsCfg *tls.Config, env map[
 			}
 			return
 		}
+		res.Conn.SetWriteTimeout(wsWriteTimeout)
 		s.setConnInfo(res.Conn, res.Subprotocol, res.Extensions)
+		s.appendNote(session, "Connected • status="+res.Response.Status+suffixFromExt(res))
 		s.setState(WSStateOpen)
 		s.setStatus("Connected", false)
-		s.appendNote(session, "Connected • status="+res.Response.Status+suffixFromExt(res))
 		if s.notify != nil {
 			s.notify.trigger()
 		}
@@ -231,14 +271,85 @@ func (t *RequestTab) WSDisconnect() {
 	conn := s.conn
 	cancel := s.cancel
 	s.sessionMu.Unlock()
-	if conn != nil {
-		_ = conn.WriteClose(ws.CloseNormal, "client closing")
+	go func() {
+		if conn != nil {
+			sent := make(chan struct{})
+			go func() {
+				_ = conn.WriteClose(ws.CloseNormal, "client closing")
+				close(sent)
+			}()
+			select {
+			case <-sent:
+			case <-time.After(wsCloseGrace):
+			}
+		}
+		if cancel != nil {
+			cancel()
+		}
+		if conn != nil {
+			_ = conn.Close()
+		}
+	}()
+}
+
+func (s *WSSession) enqueueWrite(j wsOutJob) {
+	s.outMu.Lock()
+	if len(s.outPending) >= wsMaxQueuedWrites {
+		s.outMu.Unlock()
+		s.appendError("Send queue is full: the peer is not reading")
+		return
 	}
-	if cancel != nil {
-		cancel()
+	s.outPending = append(s.outPending, j)
+	start := !s.outBusy
+	s.outBusy = true
+	s.outMu.Unlock()
+	if start {
+		go s.drainWrites()
 	}
-	if conn != nil {
-		_ = conn.Close()
+}
+
+func (s *WSSession) dropQueuedFor(conn *ws.Conn) {
+	s.outMu.Lock()
+	kept := s.outPending[:0]
+	for _, j := range s.outPending {
+		if j.conn != conn {
+			kept = append(kept, j)
+		}
+	}
+	for i := len(kept); i < len(s.outPending); i++ {
+		s.outPending[i] = wsOutJob{}
+	}
+	s.outPending = kept
+	s.outMu.Unlock()
+}
+
+func (s *WSSession) drainWrites() {
+	for {
+		s.outMu.Lock()
+		if len(s.outPending) == 0 {
+			s.outBusy = false
+			s.outMu.Unlock()
+			return
+		}
+		j := s.outPending[0]
+		s.outPending[0] = wsOutJob{}
+		s.outPending = s.outPending[1:]
+		s.outMu.Unlock()
+
+		if err := j.conn.WriteMessage(j.op, j.payload); err != nil {
+			s.dropQueuedFor(j.conn)
+			if isNormalCloseErr(context.Background(), err) {
+				s.appendNote(j.msg.Session, "Connection closed")
+				s.setStatus("Disconnected", false)
+				if s.notify != nil {
+					s.notify.trigger()
+				}
+				continue
+			}
+			s.appendError("Write failed: " + err.Error())
+			continue
+		}
+		s.appendMessage(j.msg)
 	}
 }
 
@@ -257,22 +368,14 @@ func (t *RequestTab) wsSend(op ws.Opcode, payload []byte) {
 		s.appendError("Not connected")
 		return
 	}
-	if err := conn.WriteMessage(op, payload); err != nil {
-		if isNormalCloseErr(context.Background(), err) {
-			s.appendNote(s.sessionCount, "Connection closed")
-			s.setStatus("Disconnected", false)
-			return
-		}
-		s.appendError("Write failed: " + err.Error())
-		return
-	}
-	s.appendMessage(WSDisplayMessage{
+	s.followTail = true
+	s.enqueueWrite(wsOutJob{conn: conn, op: op, payload: payload, msg: WSDisplayMessage{
 		Time:    time.Now(),
 		Dir:     ws.DirOut,
 		Opcode:  op,
 		Payload: payload,
 		Session: s.sessionCount,
-	})
+	}})
 }
 
 func (t *RequestTab) WSSendProto(jsonText string) {
@@ -299,29 +402,21 @@ func (t *RequestTab) WSSendProto(jsonText string) {
 		s.appendError("Encode: " + err.Error())
 		return
 	}
-	if err := conn.WriteMessage(ws.OpBinary, raw); err != nil {
-		if isNormalCloseErr(context.Background(), err) {
-			s.appendNote(s.sessionCount, "Connection closed")
-			s.setStatus("Disconnected", false)
-			return
-		}
-		s.appendError("Write failed: " + err.Error())
-		return
-	}
 	view := &ProtoView{Cmd: cmd, Seq: seq, Opcode: opcode, Cof: meta.Cof, BodyLen: meta.BodyLen, RawLen: meta.RawLen}
 	if js, jerr := wsproto.MarshalJSON(payload); jerr == nil {
 		view.JSON = js
 	} else {
 		view.DecodeErr = jerr.Error()
 	}
-	s.appendMessage(WSDisplayMessage{
+	s.followTail = true
+	s.enqueueWrite(wsOutJob{conn: conn, op: ws.OpBinary, payload: raw, msg: WSDisplayMessage{
 		Time:    time.Now(),
 		Dir:     ws.DirOut,
 		Opcode:  ws.OpBinary,
 		Payload: raw,
 		Session: s.sessionCount,
 		Proto:   view,
-	})
+	}})
 }
 
 func (s *WSSession) protoHeaderFields() (uint8, int16, int16, error) {
@@ -491,9 +586,47 @@ func formatPeerClose(code ws.CloseCode, reason string) string {
 	return "Closed by peer (code=" + itoa(int(code)) + ", reason=" + reason + ")"
 }
 
-func (s *WSSession) appendMessage(m WSDisplayMessage) {
-	s.sessionMu.Lock()
+func wsMessageCost(m WSDisplayMessage) int {
+	n := len(m.Payload) + len(m.Note) + len(m.Error) + len(m.preview)
+	if m.Proto != nil {
+		n += len(m.Proto.JSON)
+	}
+	return n
+}
+
+func (s *WSSession) pushLocked(m WSDisplayMessage) {
 	s.Messages = append(s.Messages, m)
+	s.msgBytes += wsMessageCost(m)
+	if len(s.Messages) <= wsMaxMessages && s.msgBytes <= wsMaxMessageBytes {
+		return
+	}
+	keepN := wsMaxMessages * 9 / 10
+	keepB := wsMaxMessageBytes * 9 / 10
+	drop, bytes := 0, s.msgBytes
+	for drop < len(s.Messages)-1 && (len(s.Messages)-drop > keepN || bytes > keepB) {
+		bytes -= wsMessageCost(s.Messages[drop])
+		drop++
+	}
+	if drop == 0 {
+		return
+	}
+	rest := make([]WSDisplayMessage, len(s.Messages)-drop, len(s.Messages)-drop+wsMaxMessages/10)
+	copy(rest, s.Messages[drop:])
+	s.Messages = rest
+	if bytes < 0 {
+		bytes = 0
+	}
+	s.msgBytes = bytes
+	s.dropped += drop
+}
+
+func (s *WSSession) appendMessage(m WSDisplayMessage) {
+	if !m.hasPreview && m.Error == "" {
+		m.preview = wsRowPreview(m)
+		m.hasPreview = true
+	}
+	s.sessionMu.Lock()
+	s.pushLocked(m)
 	s.sessionMu.Unlock()
 	if s.notify != nil {
 		s.notify.trigger()
@@ -502,7 +635,7 @@ func (s *WSSession) appendMessage(m WSDisplayMessage) {
 
 func (s *WSSession) appendError(msg string) {
 	s.sessionMu.Lock()
-	s.Messages = append(s.Messages, WSDisplayMessage{
+	s.pushLocked(WSDisplayMessage{
 		Time:    time.Now(),
 		Session: s.sessionCount,
 		Error:   msg,
@@ -515,17 +648,22 @@ func (s *WSSession) appendError(msg string) {
 
 func (s *WSSession) appendNote(session int, note string) {
 	s.sessionMu.Lock()
-	s.Messages = append(s.Messages, WSDisplayMessage{
+	s.pushLocked(WSDisplayMessage{
 		Time:    time.Now(),
 		Session: session,
 		Note:    note,
 	})
 	s.sessionMu.Unlock()
+	if s.notify != nil {
+		s.notify.trigger()
+	}
 }
 
 func (s *WSSession) ClearMessages() {
 	s.sessionMu.Lock()
 	s.Messages = nil
+	s.msgBytes = 0
+	s.clearGen++
 	s.sessionMu.Unlock()
 }
 

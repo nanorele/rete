@@ -7,6 +7,7 @@ import (
 	"image"
 	"io"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"rete/internal/model"
@@ -29,6 +30,7 @@ import (
 	"rete/internal/ui/workspace"
 	"rete/internal/utils"
 	"rete/pkg/fontsubset"
+	"slices"
 	"sync"
 	"time"
 
@@ -91,6 +93,7 @@ type AppUI struct {
 	ColsMenuBtn      widget.Clickable
 	ColsExpandAll    widget.Clickable
 	ColsCollapseAll  widget.Clickable
+	ColsAddSepBtn    widget.Clickable
 	ColsMenuOpen     bool
 	Collections      []*collections.CollectionUI
 	VisibleCols      []*collections.CollectionNode
@@ -98,6 +101,11 @@ type AppUI struct {
 	SidebarDrag      gesture.Drag
 	SidebarDragX     float32
 	sidebarDrawnW    int
+	contentLeft      int
+	popupOpen        bool
+	minSizeScale     float32
+	uiTaskMu         sync.Mutex
+	uiTasks          []func()
 	sidebarWidthPx   float32
 	scriptsDivY      int
 	envDivY          int
@@ -111,6 +119,7 @@ type AppUI struct {
 	ImportEnvBtn     widget.Clickable
 	AddEnvBtn        widget.Clickable
 	EnvsMenuBtn      widget.Clickable
+	EnvsAddSepBtn    widget.Clickable
 	EnvsMenuOpen     bool
 	Environments     []*environments.EnvironmentUI
 	ActiveEnvID      string
@@ -133,10 +142,12 @@ type AppUI struct {
 
 	RenamingNode *collections.CollectionNode
 
-	TabCtxClose       widget.Clickable
-	TabCtxCloseOthers widget.Clickable
-	TabCtxCloseAll    widget.Clickable
-	TabCtxToFlow      widget.Clickable
+	TabCtxClose         widget.Clickable
+	TabCtxCloseOthers   widget.Clickable
+	settingsCategory    int
+	sidebarDividerHover bool
+	TabCtxCloseAll      widget.Clickable
+	TabCtxToFlow        widget.Clickable
 
 	ColsExpanded    bool
 	ColsHeaderClick widget.Clickable
@@ -149,6 +160,7 @@ type AppUI struct {
 	ScriptsMenuBtn     widget.Clickable
 	ScriptsMenuOpen    bool
 	ImportScriptBtn    widget.Clickable
+	ScriptsAddSepBtn   widget.Clickable
 	ScriptList         widget.List
 	ScriptRows         []*sidebar.ScriptRow
 	scriptSeq          int64
@@ -172,14 +184,12 @@ type AppUI struct {
 	BtnSecNetlimit widget.Clickable
 	Net            netui.Section
 
-	SidebarSection      string
-	sidebarHideSaved    bool
-	sidebarHideSavedSet bool
-	BtnSecRequests      widget.Clickable
-	BtnSecFlows         widget.Clickable
-	BtnSecMITM          widget.Clickable
-	BtnSecHAR           widget.Clickable
-	Flow                *flow.Editor
+	SidebarSection string
+	BtnSecRequests widget.Clickable
+	BtnSecFlows    widget.Clickable
+	BtnSecMITM     widget.Clickable
+	BtnSecHAR      widget.Clickable
+	Flow           *flow.Editor
 
 	MITM mitm.UIState
 
@@ -208,8 +218,10 @@ type AppUI struct {
 	VarPopup varpopup.State
 
 	closeConfirm closeConfirm
+	confirm      actionConfirm
 
-	PopupCloseTag struct{}
+	PopupCloseTag   struct{}
+	popupCloseTitle bool
 
 	activeEnvVars           map[string]string
 	activeEnvDirty          bool
@@ -217,8 +229,12 @@ type AppUI struct {
 	saveMarkedAt            time.Time
 	saveFlushTimerSet       bool
 	stateSaveMu             sync.Mutex
+	stateSaveSeq            uint64
+	stateSavedSeq           uint64
 	stateSaveWG             sync.WaitGroup
 	collectionSaveMu        sync.Mutex
+	collectionSaveSeq       uint64
+	collectionSavedSeq      map[string]uint64
 	collectionSaveWG        sync.WaitGroup
 	envSaveMu               sync.Mutex
 	envSaveWG               sync.WaitGroup
@@ -226,6 +242,8 @@ type AppUI struct {
 	dirtyCollections        map[string]*dirtyCollection
 	deletedCollections      map[string]struct{}
 	collectionFlushTimerSet bool
+	collectionFlushArmedAt  time.Time
+	collectionFlushArms     int
 	rootCtx                 context.Context
 	rootCancel              context.CancelFunc
 
@@ -437,10 +455,14 @@ func NewAppUI() *AppUI {
 		winWDp = saved.WindowWidthDp
 		winHDp = saved.WindowHeightDp
 	}
+	startScale := float32(1)
+	if saved.Settings != nil {
+		startScale = settings.Sanitize(*saved.Settings).UIScale
+	}
 	winOpts := []app.Option{
 		app.Title("Rete"),
 		app.Decorated(false),
-		app.MinSize(unit.Dp(480), unit.Dp(360)),
+		app.MinSize(minWindowSize(startScale)),
 		app.Size(unit.Dp(float32(winWDp)), unit.Dp(float32(winHDp))),
 	}
 	switch saved.WindowMode {
@@ -460,6 +482,7 @@ func NewAppUI() *AppUI {
 		Theme:            th,
 		Window:           win,
 		SidebarWidth:     defaultSidebar,
+		minSizeScale:     startScale,
 		SidebarEnvHeight: 0,
 		ColLoadedChan:    make(chan *collections.CollectionUI, 64),
 		EnvLoadedChan:    make(chan *environments.EnvironmentUI, 64),
@@ -734,6 +757,10 @@ func (ui *AppUI) Run() error {
 			if ui.Settings.UITextSize > 0 {
 				gtx.Metric.PxPerSp *= float32(ui.Settings.UITextSize) / 14
 			}
+			if ui.Settings.UIScale != ui.minSizeScale {
+				ui.minSizeScale = ui.Settings.UIScale
+				ui.Window.Option(app.MinSize(minWindowSize(ui.minSizeScale)))
+			}
 			if ui.Settings.UIScale > 0 {
 				gtx.Metric.PxPerDp *= ui.Settings.UIScale
 				gtx.Metric.PxPerSp *= ui.Settings.UIScale
@@ -790,11 +817,6 @@ func (ui *AppUI) loadState() {
 	}
 	if state.SidebarSection == "flows" || state.SidebarSection == "requests" || state.SidebarSection == "har" {
 		ui.SidebarSection = state.SidebarSection
-	}
-	if ui.SidebarSection == "har" {
-		ui.sidebarHideSaved = ui.Settings.HideSidebar
-		ui.sidebarHideSavedSet = true
-		ui.Settings.HideSidebar = true
 	}
 	if state.SidebarScriptsHeightPx > 0 {
 		ui.SidebarScriptsHeight = state.SidebarScriptsHeightPx
@@ -920,9 +942,10 @@ func (ui *AppUI) applyWindowState(state persist.AppState) {
 
 func (ui *AppUI) buildStateSnapshot() persist.AppState {
 	settings := ui.Settings
-	if ui.sidebarHideSavedSet {
-		settings.HideSidebar = ui.sidebarHideSaved
-	}
+	settings.DefaultHeaders = slices.Clone(settings.DefaultHeaders)
+	settings.SyntaxOverrides = maps.Clone(settings.SyntaxOverrides)
+	settings.ThemeOverrides = maps.Clone(settings.ThemeOverrides)
+	settings.CustomThemes = slices.Clone(settings.CustomThemes)
 	colsExpanded := ui.ColsExpanded
 	envsExpanded := ui.EnvsExpanded
 	scriptsExpanded := ui.ScriptsExpanded
@@ -1031,16 +1054,22 @@ func (ui *AppUI) flushSaveState() {
 	ui.saveNeeded = false
 	ui.saveFlushTimerSet = false
 	state := ui.buildStateSnapshot()
-	data, err := persist.MarshalIndentEasy(&state, "  ")
-	if err != nil {
-		log.Printf("marshal app state: %v", err)
-		return
-	}
+	ui.stateSaveSeq++
+	seq := ui.stateSaveSeq
 	ui.stateSaveWG.Add(1)
 	go func() {
 		defer ui.stateSaveWG.Done()
+		data, err := persist.MarshalIndentEasy(&state, "  ")
+		if err != nil {
+			log.Printf("marshal app state: %v", err)
+			return
+		}
 		ui.stateSaveMu.Lock()
 		defer ui.stateSaveMu.Unlock()
+		if seq < ui.stateSavedSeq {
+			return
+		}
+		ui.stateSavedSeq = seq
 		if werr := persist.AtomicWriteFile(persist.StateFilePath(), data); werr != nil {
 			log.Printf("save app state: %v", werr)
 		}
@@ -1058,6 +1087,7 @@ func (ui *AppUI) markCollectionDirty(col *collections.ParsedCollection) {
 	if col == nil || col.ID == "" {
 		return
 	}
+	col.Rev++
 	if ui.dirtyCollections == nil {
 		ui.dirtyCollections = make(map[string]*dirtyCollection)
 	}
@@ -1075,6 +1105,8 @@ func (ui *AppUI) scheduleCollectionFlush() {
 		return
 	}
 	ui.collectionFlushTimerSet = true
+	ui.collectionFlushArmedAt = time.Now()
+	ui.collectionFlushArms++
 	win := ui.Window
 	time.AfterFunc(collectionSaveDebounce+20*time.Millisecond, func() {
 		win.Invalidate()
@@ -1082,15 +1114,14 @@ func (ui *AppUI) scheduleCollectionFlush() {
 }
 
 func (ui *AppUI) flushCollectionSaves() {
-	ui.collectionFlushTimerSet = false
 	if len(ui.dirtyCollections) == 0 {
+		ui.collectionFlushTimerSet = false
 		return
 	}
-	type snap struct {
-		id   string
-		data []byte
+	if ui.collectionFlushTimerSet && time.Since(ui.collectionFlushArmedAt) >= collectionSaveDebounce {
+		ui.collectionFlushTimerSet = false
 	}
-	var snaps []snap
+	var snaps []*collections.PendingSnapshot
 	now := time.Now()
 	pending := false
 	for id, e := range ui.dirtyCollections {
@@ -1102,8 +1133,8 @@ func (ui *AppUI) flushCollectionSaves() {
 			delete(ui.dirtyCollections, id)
 			continue
 		}
-		if _, data := collections.Snapshot(e.col); len(data) > 0 {
-			snaps = append(snaps, snap{id, data})
+		if s := collections.SnapshotObject(e.col); s != nil {
+			snaps = append(snaps, s)
 		}
 		delete(ui.dirtyCollections, id)
 	}
@@ -1113,17 +1144,30 @@ func (ui *AppUI) flushCollectionSaves() {
 	if len(snaps) == 0 {
 		return
 	}
+	ui.collectionSaveSeq++
+	seq := ui.collectionSaveSeq
 	ui.collectionSaveWG.Add(1)
 	go func() {
 		defer ui.collectionSaveWG.Done()
+		encoded := make([][]byte, len(snaps))
+		for i, s := range snaps {
+			encoded[i] = s.Encode()
+		}
 		ui.collectionSaveMu.Lock()
 		defer ui.collectionSaveMu.Unlock()
-		for _, s := range snaps {
-			if _, ok := ui.deletedCollections[s.id]; ok {
+		if ui.collectionSavedSeq == nil {
+			ui.collectionSavedSeq = make(map[string]uint64)
+		}
+		for i, s := range snaps {
+			if _, ok := ui.deletedCollections[s.ID]; ok {
 				continue
 			}
-			if err := persist.WriteCollectionFile(s.id, s.data); err != nil {
-				log.Printf("save collection %s: %v", s.id, err)
+			if seq < ui.collectionSavedSeq[s.ID] || len(encoded[i]) == 0 {
+				continue
+			}
+			ui.collectionSavedSeq[s.ID] = seq
+			if err := persist.WriteCollectionFile(s.ID, encoded[i]); err != nil {
+				log.Printf("save collection %s: %v", s.ID, err)
 			}
 		}
 	}()
@@ -1178,20 +1222,22 @@ func (ui *AppUI) openRequestInTab(node *collections.CollectionNode) {
 	rt.Method = req.Method
 	rt.URLInput.SetText(req.URL)
 	rt.ReqEditor.SetText(req.Body)
-	for k, v := range req.Headers {
-		rt.AddHeader(k, v)
+	for _, kv := range workspace.RequestHeaderRows(req) {
+		rt.AddHeader(kv.Key, kv.Value)
 	}
 	rt.BodyType = req.BodyType
 	for _, fp := range req.FormParts {
-		var size int64
-		if fp.Kind == model.FormPartFile && fp.FilePath != "" {
-			if fi, err := os.Stat(fp.FilePath); err == nil {
-				size = fi.Size()
-			}
-		}
-		part := workspace.NewFormPart(fp.Key, fp.Value, fp.Kind, fp.FilePath, size)
+		part := workspace.NewFormPart(fp.Key, fp.Value, fp.Kind, fp.FilePath, 0)
 		part.Disabled = fp.Disabled
 		rt.FormParts = append(rt.FormParts, part)
+		if fp.Kind == model.FormPartFile && fp.FilePath != "" {
+			path := fp.FilePath
+			ui.statSizeAsync(path, func(size int64) {
+				if part.FilePath == path {
+					part.FileSize = size
+				}
+			})
+		}
 	}
 	for _, kv := range req.URLEncoded {
 		part := workspace.NewURLEncodedPart(kv.Key, kv.Value)
@@ -1200,9 +1246,12 @@ func (ui *AppUI) openRequestInTab(node *collections.CollectionNode) {
 	}
 	rt.BinaryFilePath = req.BinaryPath
 	if req.BinaryPath != "" {
-		if fi, err := os.Stat(req.BinaryPath); err == nil {
-			rt.BinaryFileSize = fi.Size()
-		}
+		path := req.BinaryPath
+		ui.statSizeAsync(path, func(size int64) {
+			if rt.BinaryFilePath == path {
+				rt.BinaryFileSize = size
+			}
+		})
 	}
 	rt.ApplyAuth(req.Auth)
 	rt.ApplyCookies(req.Cookies)
@@ -1289,8 +1338,9 @@ var probeRegion func(name string, dims layout.Dimensions)
 func (ui *AppUI) layoutApp(gtx layout.Context) layout.Dimensions {
 	ui.windowSize = gtx.Constraints.Max
 	ui.drainDroppedFiles()
-	if ui.SettingsOpen && ui.SettingsState != nil {
-		ui.SettingsState.Update(gtx, ui.settingsHost())
+	ui.drainUITasks()
+	if !ui.requestsVisible() || ui.EditingEnv != nil || len(ui.Tabs) == 0 {
+		workspace.SetVisibleTab(nil)
 	}
 
 	for {
@@ -1307,7 +1357,7 @@ func (ui *AppUI) layoutApp(gtx layout.Context) layout.Dimensions {
 		}
 		ui.LastPointerPos = pe.Position
 		if pe.Kind == pointer.Press {
-			gtx.Execute(key.FocusCmd{Tag: nil})
+			gtx.Execute(key.FocusCmd{Tag: ui.pressFocusTarget(pe.Position)})
 			ui.envMenuAtPress = false
 			for _, e := range ui.Environments {
 				if e.MenuOpen {
@@ -1320,7 +1370,7 @@ func (ui *AppUI) layoutApp(gtx layout.Context) layout.Dimensions {
 			if ui.EditingEnv != nil && !ui.SettingsOpen && !ui.EnvColorPicker.IsOpen() && !ui.envMenuAtPress {
 				sidebarRight := 0
 				if !ui.hideSidebar() {
-					sidebarRight = ui.SidebarWidth + 1
+					sidebarRight = ui.sidebarDrawnW + 1
 				}
 				titleBarH := gtx.Dp(unit.Dp(30))
 				if int(pe.Position.X) < sidebarRight && int(pe.Position.Y) >= titleBarH {
@@ -1330,8 +1380,12 @@ func (ui *AppUI) layoutApp(gtx layout.Context) layout.Dimensions {
 		}
 	}
 	event.Op(gtx.Ops, ui)
+	if ui.SettingsOpen && ui.SettingsState != nil {
+		ui.SettingsState.Update(gtx, ui.settingsHost())
+	}
 
 	widgets.GlobalPointerPos = ui.LastPointerPos
+	widgets.GlobalWindowSize = ui.windowSize
 
 	dim := layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -1348,6 +1402,7 @@ func (ui *AppUI) layoutApp(gtx layout.Context) layout.Dimensions {
 				paint.FillShape(gtx.Ops, ui.Theme.Bg, clip.Rect{Max: gtx.Constraints.Max}.Op())
 				if ui.SettingsState == nil {
 					ui.SettingsState = settings.NewEditor(ui.Settings)
+					ui.SettingsState.Category = ui.settingsCategory
 				}
 				d = ui.SettingsState.Layout(gtx, ui.settingsHost())
 			} else {
@@ -1384,7 +1439,7 @@ func (ui *AppUI) layoutApp(gtx layout.Context) layout.Dimensions {
 	if ui.ActiveIdx >= 0 && ui.ActiveIdx < len(ui.Tabs) {
 		activeTab = ui.Tabs[ui.ActiveIdx]
 	}
-	tabMenuOpen := activeTab != nil && (activeTab.SendMenuOpen || activeTab.MethodListOpen || activeTab.ProtocolListOpen || activeTab.BodyTypeOpen || activeTab.ExampleListOpen || activeTab.WSMenuOpen())
+	tabMenuOpen := activeTab != nil && (activeTab.SendMenuOpen || activeTab.MethodListOpen || activeTab.ProtocolListOpen || activeTab.BodyTypeOpen || activeTab.ExampleListOpen || activeTab.AuthTypeOpen || activeTab.WSMenuOpen())
 
 	closeAllPopups := func() {
 		ui.TabBar.TabCtxMenuOpen = false
@@ -1398,18 +1453,19 @@ func (ui *AppUI) layoutApp(gtx layout.Context) layout.Dimensions {
 			activeTab.ProtocolListOpen = false
 			activeTab.BodyTypeOpen = false
 			activeTab.ExampleListOpen = false
+			activeTab.AuthTypeOpen = false
 			activeTab.CloseWSMenus()
 		}
 	}
 
-	if ui.TabBar.TabCtxMenuOpen || anySidebarMenuOpen || tabMenuOpen || flowDropOpen {
+	ui.popupOpen = ui.TabBar.TabCtxMenuOpen || anySidebarMenuOpen || tabMenuOpen || flowDropOpen
+	if ui.popupOpen {
 		layout.Stack{}.Layout(gtx,
 			layout.Stacked(func(gtx layout.Context) layout.Dimensions {
-				defer clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops).Pop()
-
 				for {
 					ev, ok := gtx.Event(
 						pointer.Filter{Target: &ui.PopupCloseTag, Kinds: pointer.Press},
+						pointer.Filter{Target: &ui.popupCloseTitle, Kinds: pointer.Press},
 						key.Filter{Name: key.NameEscape},
 					)
 					if !ok {
@@ -1424,8 +1480,16 @@ func (ui *AppUI) layoutApp(gtx layout.Context) layout.Dimensions {
 						ui.Window.Invalidate()
 					}
 				}
+				titleH := gtx.Dp(unit.Dp(30))
+				pass := pointer.PassOp{}.Push(gtx.Ops)
+				title := clip.Rect{Max: image.Pt(gtx.Constraints.Max.X, titleH)}.Push(gtx.Ops)
+				event.Op(gtx.Ops, &ui.popupCloseTitle)
+				title.Pop()
+				pass.Pop()
+				body := clip.Rect{Min: image.Pt(0, titleH), Max: gtx.Constraints.Max}.Push(gtx.Ops)
 				event.Op(gtx.Ops, &ui.PopupCloseTag)
 				pointer.CursorDefault.Add(gtx.Ops)
+				body.Pop()
 				return layout.Dimensions{Size: gtx.Constraints.Max}
 			}),
 		)
@@ -1445,6 +1509,7 @@ func (ui *AppUI) layoutApp(gtx layout.Context) layout.Dimensions {
 		ui.VarPopup.OpenAt(v.Name, val, v.Editor, v.Range, v.Pos, ui.ActiveEnvID)
 		ui.Window.Invalidate()
 	}
+	widgets.SweepVarHover()
 	if widgets.GlobalVarHover != nil && !ui.SettingsOpen {
 		openVarPopupFor(widgets.GlobalVarHover)
 	}
@@ -1494,6 +1559,7 @@ func (ui *AppUI) layoutApp(gtx layout.Context) layout.Dimensions {
 	ui.rebuildDropZones(gtx)
 	ui.layoutDropOverlay(gtx)
 	ui.layoutCloseConfirm(gtx)
+	ui.layoutConfirm(gtx)
 
 	return dim
 }
@@ -1503,8 +1569,8 @@ func (ui *AppUI) layoutColorPickerOverlay(gtx layout.Context) {
 }
 
 func (ui *AppUI) renderColorPickerOverlay(gtx layout.Context, p *colorpicker.State) {
-	pickerW := gtx.Dp(unit.Dp(240))
-	pickerH := gtx.Dp(unit.Dp(216))
+	pickerSize := colorpicker.Size(gtx)
+	pickerW, pickerH := pickerSize.X, pickerSize.Y
 	gap := gtx.Dp(unit.Dp(6))
 
 	px := int(p.Anchor.X) + gap
@@ -1548,6 +1614,21 @@ func (ui *AppUI) renderColorPickerOverlay(gtx layout.Context, p *colorpicker.Sta
 		}
 		p.Close()
 	}
+	for {
+		ev, ok := gtx.Event(key.Filter{Name: key.NameEscape})
+		if !ok {
+			break
+		}
+		if e, ok := ev.(key.Event); ok && e.State == key.Press {
+			p.Close()
+		}
+	}
+	if !p.IsOpen() {
+		backdropStack.Pop()
+		macro.Stop()
+		ui.Window.Invalidate()
+		return
+	}
 	event.Op(gtx.Ops, &p.Backdrop)
 	pointer.CursorDefault.Add(gtx.Ops)
 	backdropStack.Pop()
@@ -1576,17 +1657,162 @@ func (ui *AppUI) closeAllSidebarMenus() {
 	}
 }
 
+type errReader struct{ err error }
+
+func (r errReader) Read([]byte) (int, error) { return 0, r.err }
+
+func (ui *AppUI) postUI(fn func()) {
+	ui.uiTaskMu.Lock()
+	ui.uiTasks = append(ui.uiTasks, fn)
+	ui.uiTaskMu.Unlock()
+	if ui.Window != nil {
+		ui.Window.Invalidate()
+	}
+}
+
+func (ui *AppUI) drainUITasks() {
+	ui.uiTaskMu.Lock()
+	tasks := ui.uiTasks
+	ui.uiTasks = nil
+	ui.uiTaskMu.Unlock()
+	for _, fn := range tasks {
+		fn()
+	}
+}
+
+func (ui *AppUI) statSizeAsync(path string, apply func(size int64)) {
+	go func() {
+		fi, err := os.Stat(path)
+		if err != nil {
+			return
+		}
+		size := fi.Size()
+		ui.postUI(func() { apply(size) })
+	}()
+}
+
+func minWindowSize(uiScale float32) (unit.Dp, unit.Dp) {
+	if uiScale <= 0 {
+		uiScale = 1
+	}
+	return unit.Dp(480 * uiScale), unit.Dp(360 * uiScale)
+}
+
+func (ui *AppUI) pressFocusTarget(pos f32.Point) event.Tag {
+	if ui.SidebarSection != "flows" || ui.Flow == nil || ui.SettingsOpen || ui.EditingEnv != nil || ui.modalOpen() {
+		return nil
+	}
+	if int(pos.X) < ui.contentLeft {
+		return nil
+	}
+	return ui.Flow
+}
+
+func (ui *AppUI) requestsVisible() bool {
+	switch ui.SidebarSection {
+	case "mitm", "har", "netlimit", "flows":
+		return false
+	}
+	return !ui.SettingsOpen
+}
+
+func (ui *AppUI) dispatchSend(rt *workspace.RequestTab) {
+	rt.SendMenuOpen = false
+	if rt.Method == workspace.MethodWS {
+		ui.triggerWSAction(rt)
+		ui.saveState()
+		return
+	}
+	if rt.RunOpen {
+		rt.RunnerAction(ui.rootCtx, ui.Window, ui.activeEnvSnapshot())
+		return
+	}
+	rt.ExecuteRequest(ui.rootCtx, ui.Window, ui.activeEnvSnapshot())
+	ui.saveState()
+}
+
 func (ui *AppUI) contentKeyFilters() []event.Filter {
-	return []event.Filter{
-		key.Filter{Name: "S", Required: key.ModShortcut},
+	filters := make([]event.Filter, 0, 4)
+	if ui.RenamingNode == nil {
+		filters = append(filters, key.Filter{Name: "S", Required: key.ModShortcut})
+	}
+	return append(filters,
 		key.Filter{Name: "W", Required: key.ModShortcut},
 		key.Filter{Name: "F", Required: key.ModShortcut},
 		key.Filter{Name: key.NameReturn, Required: key.ModShortcut},
+	)
+}
+
+func (ui *AppUI) handleContentKeys(gtx layout.Context) {
+	if ui.closeConfirm.Open {
+		ui.closeConfirmKeys(gtx)
+		return
+	}
+	if ui.confirm.Open {
+		ui.confirmKeys(gtx)
+		return
+	}
+	filters := ui.contentKeyFilters()
+	for {
+		ev, ok := gtx.Event(filters...)
+		if !ok {
+			break
+		}
+		e, ok := ev.(key.Event)
+		if !ok || e.State != key.Press {
+			continue
+		}
+		ui.contentShortcut(gtx, e.Name)
+		if ui.modalOpen() {
+			break
+		}
+	}
+}
+
+func (ui *AppUI) contentShortcut(gtx layout.Context, name key.Name) {
+	switch name {
+	case "S":
+		switch {
+		case ui.EditingEnv != nil:
+			ui.commitEditingEnv()
+			gtx.Execute(key.FocusCmd{})
+		case ui.SidebarSection == "flows":
+			if ui.Flow != nil {
+				ui.Flow.SaveScenario()
+			}
+		case ui.requestsVisible():
+			if ui.ActiveIdx >= 0 && ui.ActiveIdx < len(ui.Tabs) {
+				if col := ui.Tabs[ui.ActiveIdx].SaveToCollection(); col != nil {
+					ui.markCollectionDirty(col)
+				}
+			}
+		}
+	case "W":
+		if ui.requestsVisible() && ui.EditingEnv == nil && len(ui.Tabs) > 0 {
+			ui.requestCloseTab(ui.ActiveIdx)
+		}
+	case "F":
+		ui.findShortcut(gtx)
+	case key.NameReturn:
+		if ui.EditingEnv != nil {
+			ui.commitEditingEnv()
+			gtx.Execute(key.FocusCmd{})
+			break
+		}
+		if ui.SidebarSection == "flows" {
+			if ui.Flow != nil {
+				ui.Flow.ToggleRun(ui.flowHost())
+			}
+			break
+		}
+		if ui.requestsVisible() && ui.ActiveIdx >= 0 && ui.ActiveIdx < len(ui.Tabs) {
+			ui.dispatchSend(ui.Tabs[ui.ActiveIdx])
+		}
 	}
 }
 
 func (ui *AppUI) flowUndoFilters() []event.Filter {
-	if ui.SidebarSection != "flows" {
+	if ui.SidebarSection != "flows" || ui.EditingEnv != nil || ui.modalOpen() {
 		return nil
 	}
 	return []event.Filter{
@@ -1624,6 +1850,9 @@ func (ui *AppUI) drainFlowUndo(gtx layout.Context) {
 // request tab opened a search box on a pane nobody could see, which then popped
 // up on its own the next time the user came back to the workspace.
 func (ui *AppUI) findShortcut(gtx layout.Context) {
+	if ui.EditingEnv != nil {
+		return
+	}
 	switch ui.SidebarSection {
 	case "har":
 		ui.harHandleSearchShortcut(gtx)
@@ -1638,61 +1867,7 @@ func (ui *AppUI) findShortcut(gtx layout.Context) {
 }
 
 func (ui *AppUI) layoutContent(gtx layout.Context) layout.Dimensions {
-	contentFilters := ui.contentKeyFilters()
-	for {
-		ev, ok := gtx.Event(contentFilters...)
-		if !ok {
-			break
-		}
-		if e, ok := ev.(key.Event); ok && e.State == key.Press {
-			switch e.Name {
-			case "S":
-
-				switch {
-				case ui.SettingsOpen:
-					if ui.SettingsState != nil {
-						ui.SettingsState.Apply(ui.settingsHost())
-					}
-					ui.saveState()
-				case ui.EditingEnv != nil:
-					ui.commitEditingEnv()
-					gtx.Execute(key.FocusCmd{})
-				case ui.SidebarSection == "flows" && ui.Flow != nil:
-					ui.Flow.SaveScenario()
-				default:
-					if ui.ActiveIdx >= 0 && ui.ActiveIdx < len(ui.Tabs) {
-						if col := ui.Tabs[ui.ActiveIdx].SaveToCollection(); col != nil {
-							ui.markCollectionDirty(col)
-						}
-					}
-				}
-			case "W":
-				if len(ui.Tabs) > 0 && !ui.closeConfirm.Open {
-					ui.requestCloseTab(ui.ActiveIdx)
-				}
-			case "F":
-				ui.findShortcut(gtx)
-			case key.NameReturn:
-				if ui.EditingEnv != nil {
-					ui.commitEditingEnv()
-					gtx.Execute(key.FocusCmd{})
-					break
-				}
-				if ui.SidebarSection == "flows" {
-					if ui.Flow != nil {
-						ui.Flow.ToggleRun(ui.flowHost())
-					}
-					break
-				}
-				if ui.ActiveIdx >= 0 && ui.ActiveIdx < len(ui.Tabs) {
-					tab := ui.Tabs[ui.ActiveIdx]
-					tab.SendMenuOpen = false
-					tab.ExecuteRequest(ui.rootCtx, ui.Window, ui.activeEnvSnapshot())
-					ui.saveState()
-				}
-			}
-		}
-	}
+	ui.handleContentKeys(gtx)
 
 	for i := range ui.Tabs {
 		tab := ui.Tabs[i]
@@ -1703,8 +1878,17 @@ func (ui *AppUI) layoutContent(gtx layout.Context) layout.Dimensions {
 					return
 				}
 				defer func() { _ = rc.Close() }()
-				_ = tab.ReqEditor.LoadFromReader(rc)
-				ui.Window.Invalidate()
+				data, rerr := io.ReadAll(io.LimitReader(rc, int64(workspace.RequestBodyMaxBytes)+1))
+				ui.postUI(func() {
+					if tab.Closed.Load() {
+						return
+					}
+					if rerr != nil {
+						_ = tab.ReqEditor.LoadFromReader(errReader{rerr})
+						return
+					}
+					_ = tab.ReqEditor.LoadFromReader(bytes.NewReader(data))
+				})
 			}(tab)
 		}
 	}
@@ -1751,9 +1935,6 @@ func (ui *AppUI) layoutContent(gtx layout.Context) layout.Dimensions {
 				others = append(others, t)
 			}
 		}
-		if keep >= 0 && keep < len(ui.Tabs) {
-			ui.ActiveIdx = keep
-		}
 		ui.requestCloseTabs(others)
 	}
 	for ui.TabCtxCloseAll.Clicked(gtx) {
@@ -1774,6 +1955,21 @@ func (ui *AppUI) layoutContent(gtx layout.Context) layout.Dimensions {
 	var finalX float32
 	var released bool
 
+	minSidebarWidth := gtx.Dp(unit.Dp(160))
+	maxSidebarWidth := gtx.Constraints.Max.X / 2
+	if room := gtx.Constraints.Max.X - gtx.Dp(unit.Dp(320)); room < maxSidebarWidth {
+		maxSidebarWidth = room
+	}
+	clampSidebar := func(w int) int {
+		if w > maxSidebarWidth {
+			w = maxSidebarWidth
+		}
+		if w < minSidebarWidth {
+			w = minSidebarWidth
+		}
+		return w
+	}
+
 	for {
 		e, ok := ui.SidebarDrag.Update(gtx.Metric, gtx.Source, gesture.Horizontal)
 		if !ok {
@@ -1783,7 +1979,7 @@ func (ui *AppUI) layoutContent(gtx layout.Context) layout.Dimensions {
 		switch e.Kind {
 		case pointer.Press:
 			ui.SidebarDragX = pos
-			ui.sidebarWidthPx = float32(ui.SidebarWidth)
+			ui.sidebarWidthPx = float32(clampSidebar(ui.SidebarWidth))
 		case pointer.Drag:
 			finalX = pos
 			moved = true
@@ -1792,25 +1988,10 @@ func (ui *AppUI) layoutContent(gtx layout.Context) layout.Dimensions {
 		}
 	}
 
-	minSidebarWidth := gtx.Dp(unit.Dp(160))
-	maxSidebarWidth := gtx.Constraints.Max.X / 2
-	if ui.SidebarWidth < minSidebarWidth {
-		ui.SidebarWidth = minSidebarWidth
-	}
-	if ui.SidebarWidth > maxSidebarWidth && maxSidebarWidth > minSidebarWidth {
-		ui.SidebarWidth = maxSidebarWidth
-	}
-
 	if moved {
 		ui.sidebarWidthPx += finalX - ui.SidebarDragX
 		ui.SidebarDragX = finalX
-		ui.SidebarWidth = int(ui.sidebarWidthPx + 0.5)
-		if ui.SidebarWidth < minSidebarWidth {
-			ui.SidebarWidth = minSidebarWidth
-		}
-		if ui.SidebarWidth > maxSidebarWidth && maxSidebarWidth > minSidebarWidth {
-			ui.SidebarWidth = maxSidebarWidth
-		}
+		ui.SidebarWidth = clampSidebar(int(ui.sidebarWidthPx + 0.5))
 		ui.Window.Invalidate()
 	}
 	if released {
@@ -1831,11 +2012,12 @@ func (ui *AppUI) layoutContent(gtx layout.Context) layout.Dimensions {
 		layout.Stacked(func(gtx layout.Context) layout.Dimensions {
 			horizChildren := []layout.FlexChild{}
 			gutterW := gtx.Dp(unit.Dp(36))
-			sidebarW := ui.SidebarWidth
+			sidebarW := clampSidebar(ui.SidebarWidth)
 			gutterOnly := hideSidebar || ui.SidebarSection == "har"
 			if gutterOnly {
 				sidebarW = gutterW
 			}
+			ui.contentLeft = sidebarW + 1
 			horizChildren = append(horizChildren,
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					gtx.Constraints.Min.X = sidebarW
@@ -1862,6 +2044,8 @@ func (ui *AppUI) layoutContent(gtx layout.Context) layout.Dimensions {
 					lineCol := theme.BorderSubtle
 					if !gutterOnly && ui.SidebarDrag.Dragging() {
 						lineCol = theme.Accent
+					} else if !gutterOnly && ui.sidebarDividerHover && !ui.popupOpen {
+						lineCol = theme.BorderLight
 					}
 					paint.FillShape(gtx.Ops, lineCol, clip.Rect{Min: image.Pt(0, 0), Max: image.Pt(vis, h)}.Op())
 
@@ -1869,16 +2053,29 @@ func (ui *AppUI) layoutContent(gtx layout.Context) layout.Dimensions {
 						return layout.Dimensions{Size: image.Point{X: vis, Y: h}}
 					}
 
-					hit := gtx.Dp(unit.Dp(4))
-					defer clip.Rect{Min: image.Pt(vis-hit, 0), Max: image.Pt(vis+1, h)}.Push(gtx.Ops).Pop()
-					pointer.CursorColResize.Add(gtx.Ops)
-					ui.SidebarDrag.Add(gtx.Ops)
-
-					event.Op(gtx.Ops, &ui.SidebarDrag)
+					if !ui.popupOpen || ui.SidebarDrag.Dragging() {
+						hit := gtx.Dp(unit.Dp(4))
+						macro := op.Record(gtx.Ops)
+						left := (vis - hit) / 2
+						area := clip.Rect{Min: image.Pt(left, 0), Max: image.Pt(left+hit, h)}.Push(gtx.Ops)
+						pointer.CursorColResize.Add(gtx.Ops)
+						ui.SidebarDrag.Add(gtx.Ops)
+						event.Op(gtx.Ops, &ui.SidebarDrag)
+						area.Pop()
+						op.Defer(gtx.Ops, macro.Stop())
+					}
 					for {
-						_, ok := gtx.Event(pointer.Filter{Target: &ui.SidebarDrag, Kinds: pointer.Move | pointer.Enter | pointer.Leave})
+						ev, ok := gtx.Event(pointer.Filter{Target: &ui.SidebarDrag, Kinds: pointer.Move | pointer.Enter | pointer.Leave})
 						if !ok {
 							break
+						}
+						if pe, ok := ev.(pointer.Event); ok {
+							switch pe.Kind {
+							case pointer.Enter:
+								ui.sidebarDividerHover = true
+							case pointer.Leave:
+								ui.sidebarDividerHover = false
+							}
 						}
 					}
 					return layout.Dimensions{Size: image.Point{X: vis, Y: h}}
@@ -1906,7 +2103,7 @@ func (ui *AppUI) layoutContent(gtx layout.Context) layout.Dimensions {
 			}
 
 			anchor := image.Pt(
-				int(ui.TabBar.TabCtxMenuPos.X)+ui.SidebarWidth+gtx.Dp(unit.Dp(4)),
+				int(ui.TabBar.TabCtxMenuPos.X)+ui.contentLeft+gtx.Dp(unit.Dp(4)),
 				int(ui.TabBar.TabCtxMenuPos.Y)+gtx.Dp(unit.Dp(4)),
 			)
 			widgets.DeferMenu(gtx, ui.Theme, &ui.TabBar.TabCtxMenuOpen, anchor, widgets.MenuMinWidthDp, []widgets.MenuItem{
@@ -1967,37 +2164,20 @@ func (ui *AppUI) layoutMainContent(gtx layout.Context) layout.Dimensions {
 				ui.wireWSHost(rt)
 
 				for rt.SendBtn.Clicked(gtx) {
-					rt.SendMenuOpen = false
-					if rt.RunOpen {
-						rt.RunnerAction(ui.rootCtx, ui.Window, ui.activeEnvSnapshot())
-						continue
-					}
-					if rt.Method == workspace.MethodWS {
-						ui.triggerWSAction(rt)
-					} else {
-						rt.ExecuteRequest(ui.rootCtx, ui.Window, ui.activeEnvSnapshot())
-					}
-					ui.saveState()
+					ui.dispatchSend(rt)
 				}
 				if rt.URLSubmitted {
 					rt.URLSubmitted = false
-					rt.SendMenuOpen = false
-					if rt.RunOpen {
-						rt.RunnerAction(ui.rootCtx, ui.Window, ui.activeEnvSnapshot())
-					} else {
-						if rt.Method == workspace.MethodWS {
-							ui.triggerWSAction(rt)
-						} else {
-							rt.ExecuteRequest(ui.rootCtx, ui.Window, ui.activeEnvSnapshot())
-						}
-						ui.saveState()
-					}
+					ui.dispatchSend(rt)
 				}
 				for rt.CancelBtn.Clicked(gtx) {
 					rt.CancelRequest()
 				}
 				for rt.SaveToFileBtn.Clicked(gtx) {
 					rt.SendMenuOpen = false
+					if rt.Method == workspace.MethodWS {
+						continue
+					}
 					suggested := rt.SuggestedFile
 					if suggested == "" {
 						suggested = utils.FilenameFromURL(rt.URLInput.Text())
@@ -2092,6 +2272,9 @@ func (ui *AppUI) layoutSidebarToggleBtn(gtx layout.Context) layout.Dimensions {
 			bg = theme.BgHover
 		}
 		paint.FillShape(gtx.Ops, bg, clip.Rect{Max: size}.Op())
+		if !disabled {
+			pointer.CursorPointer.Add(gtx.Ops)
+		}
 		ic := widgets.IconChevronL
 		if ui.hideSidebar() {
 			ic = widgets.IconChevronR
@@ -2100,26 +2283,21 @@ func (ui *AppUI) layoutSidebarToggleBtn(gtx layout.Context) layout.Dimensions {
 			s := gtx.Dp(unit.Dp(36))
 			gtx.Constraints.Min = image.Pt(s, s)
 			gtx.Constraints.Max = gtx.Constraints.Min
-			return ic.Layout(gtx, theme.FgMuted)
+			fg := theme.FgMuted
+			if disabled {
+				fg = theme.Mix(theme.BgDark, theme.FgMuted, 0.35)
+			}
+			return ic.Layout(gtx, fg)
 		})
 	})
 }
 
 func (ui *AppUI) SetSidebarSection(id string) {
-	switch {
-	case id == "har" && ui.SidebarSection != "har":
-		ui.sidebarHideSaved = ui.Settings.HideSidebar
-		ui.sidebarHideSavedSet = true
-		ui.Settings.HideSidebar = true
-	case id != "har" && ui.SidebarSection == "har" && ui.sidebarHideSavedSet:
-		ui.Settings.HideSidebar = ui.sidebarHideSaved
-		ui.sidebarHideSavedSet = false
-	}
 	ui.SidebarSection = id
 }
 
 func (ui *AppUI) hideSidebar() bool {
-	return ui.Settings.HideSidebar
+	return ui.Settings.HideSidebar || ui.SidebarSection == "har"
 }
 
 func (ui *AppUI) layoutSidebarSectionBtn(gtx layout.Context, clk *widget.Clickable, ic *widget.Icon, id string) layout.Dimensions {
@@ -2139,6 +2317,9 @@ func (ui *AppUI) layoutSidebarSectionBtn(gtx layout.Context, clk *widget.Clickab
 			bg = theme.BgHover
 		}
 		paint.FillShape(gtx.Ops, bg, clip.Rect{Max: size}.Op())
+		if !active {
+			pointer.CursorPointer.Add(gtx.Ops)
+		}
 		if active {
 			indW := gtx.Dp(unit.Dp(2))
 			paint.FillShape(gtx.Ops, theme.Accent, clip.Rect{Max: image.Pt(indW, size.Y)}.Op())
@@ -2185,7 +2366,7 @@ func (ui *AppUI) flowHost() *flow.Host {
 		EnvOptions: func() []flow.EnvOption {
 			opts := []flow.EnvOption{{ID: "", Name: "Active environment"}}
 			for _, e := range ui.Environments {
-				if e != nil && e.Data != nil {
+				if e != nil && e.Data != nil && !e.IsSeparator {
 					opts = append(opts, flow.EnvOption{ID: e.Data.ID, Name: e.Data.Name})
 				}
 			}
@@ -2217,14 +2398,14 @@ func (ui *AppUI) flowHost() *flow.Host {
 
 func (ui *AppUI) layoutFlowSection(gtx layout.Context) layout.Dimensions {
 	if ui.Flow == nil {
-		ui.Flow = flow.NewEditor()
+		ui.Flow = ui.newFlowEditor()
 	}
 	return ui.Flow.Layout(gtx, ui.Theme, ui.flowHost())
 }
 
 func (ui *AppUI) copyTabToScenario(tab *workspace.RequestTab) {
 	if ui.Flow == nil {
-		ui.Flow = flow.NewEditor()
+		ui.Flow = ui.newFlowEditor()
 	}
 	req := flow.TabRequest{
 		Name:   tab.GetCleanTitle(),

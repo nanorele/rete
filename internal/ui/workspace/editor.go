@@ -338,6 +338,78 @@ func (v *RequestEditor) Replace(start, end int, s string) bool {
 	return true
 }
 
+func (v *RequestEditor) indentLines(start, end int, outdent bool) bool {
+	blockStart, _ := v.sourceLineBoundsAt(start)
+	last := end
+	if end > start && v.text[end-1] == '\n' {
+		last = end - 1
+	}
+	_, blockEnd := v.sourceLineBoundsAt(last)
+	step := settings.JSONIndent
+	if step < 1 {
+		step = 2
+	}
+	out := make([]byte, 0, blockEnd-blockStart+16)
+	newStart, newEnd := start, end
+	for pos := blockStart; pos <= blockEnd; {
+		lineEnd := pos
+		for lineEnd < blockEnd && v.text[lineEnd] != '\n' {
+			lineEnd++
+		}
+		line := v.text[pos:lineEnd]
+		delta := 0
+		switch {
+		case !outdent:
+			if len(line) > 0 {
+				out = append(out, '\t')
+				delta = 1
+			}
+		case len(line) > 0 && line[0] == '\t':
+			line = line[1:]
+			delta = -1
+		default:
+			n := 0
+			for n < len(line) && n < step && line[n] == ' ' {
+				n++
+			}
+			line = line[n:]
+			delta = -n
+		}
+		out = append(out, line...)
+		if delta > 0 {
+			if start > pos {
+				newStart += delta
+			}
+			if end > pos {
+				newEnd += delta
+			}
+		} else if delta < 0 {
+			newStart -= min(-delta, max(start-pos, 0))
+			newEnd -= min(-delta, max(end-pos, 0))
+		}
+		if lineEnd >= blockEnd {
+			break
+		}
+		out = append(out, '\n')
+		pos = lineEnd + 1
+	}
+	if bytes.Equal(out, v.text[blockStart:blockEnd]) {
+		return false
+	}
+	backward := v.selStart > v.selEnd
+	if !v.Replace(blockStart, blockEnd, string(out)) {
+		return false
+	}
+	if newEnd < newStart {
+		newEnd = newStart
+	}
+	v.selStart, v.selEnd = newStart, newEnd
+	if backward {
+		v.selStart, v.selEnd = newEnd, newStart
+	}
+	return true
+}
+
 func (v *RequestEditor) recordEdit(op editOp) {
 	v.dirty = true
 	if v.suppressHistory {
@@ -1087,7 +1159,12 @@ func (s RequestEditorStyle) Layout(gtx layout.Context) layout.Dimensions {
 				}
 			case key.NameTab:
 				start, end := v.normSel()
-				if v.Replace(start, end, "\t") {
+				if outdent := ke.Modifiers.Contain(key.ModShift); outdent || bytes.IndexByte(v.text[start:end], '\n') >= 0 {
+					if v.indentLines(start, end, outdent) {
+						v.ensureCaretVisible()
+						v.pushIMEState(gtx)
+					}
+				} else if v.Replace(start, end, "\t") {
 					caret := start + 1
 					v.selStart = caret
 					v.selEnd = caret
@@ -1294,6 +1371,9 @@ func (s RequestEditorStyle) Layout(gtx layout.Context) layout.Dimensions {
 		hasSel = v.selStart != v.selEnd
 		v.pushIMEState(gtx)
 	}
+	if v.dirty {
+		gtx.Execute(op.InvalidateCmd{})
+	}
 
 	const blinkPeriod = 500 * time.Millisecond
 	const blinkSolid = blinkPeriod
@@ -1451,7 +1531,7 @@ func (v *RequestEditor) paintChunk(
 	}
 
 	if varScan {
-		v.paintVarHighlights(gtx, absStart, absEnd, yOff, charAdv, exactLineH, s.Wrap, innerW, s.Env, glyphs)
+		v.paintVarHighlights(gtx, absStart, absEnd, chunkH, yOff, charAdv, exactLineH, s.Wrap, innerW, s.Env, glyphs)
 	}
 
 	paintStart, paintEnd, xOff, totalCols := absStart, absEnd, 0, 0
@@ -1516,7 +1596,7 @@ type requestVarClickTag struct {
 func (v *RequestEditor) paintVarHighlights(
 	gtx layout.Context,
 	chunkStart, chunkEnd int,
-	yOff int,
+	chunkH, yOff int,
 	advance fixed.Int26_6,
 	exactLineH int,
 	wrap bool,
@@ -1527,12 +1607,16 @@ func (v *RequestEditor) paintVarHighlights(
 	if advance <= 0 || chunkEnd <= chunkStart {
 		return
 	}
+	if chunkH < exactLineH {
+		chunkH = exactLineH
+	}
+	chunkBottom := yOff + chunkH
 	chunkText := v.text[chunkStart:chunkEnd]
 	if !bytesContainsTwoBraces(chunkText) {
 		return
 	}
 	cornerR := gtx.Dp(unit.Dp(3))
-	padY := gtx.Dp(unit.Dp(2))
+	var segs []image.Rectangle
 
 	idx := 0
 	for idx < len(chunkText) {
@@ -1546,7 +1630,7 @@ func (v *RequestEditor) paintVarHighlights(
 			bgColor = theme.VarFound
 		}
 
-		var hitRect image.Rectangle
+		segs = segs[:0]
 		if !wrap {
 			startRune := byteToRuneIdx(chunkText, s)
 			endRune := byteToRuneIdx(chunkText, e)
@@ -1555,42 +1639,49 @@ func (v *RequestEditor) paintVarHighlights(
 			}
 			x1 := colToPx(startRune) - v.scrollX
 			x2 := colToPx(endRune) - v.scrollX
-			hitRect = image.Rect(x1, yOff-padY, x2, yOff+exactLineH+padY)
-			paint.FillShape(gtx.Ops, bgColor, clip.UniformRRect(hitRect, cornerR).Op(gtx.Ops))
+			segs = append(segs, image.Rect(x1, yOff, x2, chunkBottom))
 		} else {
 			startX, startLine := widgets.CaretXYInWrap(glyphs, s)
 			endX, endLine := widgets.CaretXYInWrap(glyphs, e)
-			fullWidth := viewportW
 			for ln := startLine; ln <= endLine; ln++ {
 				x1 := 0
-				x2 := fullWidth
+				x2 := endX
 				if ln == startLine {
 					x1 = startX
 				}
-				if ln == endLine {
-					x2 = endX
+				if ln != endLine {
+					x2 = wrapSubLineEndX(glyphs, ln, viewportW)
+				}
+				if x2 <= x1 {
+					continue
 				}
 				y := yOff + ln*exactLineH
-				rect := image.Rect(x1, y-padY, x2, y+exactLineH+padY)
-				paint.FillShape(gtx.Ops, bgColor, clip.UniformRRect(rect, cornerR).Op(gtx.Ops))
-				if ln == startLine {
-					hitRect = rect
+				bottom := y + exactLineH
+				if y+2*exactLineH > chunkBottom {
+					bottom = chunkBottom
 				}
+				segs = append(segs, image.Rect(x1, y, x2, bottom))
 			}
 		}
+		for _, r := range segs {
+			paint.FillShape(gtx.Ops, bgColor, clip.UniformRRect(r, cornerR).Op(gtx.Ops))
+		}
 
-		if faker.IsDynamic(name) {
+		if faker.IsDynamic(name) || len(segs) == 0 {
 			idx = e
 			continue
 		}
 		chipStart := chunkStart + s
 		chipEnd := chunkStart + e
 		tag := requestVarClickTag{ed: v, start: chipStart}
-		stack := clip.Rect(hitRect).Push(gtx.Ops)
-		pointer.CursorPointer.Add(gtx.Ops)
-		event.Op(gtx.Ops, tag)
-		v.processVarChipEvents(gtx, tag, hitRect, name, chipStart, chipEnd)
-		stack.Pop()
+		for _, r := range segs {
+			stack := clip.Rect(r).Push(gtx.Ops)
+			pointer.CursorPointer.Add(gtx.Ops)
+			event.Op(gtx.Ops, tag)
+			stack.Pop()
+		}
+		v.processVarChipEvents(gtx, tag, segs[0], name, chipStart, chipEnd)
+		widgets.ConfirmVarHover(v, chipStart)
 
 		idx = e
 	}
@@ -1632,10 +1723,11 @@ func (v *RequestEditor) processVarChipEvents(
 			originX := widgets.GlobalPointerPos.X - pe.Position.X
 			originY := widgets.GlobalPointerPos.Y - pe.Position.Y
 			widgets.GlobalVarHover = &widgets.VarHoverState{
-				Name:   name,
-				Pos:    f32.Pt(originX+float32(rect.Min.X), originY+float32(rect.Max.Y)),
-				Editor: v,
-				Range:  struct{ Start, End int }{chipStart, chipEnd},
+				Name:    name,
+				Pos:     f32.Pt(originX+float32(rect.Min.X), originY+float32(rect.Max.Y)),
+				Editor:  v,
+				Range:   struct{ Start, End int }{chipStart, chipEnd},
+				Tracked: true,
 			}
 		case pointer.Leave:
 			if widgets.GlobalVarHover != nil &&

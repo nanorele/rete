@@ -29,7 +29,7 @@ func boxed(gtx layout.Context, w layout.Widget) layout.Dimensions {
 	dims := w(gtx)
 	call := macro.Stop()
 	sz := dims.Size
-	paint.FillShape(gtx.Ops, theme.BgField, clip.UniformRRect(image.Rectangle{Max: sz}, 4).Op(gtx.Ops))
+	paint.FillShape(gtx.Ops, theme.BgField, clip.Rect{Max: sz}.Op())
 	call.Add(gtx.Ops)
 	widgets.PaintBorder1px(gtx, sz, theme.Border)
 	return dims

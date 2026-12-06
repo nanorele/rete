@@ -72,6 +72,10 @@ func NewResponseViewer() *ResponseViewer {
 }
 
 func (v *ResponseViewer) SetText(s string) {
+	v.textGen++
+	if v.tokPending {
+		v.text = nil
+	}
 	if cap(v.text) < len(s) {
 		v.text = make([]byte, 0, len(s))
 	}
@@ -184,6 +188,7 @@ func (s ResponseViewerStyle) Layout(gtx layout.Context) layout.Dimensions {
 		return layout.Dimensions{Size: size}
 	}
 
+	v.collectTokenJob(s.Lang)
 	if s.Lang != syntax.LangPlain && len(v.text) > settings.SyntaxHighlightMaxMB*1024*1024 {
 		if v.tokens != nil {
 			v.tokens = nil
@@ -191,13 +196,39 @@ func (s ResponseViewerStyle) Layout(gtx layout.Context) layout.Dimensions {
 			v.tokensTxt = 0
 			v.tokensDirty = false
 		}
+	} else if s.Lang != syntax.LangPlain && len(v.text) > asyncTokenizeMinBytes {
+		if s.Lang != v.tokensLang || v.tokensGen != v.textGen {
+			v.tokens = nil
+			v.tokensLang = s.Lang
+			v.tokensTxt = 0
+			v.tokensGen = v.textGen
+		}
+		switch {
+		case v.tokPending:
+			gtx.Execute(op.InvalidateCmd{At: gtx.Now.Add(tokenPollInterval)})
+		case v.tokens == nil:
+			v.startTokenJob(s.Lang)
+			gtx.Execute(op.InvalidateCmd{At: gtx.Now.Add(tokenPollInterval)})
+		case v.tokensDirty || len(v.text) != v.tokensTxt:
+			if !v.tokensDirty {
+				v.tokensDirty = true
+				v.tokensChanged = time.Now()
+			}
+			if wait := tokenizeDebounce - time.Since(v.tokensChanged); wait > 0 {
+				gtx.Execute(op.InvalidateCmd{At: gtx.Now.Add(wait)})
+			} else {
+				v.startTokenJob(s.Lang)
+				gtx.Execute(op.InvalidateCmd{At: gtx.Now.Add(tokenPollInterval)})
+			}
+		}
 	} else if s.Lang != syntax.LangPlain {
 		langChanged := s.Lang != v.tokensLang
 		sizeChanged := len(v.text) != v.tokensTxt
-		if langChanged || v.tokens == nil {
+		if langChanged || v.tokens == nil || v.tokensGen != v.textGen {
 			v.tokens = syntax.Tokenize(s.Lang, v.text)
 			v.tokensLang = s.Lang
 			v.tokensTxt = len(v.text)
+			v.tokensGen = v.textGen
 			v.tokensDirty = false
 		} else if v.tokensDirty || sizeChanged {
 			if !v.tokensDirty {

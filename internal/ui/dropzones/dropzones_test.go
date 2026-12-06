@@ -77,8 +77,8 @@ func TestRebuildZones_LibraryUsesSidebarBands(t *testing.T) {
 		},
 	})
 
-	if len(s.zones) != 3 {
-		t.Fatalf("library sidebar must expose 3 zones, got %d", len(s.zones))
+	if len(s.zones) != 4 || s.zones[3].id != autoZone {
+		t.Fatalf("library sidebar must expose 3 zones and the whole-window fallback, got %+v", s.zones)
 	}
 	want := []struct {
 		id   string
@@ -99,8 +99,8 @@ func TestRebuildZones_NoneForMITM(t *testing.T) {
 	s := new(State)
 	s.TopY = 30
 	s.RebuildZones(dropGtx(image.Pt(1000, 700)), &Host{SidebarSection: "mitm"})
-	if len(s.zones) != 0 {
-		t.Errorf("MITM sidebar must not host library zones, got %+v", s.zones)
+	if len(s.zones) != 1 || s.zones[0].id != autoZone {
+		t.Errorf("MITM sidebar must not host library zones, only the fallback, got %+v", s.zones)
 	}
 }
 
@@ -108,17 +108,20 @@ func TestRebuildZones_NoneWhenSidebarHidden(t *testing.T) {
 	s := new(State)
 	s.TopY = 30
 	s.RebuildZones(dropGtx(image.Pt(1000, 700)), &Host{SidebarSection: "requests", SidebarHidden: true})
-	if len(s.zones) != 0 {
-		t.Errorf("a hidden sidebar must expose no library zones, got %+v", s.zones)
+	if len(s.zones) != 1 || s.zones[0].id != autoZone {
+		t.Errorf("a hidden sidebar must expose no library zones, only the fallback, got %+v", s.zones)
 	}
 }
 
 func TestRebuildZones_NoneWhenBlocked(t *testing.T) {
 	s := new(State)
 	s.TopY = 30
-	s.RebuildZones(dropGtx(image.Pt(1000, 700)), &Host{SidebarSection: "har", Blocked: true})
-	if len(s.zones) != 0 {
-		t.Errorf("a blocked overlay must expose no zones, got %+v", s.zones)
+	s.RebuildZones(dropGtx(image.Pt(1000, 700)), &Host{
+		SidebarSection: "requests", Blocked: true,
+		SidebarZones: []sidebar.DropZoneRect{{ID: "collections", Rect: image.Rect(36, 0, 260, 320)}},
+	})
+	if len(s.zones) != 1 || s.zones[0].id != autoZone {
+		t.Errorf("a blocked overlay must expose no library zones, only the fallback, got %+v", s.zones)
 	}
 }
 
@@ -370,8 +373,8 @@ func TestRebuildZones_ClearsPreviousZones(t *testing.T) {
 		t.Fatalf("precondition: want 1 zone, got %d", len(s.zones))
 	}
 	s.RebuildZones(dropGtx(image.Pt(1000, 700)), &Host{SidebarSection: "mitm"})
-	if len(s.zones) != 0 {
-		t.Errorf("switching to a zone-less section must clear stale zones, got %+v", s.zones)
+	if len(s.zones) != 1 || s.zones[0].id != autoZone {
+		t.Errorf("switching section must clear stale zones, got %+v", s.zones)
 	}
 }
 
@@ -633,4 +636,97 @@ func TestRouteDroppedFiles_HARZoneWithoutPathsIsNoop(t *testing.T) {
 	s.host = host
 	s.zones = []dropZone{{id: "har", rect: image.Rect(0, 0, 100, 100)}}
 	s.routeDroppedFiles(droppedPayload{pos: f32.Pt(50, 50)})
+}
+
+func TestEveryPlaceThatAcceptsADropIsHighlighted(t *testing.T) {
+	for _, host := range []*Host{
+		{SidebarSection: "requests"},
+		{SidebarSection: "requests", SidebarHidden: true},
+		{SidebarSection: "flows"},
+		{SidebarSection: "mitm"},
+		{SidebarSection: "netlimit"},
+		{SidebarSection: "requests", Blocked: true},
+		{SidebarSection: "har"},
+		{SidebarSection: "har", Blocked: true},
+	} {
+		s := new(State)
+		s.TopY = 30
+		s.RebuildZones(dropGtx(image.Pt(1000, 700)), host)
+		for _, p := range []f32.Point{f32.Pt(600, 400), f32.Pt(10, 690), f32.Pt(990, 40)} {
+			if s.zoneAt(p) == "" {
+				t.Errorf("section %q hidden=%v blocked=%v: a file dropped at %v is imported but no zone is shown there", host.SidebarSection, host.SidebarHidden, host.Blocked, p)
+			}
+		}
+	}
+}
+
+func TestSidebarZonesWinOverTheFallback(t *testing.T) {
+	s := new(State)
+	s.TopY = 30
+	s.RebuildZones(dropGtx(image.Pt(1000, 700)), &Host{
+		SidebarSection: "requests",
+		SidebarZones:   []sidebar.DropZoneRect{{ID: "collections", Rect: image.Rect(36, 0, 260, 320)}},
+	})
+	if got := s.zoneAt(f32.Pt(100, 100)); got != "collections" {
+		t.Fatalf("zone over the Collections band = %q", got)
+	}
+	if got := s.zoneAt(f32.Pt(600, 100)); got != autoZone {
+		t.Fatalf("zone over the main area = %q", got)
+	}
+}
+
+func TestZoneLabelSitsOnAPlateInsideTheFreeArea(t *testing.T) {
+	s := new(State)
+	s.TopY = 30
+	th := material.NewTheme()
+	host := &Host{
+		Theme:          th,
+		SidebarSection: "requests",
+		SidebarZones:   []sidebar.DropZoneRect{{ID: "collections", Rect: image.Rect(36, 0, 260, 640)}},
+	}
+	gtx := dropGtx(image.Pt(1000, 700))
+	s.RebuildZones(gtx, host)
+	s.Dragged(host, f32.Pt(600, 300), true)
+	plates := map[string]image.Rectangle{}
+	DebugLabelPlate = func(label string, r image.Rectangle) { plates[label] = r }
+	defer func() { DebugLabelPlate = nil }()
+	s.LayoutOverlay(gtx, host)
+	auto, ok := plates["Drop a collection, environment or script to import"]
+	if !ok {
+		t.Fatalf("no label plate for the fallback zone: %v", plates)
+	}
+	if auto.Min.X < 260 || auto.Max.X > 1000 {
+		t.Fatalf("the fallback label %v must sit in the area right of the sidebar zones (x 260..1000)", auto)
+	}
+	col, ok := plates["Collections"]
+	if !ok || !col.In(image.Rect(36, 30, 260, 670)) {
+		t.Fatalf("the Collections label plate %v must stay inside its zone", col)
+	}
+}
+
+func TestDraggedRedrawsOnlyWhenTheZoneChanges(t *testing.T) {
+	s := new(State)
+	s.TopY = 30
+	host := &Host{
+		SidebarSection: "requests",
+		SidebarZones:   []sidebar.DropZoneRect{{ID: "collections", Rect: image.Rect(36, 0, 260, 320)}},
+	}
+	s.RebuildZones(dropGtx(image.Pt(1000, 700)), host)
+	s.Dragged(host, f32.Pt(600, 300), true)
+	if s.hover != autoZone {
+		t.Fatalf("hover = %q", s.hover)
+	}
+	before := s.hover
+	s.Dragged(host, f32.Pt(610, 310), true)
+	if s.hover != before {
+		t.Fatal("moving inside one zone changed the hovered zone")
+	}
+	s.Dragged(host, f32.Pt(100, 100), true)
+	if s.hover != "collections" {
+		t.Fatalf("hover over the Collections band = %q", s.hover)
+	}
+	s.Dragged(host, f32.Pt(100, 100), false)
+	if s.hover != "" || s.active {
+		t.Fatal("leaving the window must clear the hover")
+	}
 }

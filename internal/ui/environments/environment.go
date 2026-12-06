@@ -66,6 +66,7 @@ type EnvironmentUI struct {
 	RenamingFocused bool
 	InlineNameEd    widget.Editor
 	LastClickAt     time.Time
+	ActiveBeforeTap string
 	NameScroll      widgets.ScrollLabel
 	Drag            gesture.Drag
 	DragOriginY     float32

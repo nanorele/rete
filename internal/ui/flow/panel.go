@@ -12,6 +12,7 @@ import (
 
 	"github.com/nanorele/gio/f32"
 	"github.com/nanorele/gio/font"
+	"github.com/nanorele/gio/io/event"
 	"github.com/nanorele/gio/io/key"
 	"github.com/nanorele/gio/io/pointer"
 	"github.com/nanorele/gio/layout"
@@ -50,7 +51,9 @@ func (ed *Editor) layoutPanel(gtx layout.Context, th *material.Theme, host *Host
 		ed.ToggleRun(host)
 	}
 	for ed.BtnStep.Clicked(gtx) {
-		ed.Runner.Step()
+		if ed.Runner.Paused() {
+			ed.Runner.Step()
+		}
 	}
 	for ed.BtnStepMode.Clicked(gtx) {
 		ed.Runner.SetStepMode(!ed.Runner.StepMode())
@@ -59,7 +62,11 @@ func (ed *Editor) layoutPanel(gtx layout.Context, th *material.Theme, host *Host
 		ed.SaveScenario()
 	}
 	for ed.BtnNew.Clicked(gtx) {
-		ed.CreateNew()
+		if ed.Runner.Running() {
+			ed.note = "Stop the run before starting a new scenario"
+		} else {
+			ed.CreateNew()
+		}
 	}
 
 	divider := layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -83,18 +90,31 @@ func (ed *Editor) layoutPanel(gtx layout.Context, th *material.Theme, host *Host
 		}),
 		divider,
 		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-			return material.List(th, &ed.panelList).Layout(gtx, 1, func(gtx layout.Context, _ int) layout.Dimensions {
-				inset := layout.Inset{Left: unit.Dp(10), Right: unit.Dp(14), Bottom: unit.Dp(12)}
-				if ed.panelCompact {
-					inset = layout.Inset{Left: unit.Dp(6), Right: unit.Dp(6), Bottom: unit.Dp(12)}
-				}
-				return inset.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					switch ed.mode {
-					case modeHistory:
-						return ed.layoutHistory(gtx, th)
-					default:
-						return ed.layoutProps(gtx, th)
+			inset := layout.Inset{Left: unit.Dp(10), Right: unit.Dp(14)}
+			if ed.panelCompact {
+				inset = layout.Inset{Left: unit.Dp(6), Right: unit.Dp(6)}
+			}
+			if ed.mode == modeHistory {
+				ed.histList.Axis = layout.Vertical
+				count, row := ed.historyRows(gtx, th)
+				hl := material.List(th, &ed.histList)
+				hl.AnchorStrategy = material.Overlay
+				return hl.Layout(gtx, count, func(gtx layout.Context, i int) layout.Dimensions {
+					in := inset
+					if i == count-1 {
+						in.Bottom = unit.Dp(12)
 					}
+					return in.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						return row(gtx, i)
+					})
+				})
+			}
+			inset.Bottom = unit.Dp(12)
+			pl := material.List(th, &ed.panelList)
+			pl.AnchorStrategy = material.Overlay
+			return pl.Layout(gtx, 1, func(gtx layout.Context, _ int) layout.Dimensions {
+				return inset.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					return ed.layoutProps(gtx, th)
 				})
 			})
 		}),
@@ -105,12 +125,15 @@ func (ed *Editor) layoutModeToggle(gtx layout.Context, th *material.Theme) layou
 	tab := func(gtx layout.Context, clk *widget.Clickable, title string, ic *widget.Icon, active bool) layout.Dimensions {
 		return clk.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			bg := theme.Bg
-			if active || clk.Hovered() {
+			if active {
 				bg = theme.BgHover
+			} else if clk.Hovered() {
+				bg = theme.Mix(theme.Bg, theme.BgHover, 0.5)
 			}
 			sz := image.Pt(gtx.Constraints.Min.X, gtx.Dp(unit.Dp(34)))
 			gtx.Constraints.Min = sz
 			paint.FillShape(gtx.Ops, bg, clip.Rect{Max: sz}.Op())
+			pointer.CursorPointer.Add(gtx.Ops)
 			if active {
 				ih := gtx.Dp(unit.Dp(2))
 				paint.FillShape(gtx.Ops, theme.Accent, clip.Rect{Min: image.Pt(0, sz.Y-ih), Max: sz}.Op())
@@ -163,6 +186,7 @@ var statusShortener = strings.NewReplacer(
 )
 
 func (ed *Editor) statusLine(gtx layout.Context, th *material.Theme) layout.Dimensions {
+	ed.refreshWarnNote()
 	status := ed.Runner.Status()
 	note := ed.note
 	sp := unit.Sp(11)
@@ -170,29 +194,53 @@ func (ed *Editor) statusLine(gtx layout.Context, th *material.Theme) layout.Dime
 		status = statusShortener.Replace(status)
 		sp = unit.Sp(10)
 	}
-	var children []layout.FlexChild
-	add := func(txt string, col color.NRGBA) {
-		if txt == "" {
-			return
-		}
-		children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+	warn := strings.HasPrefix(note, warnNote)
+	if warn {
+		note = strings.TrimPrefix(note, warnNote)
+	}
+	m := op.Record(gtx.Ops)
+	lineH := material.Label(th, sp, "Ag").Layout(gtx).Size.Y
+	m.Stop()
+	line := func(txt string, col color.NRGBA, icon bool) layout.FlexChild {
+		return layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return layout.Inset{Top: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				size := image.Pt(gtx.Constraints.Max.X, lineH)
+				if txt == "" {
+					return layout.Dimensions{Size: size}
+				}
+				defer clip.Rect{Max: size}.Push(gtx.Ops).Pop()
+				x := 0
+				if icon {
+					is := lineH * 3 / 4
+					drawWarnIcon(gtx, f32.Pt(0, float32(lineH-is)/2), float32(is), warnColor)
+					x = is + gtx.Dp(unit.Dp(4))
+				}
+				defer op.Offset(image.Pt(x, 0)).Push(gtx.Ops).Pop()
+				gtx.Constraints = layout.Constraints{Max: image.Pt(size.X-x, lineH)}
 				lbl := material.Label(th, sp, txt)
 				lbl.Color = col
-				return lbl.Layout(gtx)
+				lbl.MaxLines = 1
+				lbl.Truncator = "…"
+				lbl.Layout(gtx)
+				return layout.Dimensions{Size: size}
 			})
-		}))
+		})
 	}
-	add(status, theme.FgMuted)
 	noteCol := theme.FgMuted
-	if strings.HasPrefix(note, "⚠") {
-		noteCol = color.NRGBA{R: 235, G: 180, B: 60, A: 255}
+	if warn {
+		noteCol = warnColor
 	}
-	add(note, noteCol)
-	if len(children) == 0 {
-		return layout.Dimensions{}
-	}
-	return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
+	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+		line(status, theme.FgMuted, false),
+		line(note, noteCol, warn),
+	)
+}
+
+func hand(gtx layout.Context, d layout.Dimensions) layout.Dimensions {
+	st := clip.Rect{Max: d.Size}.Push(gtx.Ops)
+	pointer.CursorPointer.Add(gtx.Ops)
+	st.Pop()
+	return d
 }
 
 func (ed *Editor) squareIconBtn(gtx layout.Context, clk *widget.Clickable, ic *widget.Icon, s int, bg, fg color.NRGBA) layout.Dimensions {
@@ -203,6 +251,7 @@ func (ed *Editor) squareIconBtn(gtx layout.Context, clk *widget.Clickable, ic *w
 		rect := image.Rectangle{Max: image.Pt(s, s)}
 		rr := gtx.Dp(unit.Dp(5))
 		paint.FillShape(gtx.Ops, bg, clip.UniformRRect(rect, rr).Op(gtx.Ops))
+		pointer.CursorPointer.Add(gtx.Ops)
 		isz := s * 3 / 5
 		off := (s - isz) / 2
 		defer op.Offset(image.Pt(off, off)).Push(gtx.Ops).Pop()
@@ -297,7 +346,7 @@ func (ed *Editor) layoutRunBlock(gtx layout.Context, th *material.Theme) layout.
 					btn.TextSize = unit.Sp(13)
 					btn.Inset = layout.Inset{Top: unit.Dp(8), Bottom: unit.Dp(8)}
 					gtx.Constraints.Min.X = gtx.Constraints.Max.X
-					return btn.Layout(gtx)
+					return hand(gtx, btn.Layout(gtx))
 				}),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					if !running || !stepMode {
@@ -330,11 +379,20 @@ func (ed *Editor) layoutRunBlock(gtx layout.Context, th *material.Theme) layout.
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			saveBtn := func(gtx layout.Context) layout.Dimensions {
 				btn := widgets.PrimaryButton(th, &ed.BtnSave, "Save")
-				return btn.Layout(gtx)
+				btn.Inset.Top, btn.Inset.Bottom = unit.Dp(7), unit.Dp(7)
+				return hand(gtx, btn.Layout(gtx))
 			}
 			newBtn := func(gtx layout.Context) layout.Dimensions {
-				btn := widgets.FilledButton(th, &ed.BtnNew, "New", theme.BgSecondary, theme.Fg)
-				return btn.Layout(gtx)
+				fg := theme.Fg
+				if running {
+					fg = theme.FgDisabled
+				}
+				btn := widgets.FilledButton(th, &ed.BtnNew, "New", theme.BgSecondary, fg)
+				btn.Inset.Top, btn.Inset.Bottom = unit.Dp(7), unit.Dp(7)
+				if running {
+					return btn.Layout(gtx)
+				}
+				return hand(gtx, btn.Layout(gtx))
 			}
 			if gtx.Constraints.Max.X < gtx.Dp(unit.Dp(230)) {
 				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
@@ -424,19 +482,18 @@ func (ed *Editor) handlePaletteItemEvents(gtx layout.Context, i int, it paletteI
 }
 
 func (ed *Editor) handleBlockItemEvents(gtx layout.Context, i int, b BlockInfo) {
-	for ed.blockBtns[i].Clicked(gtx) {
+	row := ed.blockRow(b.ID)
+	for row.btn.Clicked(gtx) {
 		if !ed.blockDragActive {
 			ed.addBlock(b.ID)
 		}
 	}
-	for ed.blockDelBtns[i].Clicked(gtx) {
-		if err := DeleteBlock(b.ID); err != nil {
-			ed.note = "Block delete failed: " + err.Error()
-		}
+	for row.del.Clicked(gtx) {
+		ed.askDeleteBlock(b)
 	}
 	for {
 		ev, ok := gtx.Event(pointer.Filter{
-			Target: &ed.blockDragTags[i],
+			Target: &row.drag,
 			Kinds:  pointer.Press | pointer.Drag | pointer.Release | pointer.Cancel,
 		})
 		if !ok {
@@ -454,19 +511,24 @@ func (ed *Editor) handleBlockItemEvents(gtx layout.Context, i int, b BlockInfo) 
 			ed.blockDragOn = true
 			ed.blockDragActive = false
 			ed.blockDragOrigin = f32.Pt(float32(ed.canvasOrig.X), float32(ed.canvasOrig.Y))
-			if i < len(ed.customRows) {
-				ed.blockDragOrigin = ed.blockDragOrigin.Add(f32.Pt(float32(ed.customRows[i].Min.X), float32(ed.customRows[i].Min.Y)))
+			if i < len(ed.customRowOrig) {
+				ed.blockDragOrigin = ed.blockDragOrigin.Add(f32.Pt(float32(ed.customRowOrig[i].X), float32(ed.customRowOrig[i].Y)))
 			}
+			ed.blockDragPress = pe.Position
 			ed.blockDragWin = ed.blockDragOrigin.Add(pe.Position)
 		case pointer.Drag:
-			if ed.blockDragOn && ed.blockDragIdx == i {
+			if ed.blockDragOn && ed.blockDragID == b.ID {
 				ed.blockDragWin = ed.blockDragOrigin.Add(pe.Position)
+				if !ed.blockDragActive && dist(pe.Position, ed.blockDragPress) <= ed.slop() {
+					break
+				}
 				if local, over := ed.windowToCanvas(ed.blockDragWin); over {
-					ed.blockDragActive = !image.Pt(int(local.X), int(local.Y)).In(ed.paletteBar)
+					lp := image.Pt(int(local.X), int(local.Y))
+					ed.blockDragActive = !lp.In(ed.paletteBar) && !lp.In(ed.customPopup)
 				}
 			}
 		case pointer.Release:
-			if ed.blockDragOn && ed.blockDragIdx == i && ed.blockDragActive {
+			if ed.blockDragOn && ed.blockDragID == b.ID && ed.blockDragActive {
 				ed.blockDragWin = ed.blockDragOrigin.Add(pe.Position)
 				ed.dropBlockAtWindow(b.ID, ed.blockDragWin)
 			}
@@ -480,6 +542,28 @@ func (ed *Editor) handleBlockItemEvents(gtx layout.Context, i int, b BlockInfo) 
 	}
 }
 
+func (ed *Editor) askDeleteBlock(b BlockInfo) {
+	id := b.ID
+	do := func() {
+		if err := DeleteBlock(id); err != nil {
+			ed.note = "Block delete failed: " + err.Error()
+		}
+		if ed.win != nil {
+			ed.win.Invalidate()
+		}
+	}
+	if ed.ConfirmDelete == nil {
+		do()
+		return
+	}
+	name := b.Name
+	if name == "" {
+		name = "Block"
+	}
+	ed.customMenuOpen = false
+	ed.ConfirmDelete("Delete block \""+name+"\"?", "This cannot be undone.", do)
+}
+
 func (ed *Editor) sectionLabel(gtx layout.Context, th *material.Theme, txt string) layout.Dimensions {
 	return layout.Inset{Top: unit.Dp(10), Bottom: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		lbl := material.Label(th, unit.Sp(11), txt)
@@ -489,18 +573,55 @@ func (ed *Editor) sectionLabel(gtx layout.Context, th *material.Theme, txt strin
 }
 
 func (ed *Editor) borderedEditor(gtx layout.Context, th *material.Theme, e *widget.Editor, hint string) layout.Dimensions {
+	return ed.fieldEditor(gtx, th, e, hint, nil)
+}
+
+func (ed *Editor) fieldEditor(gtx layout.Context, th *material.Theme, e *widget.Editor, hint string, onSubmit func()) layout.Dimensions {
 	rr := gtx.Dp(unit.Dp(4))
+	if e.SingleLine {
+		e.Submit = true
+	}
+	tag := fieldFrame{e}
+	for {
+		ev, ok := gtx.Event(pointer.Filter{Target: tag, Kinds: pointer.Press})
+		if !ok {
+			break
+		}
+		if pe, ok := ev.(pointer.Event); ok && pe.Kind == pointer.Press {
+			gtx.Execute(key.FocusCmd{Tag: e})
+		}
+	}
 	return layout.Background{}.Layout(gtx,
 		func(gtx layout.Context) layout.Dimensions {
 			rect := image.Rectangle{Max: gtx.Constraints.Min}
+			border := theme.Border
+			if gtx.Focused(e) {
+				border = theme.Accent
+			}
 			paint.FillShape(gtx.Ops, theme.BgField, clip.UniformRRect(rect, rr).Op(gtx.Ops))
-			paint.FillShape(gtx.Ops, theme.Border, clip.Stroke{Path: clip.UniformRRect(rect, rr).Path(gtx.Ops), Width: 1}.Op())
+			paint.FillShape(gtx.Ops, border, clip.Stroke{Path: clip.UniformRRect(rect, rr).Path(gtx.Ops), Width: 1}.Op())
+			area := clip.Rect(rect).Push(gtx.Ops)
+			event.Op(gtx.Ops, tag)
+			pointer.CursorText.Add(gtx.Ops)
+			area.Pop()
 			return layout.Dimensions{Size: gtx.Constraints.Min}
 		},
 		func(gtx layout.Context) layout.Dimensions {
 			return layout.UniformInset(unit.Dp(7)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 				gtx.Constraints.Min.X = gtx.Constraints.Max.X
 				editorExtraKeys(gtx, e)
+				for {
+					ev, ok := e.Update(gtx)
+					if !ok {
+						break
+					}
+					if _, ok := ev.(widget.SubmitEvent); ok {
+						gtx.Execute(key.FocusCmd{})
+						if onSubmit != nil {
+							onSubmit()
+						}
+					}
+				}
 				me := material.Editor(th, e, hint)
 				me.TextSize = unit.Sp(12)
 				me.HintColor = theme.FgDim
@@ -528,6 +649,7 @@ func (ed *Editor) chipRow(gtx layout.Context, th *material.Theme, btns []*widget
 					return layout.Background{}.Layout(gtx,
 						func(gtx layout.Context) layout.Dimensions {
 							paint.FillShape(gtx.Ops, bg, clip.UniformRRect(image.Rectangle{Max: gtx.Constraints.Min}, gtx.Dp(unit.Dp(4))).Op(gtx.Ops))
+							pointer.CursorPointer.Add(gtx.Ops)
 							return layout.Dimensions{Size: gtx.Constraints.Min}
 						},
 						func(gtx layout.Context) layout.Dimensions {
@@ -581,6 +703,7 @@ func (ed *Editor) radioRow(gtx layout.Context, th *material.Theme, clk *widget.C
 		}
 		rect := image.Rectangle{Max: image.Pt(gtx.Constraints.Max.X, gtx.Dp(unit.Dp(26)))}
 		paint.FillShape(gtx.Ops, bg, clip.UniformRRect(rect, gtx.Dp(unit.Dp(4))).Op(gtx.Ops))
+		pointer.CursorPointer.Add(gtx.Ops)
 		gtx.Constraints.Min.Y = rect.Max.Y
 		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -616,9 +739,17 @@ func (ed *Editor) warnBlock(gtx layout.Context, th *material.Theme, n *Node) lay
 		return layout.Dimensions{}
 	}
 	return layout.Inset{Top: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		lbl := material.Label(th, unit.Sp(11), "⚠ Unknown variables: "+joinComma(missing))
-		lbl.Color = color.NRGBA{R: 235, G: 180, B: 60, A: 255}
-		return lbl.Layout(gtx)
+		is := gtx.Sp(unit.Sp(11))
+		drawWarnIcon(gtx, f32.Pt(0, float32(gtx.Dp(unit.Dp(1)))), float32(is), warnColor)
+		x := is + gtx.Dp(unit.Dp(5))
+		defer op.Offset(image.Pt(x, 0)).Push(gtx.Ops).Pop()
+		gtx.Constraints.Max.X -= x
+		gtx.Constraints.Min.X = 0
+		lbl := material.Label(th, unit.Sp(11), "Unknown variables: "+joinComma(missing))
+		lbl.Color = warnColor
+		d := lbl.Layout(gtx)
+		d.Size.X += x
+		return d
 	})
 }
 
@@ -642,6 +773,9 @@ func (ed *Editor) envDropdown(gtx layout.Context, th *material.Theme, n *Node) [
 		ed.envDropOpen = !ed.envDropOpen
 		if ed.envDropOpen {
 			ed.envDropAtY = widgets.GlobalPointerPos.Y
+			if h := ed.envDropBtn.History(); len(h) > 0 {
+				ed.envDropAtY -= float32(h[len(h)-1].Position.Y)
+			}
 		}
 	}
 	for i, o := range opts {
@@ -678,6 +812,7 @@ func (ed *Editor) envDropdown(gtx layout.Context, th *material.Theme, n *Node) [
 						}
 						paint.FillShape(gtx.Ops, bg, clip.UniformRRect(rect, rr).Op(gtx.Ops))
 						paint.FillShape(gtx.Ops, bcol, clip.Stroke{Path: clip.UniformRRect(rect, rr).Path(gtx.Ops), Width: 1}.Op())
+						pointer.CursorPointer.Add(gtx.Ops)
 						return layout.Dimensions{Size: gtx.Constraints.Min}
 					},
 					func(gtx layout.Context) layout.Dimensions {
@@ -709,19 +844,8 @@ func (ed *Editor) envDropdown(gtx layout.Context, th *material.Theme, n *Node) [
 					},
 				)
 			})
+			ed.envDropMenu = image.Rectangle{}
 			if ed.envDropOpen && len(opts) > 0 {
-				rowH := gtx.Dp(unit.Dp(26))
-				menuH := rowH * len(opts)
-				if maxH := gtx.Dp(unit.Dp(280)); menuH > maxH {
-					menuH = maxH
-				}
-				offY := dims.Size.Y + gtx.Dp(unit.Dp(2))
-				if ed.winH > 0 {
-					below := ed.winH - int(ed.envDropAtY) - gtx.Dp(unit.Dp(40))
-					if menuH > below && int(ed.envDropAtY) > menuH+gtx.Dp(unit.Dp(48)) {
-						offY = -menuH - gtx.Dp(unit.Dp(2))
-					}
-				}
 				items := make([]widgets.MenuItem, len(opts))
 				for i, o := range opts {
 					items[i] = widgets.MenuItem{
@@ -730,12 +854,154 @@ func (ed *Editor) envDropdown(gtx layout.Context, th *material.Theme, n *Node) [
 						Checked: n.EnvID == o.ID,
 					}
 				}
-				anchor := widgets.MenuAnchor{Pt: image.Pt(0, offY)}
-				widgets.DeferMenuAt(gtx, th, &ed.envDropOpen, anchor, widgets.MenuMinWidthDp, items)
+				gap := gtx.Dp(unit.Dp(2))
+				fit := menuFit{below: dims.Size.Y + gap, above: -gap, top: -1 << 20, bottom: 1 << 20}
+				if ed.winH > 0 {
+					btnTop := int(ed.envDropAtY)
+					fit.top = ed.canvasOrig.Y - btnTop
+					fit.bottom = ed.winH - btnTop
+				}
+				mg := gtx
+				if dropW := dims.Size.X; dropW < gtx.Dp(unit.Dp(widgets.MenuMinWidthDp)) {
+					room := gtx.Dp(unit.Dp(260))
+					if lim := ed.winW - gtx.Dp(unit.Dp(18)); ed.winW > 0 && room > lim {
+						room = lim
+					}
+					if room > dropW {
+						mg.Constraints.Max.X = room
+						fit.x = dropW
+						fit.alignRight = true
+					}
+				}
+				ed.envDropMenu = ed.fitMenu(mg, th, &ed.envDropOpen, &ed.envDropList, items, fit)
 			}
 			return dims
 		}),
 	}
+}
+
+type menuFit struct {
+	x, below, above int
+	top, bottom     int
+	clampX          int
+	alignRight      bool
+}
+
+func listViewport(lp layout.Position, n, view int) (float32, float32) {
+	if n <= 0 || lp.Length <= 0 || view >= lp.Length {
+		return 0, 1
+	}
+	total := float32(lp.Length)
+	start := (float32(lp.First)*total/float32(n) + float32(lp.Offset)) / total
+	end := start + float32(view)/total
+	if end > 1 {
+		start -= end - 1
+		end = 1
+	}
+	if start < 0 {
+		start = 0
+	}
+	return start, end
+}
+
+func scrollList(gtx layout.Context, th *material.Theme, list *widget.List, n int, el layout.ListElement) layout.Dimensions {
+	dims := list.List.Layout(gtx, n, el)
+	start, end := listViewport(list.Position, n, dims.Size.Y)
+	if end-start >= 1 {
+		return dims
+	}
+	barW := gtx.Dp(unit.Dp(6))
+	pad := gtx.Dp(unit.Dp(2))
+	track := dims.Size.Y - 2*pad
+	if track <= 0 {
+		return dims
+	}
+	defer op.Offset(image.Pt(dims.Size.X-barW-pad, 0)).Push(gtx.Ops).Pop()
+	g := gtx
+	g.Constraints = layout.Exact(image.Pt(barW+pad, dims.Size.Y))
+	list.Scrollbar.Update(g, layout.Vertical, start, end)
+	length := int((end-start)*float32(track) + 0.5)
+	if min := gtx.Dp(unit.Dp(20)); length < min {
+		length = min
+	}
+	if length > track {
+		length = track
+	}
+	top := pad + int(start*float32(track)+0.5)
+	if top+length > pad+track {
+		top = pad + track - length
+	}
+	col := th.Palette.Fg
+	col.A = 150
+	if list.Scrollbar.IndicatorHovered() || list.Scrollbar.Dragging() {
+		col.A = 200
+	}
+	paint.FillShape(gtx.Ops, col, clip.UniformRRect(image.Rect(0, top, barW, top+length), barW/2).Op(gtx.Ops))
+	area := clip.Rect(image.Rect(0, top, barW+pad, top+length)).Push(gtx.Ops)
+	list.Scrollbar.AddDrag(gtx.Ops)
+	list.Scrollbar.AddIndicator(gtx.Ops)
+	area.Pop()
+	if d := list.Scrollbar.ScrollDistance(); d != 0 {
+		list.List.ScrollBy(d * float32(n))
+	}
+	return dims
+}
+
+func (ed *Editor) fitMenu(gtx layout.Context, th *material.Theme, tag event.Tag, list *widget.List, items []widgets.MenuItem, f menuFit) image.Rectangle {
+	list.Axis = layout.Vertical
+	margin := gtx.Dp(unit.Dp(4))
+	minH := gtx.Dp(unit.Dp(36))
+	maxH := gtx.Dp(unit.Dp(420))
+	limit := func(space int) int {
+		if space > maxH {
+			space = maxH
+		}
+		if space < minH {
+			space = minH
+		}
+		return space
+	}
+	spaceBelow := limit(f.bottom - margin - f.below)
+	spaceAbove := limit(f.above - f.top - margin)
+	content := func(state *widget.List, limitH int) layout.Widget {
+		return func(gtx layout.Context) layout.Dimensions {
+			pad := unit.Dp(widgets.MenuListPadDp)
+			if theme.CompactMenus {
+				pad = 0
+			}
+			rowMinX := gtx.Constraints.Min.X
+			return layout.Inset{Top: pad, Bottom: pad}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				gtx.Constraints.Min.Y = 0
+				if h := limitH - 2*gtx.Dp(pad); h < gtx.Constraints.Max.Y {
+					gtx.Constraints.Max.Y = h
+				}
+				return scrollList(gtx, th, state, len(items), func(gtx layout.Context, i int) layout.Dimensions {
+					gtx.Constraints.Min.X = rowMinX
+					return widgets.MenuRow(gtx, th, items[i])
+				})
+			})
+		}
+	}
+	var probe widget.List
+	probe.Axis = layout.Vertical
+	pg := gtx
+	pg.Constraints.Min = image.Point{}
+	rec := op.Record(gtx.Ops)
+	widgets.MenuSurface(pg, nil, widgets.MenuMinWidthDp, content(&probe, spaceBelow))
+	rec.Stop()
+	fitsBelow := probe.Position.First == 0 && !probe.Position.BeforeEnd
+	anchor := widgets.MenuAnchor{Pt: image.Pt(f.x, f.below), AlignRight: f.alignRight}
+	limitH := spaceBelow
+	if !fitsBelow && spaceAbove > spaceBelow {
+		anchor = widgets.MenuAnchor{Pt: image.Pt(f.x, f.above), AlignRight: f.alignRight, AlignBottom: true}
+		limitH = spaceAbove
+	}
+	if f.clampX > 0 {
+		anchor.Clamp.X = f.clampX
+	}
+	dims := widgets.DeferMenuSurfaceAt(gtx, tag, anchor, widgets.MenuMinWidthDp, content(list, limitH))
+	origin := anchor.Resolve(dims.Size)
+	return image.Rectangle{Min: origin, Max: origin.Add(dims.Size)}
 }
 
 func (ed *Editor) layoutProps(gtx layout.Context, th *material.Theme) layout.Dimensions {
@@ -1134,10 +1400,13 @@ func (ed *Editor) layoutNodeProps(gtx layout.Context, th *material.Theme, n *Nod
 	}
 
 	if n.Kind != KindStart {
-		for ed.blockSaveBtn.Clicked(gtx) {
+		saveBlock := func() {
 			if ed.saveSelectionAsBlock(ed.blockNameEd.Text()) {
 				ed.blockNameEd.SetText("")
 			}
+		}
+		for ed.blockSaveBtn.Clicked(gtx) {
+			saveBlock()
 		}
 		children = append(children,
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -1147,24 +1416,25 @@ func (ed *Editor) layoutNodeProps(gtx layout.Context, th *material.Theme, n *Nod
 				if ed.panelCompact {
 					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return ed.borderedEditor(gtx, th, &ed.blockNameEd, "Block name")
+							return ed.fieldEditor(gtx, th, &ed.blockNameEd, "Block name", saveBlock)
 						}),
 						layout.Rigid(layout.Spacer{Height: unit.Dp(4)}.Layout),
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 							btn := widgets.FilledButton(th, &ed.blockSaveBtn, "Save", theme.BgSecondary, theme.Fg)
 							gtx.Constraints.Min.X = gtx.Constraints.Max.X
-							return btn.Layout(gtx)
+							return hand(gtx, btn.Layout(gtx))
 						}),
 					)
 				}
 				return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 					layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-						return ed.borderedEditor(gtx, th, &ed.blockNameEd, "Block name")
+						return ed.fieldEditor(gtx, th, &ed.blockNameEd, "Block name", saveBlock)
 					}),
 					layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 						btn := widgets.FilledButton(th, &ed.blockSaveBtn, "Save", theme.BgSecondary, theme.Fg)
-						return btn.Layout(gtx)
+						btn.Inset.Top, btn.Inset.Bottom = unit.Dp(7), unit.Dp(7)
+						return hand(gtx, btn.Layout(gtx))
 					}),
 				)
 			}),
@@ -1195,7 +1465,7 @@ func (ed *Editor) layoutNodeProps(gtx layout.Context, th *material.Theme, n *Nod
 				btn := widgets.DangerButton(th, &ed.BtnDelete, label)
 				btn.Inset = layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(6)}
 				gtx.Constraints.Min.X = gtx.Constraints.Max.X
-				return btn.Layout(gtx)
+				return hand(gtx, btn.Layout(gtx))
 			})
 		}))
 	}
@@ -1322,7 +1592,7 @@ func (ed *Editor) layoutEdgeProps(gtx layout.Context, th *material.Theme, e *Edg
 			btn := widgets.DangerButton(th, &ed.BtnDelete, delLbl)
 			btn.Inset = layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(6)}
 			gtx.Constraints.Min.X = gtx.Constraints.Max.X
-			return btn.Layout(gtx)
+			return hand(gtx, btn.Layout(gtx))
 		})
 	}))
 
@@ -1350,20 +1620,26 @@ func fmtDur(d time.Duration) string {
 	return strconv.FormatFloat(d.Seconds(), 'f', 1, 64) + "s"
 }
 
-func (ed *Editor) layoutHistory(gtx layout.Context, th *material.Theme) layout.Dimensions {
+func (ed *Editor) historyRows(gtx layout.Context, th *material.Theme) (int, func(gtx layout.Context, i int) layout.Dimensions) {
 	runs := ed.Runner.Runs()
 	if len(runs) == 0 {
-		msg := "No runs yet. Press \"Run scenario\"."
-		if ed.panelCompact {
-			msg = "No runs yet"
+		return 1, func(gtx layout.Context, _ int) layout.Dimensions {
+			msg := "No runs yet. Press \"Run scenario\"."
+			if ed.panelCompact {
+				msg = "No runs yet"
+			}
+			return layout.Inset{Top: unit.Dp(16)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				lbl := material.Label(th, unit.Sp(12), msg)
+				lbl.Color = theme.FgDim
+				return lbl.Layout(gtx)
+			})
 		}
-		return layout.Inset{Top: unit.Dp(16)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			lbl := material.Label(th, unit.Sp(12), msg)
-			lbl.Color = theme.FgDim
-			return lbl.Layout(gtx)
-		})
 	}
-
+	for _, rec := range runs {
+		for rec.SelBtn.Clicked(gtx) {
+			ed.histRun = rec
+		}
+	}
 	selected := ed.histRun
 	found := false
 	for _, r := range runs {
@@ -1375,205 +1651,213 @@ func (ed *Editor) layoutHistory(gtx layout.Context, th *material.Theme) layout.D
 	if !found {
 		selected = runs[len(runs)-1]
 	}
-
-	children := []layout.FlexChild{
-		layout.Rigid(func(gtx layout.Context) layout.Dimensions { return ed.sectionLabel(gtx, th, "Runs") }),
-	}
-
-	for i := len(runs) - 1; i >= 0; i-- {
-		rec := runs[i]
-		for rec.SelBtn.Clicked(gtx) {
-			ed.histRun = rec
-		}
-		children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return rec.SelBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				gtx.Constraints.Min.X = gtx.Constraints.Max.X
-				bg := theme.Transparent
-				if rec == selected {
-					bg = theme.BgHover
-				} else if rec.SelBtn.Hovered() {
-					bg = theme.BgHover
-				}
-				rect := image.Rectangle{Max: image.Pt(gtx.Constraints.Max.X, gtx.Dp(unit.Dp(24)))}
-				paint.FillShape(gtx.Ops, bg, clip.UniformRRect(rect, gtx.Dp(unit.Dp(4))).Op(gtx.Ops))
-				gtx.Constraints.Min.Y = rect.Max.Y
-				return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						r := gtx.Dp(unit.Dp(4))
-						c := image.Pt(gtx.Dp(unit.Dp(9)), rect.Max.Y/2)
-						circ := image.Rect(c.X-r, c.Y-r, c.X+r, c.Y+r)
-						col := color.NRGBA{R: 235, G: 180, B: 60, A: 255}
-						if rec.Done {
-							if rec.Failed || rec.Stopped {
-								col = theme.Danger
-							} else {
-								col = color.NRGBA{R: 70, G: 190, B: 100, A: 255}
-							}
-						}
-						paint.FillShape(gtx.Ops, col, clip.Ellipse(circ).Op(gtx.Ops))
-						return layout.Dimensions{Size: image.Pt(gtx.Dp(unit.Dp(18)), rect.Max.Y)}
-					}),
-					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						gtx.Constraints.Min.Y = 0
-						txt := rec.Label
-						if ed.panelCompact {
-							clock := rec.Clock
-							if len(clock) > 5 {
-								clock = clock[:5]
-							}
-							txt = itoa(rec.Seq) + " · " + clock
-						} else if d := fmtDur(rec.Dur); rec.Done && d != "" {
-							txt += " · " + d
-						}
-						lbl := material.Label(th, unit.Sp(11), txt)
-						if rec == selected {
-							lbl.Color = theme.Fg
-						} else {
-							lbl.Color = theme.FgMuted
-						}
-						lbl.MaxLines = 1
-						return lbl.Layout(gtx)
-					}),
-				)
-			})
-		}))
-	}
-
 	entries := ed.Runner.Entries(selected)
-	children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-		return ed.sectionLabel(gtx, th, "Requests")
-	}))
-	if len(entries) == 0 {
-		children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			lbl := material.Label(th, unit.Sp(11), "No requests executed")
-			lbl.Color = theme.FgDim
-			return lbl.Layout(gtx)
-		}))
+	head := len(runs) + 2
+	lo := ed.histList.Position.First - 1 - head
+	hi := ed.histList.Position.First + ed.histList.Position.Count + 1 - head
+	if lo < 0 {
+		lo = 0
 	}
-	for _, ent := range entries {
-		ent := ent
+	if hi > len(entries) {
+		hi = len(entries)
+	}
+	for i := lo; i < hi; i++ {
+		ent := entries[i]
 		for ent.Click.Clicked(gtx) {
 			ent.Expanded = !ent.Expanded
 		}
-		children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return layout.Inset{Bottom: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return ent.Click.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-							gtx.Constraints.Min.X = gtx.Constraints.Max.X
-							bg := theme.BgField
-							if ent.Click.Hovered() {
-								bg = theme.BgHover
-							}
-							rr := gtx.Dp(unit.Dp(4))
-							return layout.Background{}.Layout(gtx,
-								func(gtx layout.Context) layout.Dimensions {
-									rect := image.Rectangle{Max: gtx.Constraints.Min}
-									paint.FillShape(gtx.Ops, bg, clip.UniformRRect(rect, rr).Op(gtx.Ops))
-									return layout.Dimensions{Size: gtx.Constraints.Min}
-								},
-								func(gtx layout.Context) layout.Dimensions {
-									return layout.UniformInset(unit.Dp(6)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-										gtx.Constraints.Min.X = gtx.Constraints.Max.X
-										status := ent.Status
-										if ed.panelCompact {
-											if ent.Code > 0 {
-												status = strconv.Itoa(ent.Code)
-											} else {
-												status = "ERR"
-											}
-										}
-										return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+	}
+	count := head + len(entries)
+	if len(entries) == 0 {
+		count++
+	}
+	return count, func(gtx layout.Context, i int) layout.Dimensions {
+		switch {
+		case i == 0:
+			return ed.sectionLabel(gtx, th, "Runs")
+		case i <= len(runs):
+			return ed.historyRunRow(gtx, th, runs[len(runs)-i], selected)
+		case i == len(runs)+1:
+			return ed.sectionLabel(gtx, th, "Requests")
+		case len(entries) == 0:
+			lbl := material.Label(th, unit.Sp(11), "No requests executed")
+			lbl.Color = theme.FgDim
+			return lbl.Layout(gtx)
+		}
+		return ed.historyEntryRow(gtx, th, entries[i-head])
+	}
+}
+
+func (ed *Editor) historyRunRow(gtx layout.Context, th *material.Theme, rec, selected *RunRecord) layout.Dimensions {
+	return rec.SelBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		gtx.Constraints.Min.X = gtx.Constraints.Max.X
+		bg := theme.Transparent
+		if rec == selected {
+			bg = theme.BgHover
+		} else if rec.SelBtn.Hovered() {
+			bg = theme.Mix(theme.Bg, theme.BgHover, 0.5)
+		}
+		rect := image.Rectangle{Max: image.Pt(gtx.Constraints.Max.X, gtx.Dp(unit.Dp(24)))}
+		paint.FillShape(gtx.Ops, bg, clip.UniformRRect(rect, gtx.Dp(unit.Dp(4))).Op(gtx.Ops))
+		pointer.CursorPointer.Add(gtx.Ops)
+		gtx.Constraints.Min.Y = rect.Max.Y
+		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				r := gtx.Dp(unit.Dp(4))
+				c := image.Pt(gtx.Dp(unit.Dp(9)), rect.Max.Y/2)
+				circ := image.Rect(c.X-r, c.Y-r, c.X+r, c.Y+r)
+				col := color.NRGBA{R: 235, G: 180, B: 60, A: 255}
+				if rec.Done {
+					if rec.Failed || rec.Stopped {
+						col = theme.Danger
+					} else {
+						col = color.NRGBA{R: 70, G: 190, B: 100, A: 255}
+					}
+				}
+				paint.FillShape(gtx.Ops, col, clip.Ellipse(circ).Op(gtx.Ops))
+				return layout.Dimensions{Size: image.Pt(gtx.Dp(unit.Dp(18)), rect.Max.Y)}
+			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				gtx.Constraints.Min.Y = 0
+				txt := rec.Label
+				if ed.panelCompact {
+					clock := rec.Clock
+					if len(clock) > 5 {
+						clock = clock[:5]
+					}
+					txt = itoa(rec.Seq) + " · " + clock
+				} else if d := fmtDur(rec.Dur); rec.Done && d != "" {
+					txt += " · " + d
+				}
+				lbl := material.Label(th, unit.Sp(11), txt)
+				if rec == selected {
+					lbl.Color = theme.Fg
+				} else {
+					lbl.Color = theme.FgMuted
+				}
+				lbl.MaxLines = 1
+				return lbl.Layout(gtx)
+			}),
+		)
+	})
+}
+
+func (ed *Editor) historyEntryRow(gtx layout.Context, th *material.Theme, ent *RunEntry) layout.Dimensions {
+	return layout.Inset{Bottom: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return ent.Click.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					gtx.Constraints.Min.X = gtx.Constraints.Max.X
+					bg := theme.BgField
+					if ent.Click.Hovered() {
+						bg = theme.BgHover
+					}
+					rr := gtx.Dp(unit.Dp(4))
+					return layout.Background{}.Layout(gtx,
+						func(gtx layout.Context) layout.Dimensions {
+							rect := image.Rectangle{Max: gtx.Constraints.Min}
+							paint.FillShape(gtx.Ops, bg, clip.UniformRRect(rect, rr).Op(gtx.Ops))
+							pointer.CursorPointer.Add(gtx.Ops)
+							return layout.Dimensions{Size: gtx.Constraints.Min}
+						},
+						func(gtx layout.Context) layout.Dimensions {
+							return layout.UniformInset(unit.Dp(6)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+								gtx.Constraints.Min.X = gtx.Constraints.Max.X
+								status := ent.Status
+								if ed.panelCompact {
+									if ent.Code > 0 {
+										status = strconv.Itoa(ent.Code)
+									} else {
+										status = "ERR"
+									}
+								}
+								return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-												return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-													layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-														lbl := material.Label(th, unit.Sp(11), status)
-														lbl.Color = statusCodeColor(ent.Code, ent.OK)
-														lbl.Font.Weight = 600
-														lbl.MaxLines = 1
-														return lbl.Layout(gtx)
-													}),
-													layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
-													layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-														gtx.Constraints.Min.Y = 0
-														lbl := material.Label(th, unit.Sp(11), ent.Node)
-														lbl.MaxLines = 1
-														return lbl.Layout(gtx)
-													}),
-													layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-														d := fmtDur(ent.Dur)
-														if d == "" {
-															return layout.Dimensions{}
-														}
-														lbl := material.Label(th, unit.Sp(10), d)
-														lbl.Color = theme.FgMuted
-														return lbl.Layout(gtx)
-													}),
-												)
-											}),
-											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-												if ed.panelCompact {
-													return layout.Dimensions{}
-												}
-												lbl := material.Label(th, unit.Sp(10), ent.Detail)
-												lbl.Color = theme.FgMuted
+												lbl := material.Label(th, unit.Sp(11), status)
+												lbl.Color = statusCodeColor(ent.Code, ent.OK)
+												lbl.Font.Weight = 600
 												lbl.MaxLines = 1
 												return lbl.Layout(gtx)
 											}),
-										)
-									})
-								},
-							)
-						})
-					}),
-					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						if !ent.Expanded {
-							return layout.Dimensions{}
-						}
-						body := ent.Body
-						if body == "" {
-							body = "(empty body)"
-						}
-						return layout.Inset{Top: unit.Dp(2)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-							rr := gtx.Dp(unit.Dp(4))
-							return layout.Background{}.Layout(gtx,
-								func(gtx layout.Context) layout.Dimensions {
-									rect := image.Rectangle{Max: gtx.Constraints.Min}
-									paint.FillShape(gtx.Ops, theme.BgDark, clip.UniformRRect(rect, rr).Op(gtx.Ops))
-									paint.FillShape(gtx.Ops, theme.BorderSubtle, clip.Stroke{Path: clip.UniformRRect(rect, rr).Path(gtx.Ops), Width: 1}.Op())
-									return layout.Dimensions{Size: gtx.Constraints.Min}
-								},
-								func(gtx layout.Context) layout.Dimensions {
-									return layout.UniformInset(unit.Dp(6)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-										gtx.Constraints.Min.X = gtx.Constraints.Max.X
-										return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-												gtx.Constraints.Min.X = gtx.Constraints.Max.X
-												lbl := widgets.MonoLabel(th, unit.Sp(10), body)
-												lbl.Color = theme.FgMuted
+											layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
+											layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+												gtx.Constraints.Min.Y = 0
+												lbl := material.Label(th, unit.Sp(11), ent.Node)
+												lbl.MaxLines = 1
 												return lbl.Layout(gtx)
 											}),
 											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-												if ent.BodyLen <= maxHistoryBody {
+												d := fmtDur(ent.Dur)
+												if d == "" {
 													return layout.Dimensions{}
 												}
-												txt := "… truncated · " + itoa(ent.BodyLen/1024) + " KB total"
-												return layout.Inset{Top: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-													lbl := material.Label(th, unit.Sp(10), txt)
-													lbl.Color = theme.FgDim
-													return lbl.Layout(gtx)
-												})
+												lbl := material.Label(th, unit.Sp(10), d)
+												lbl.Color = theme.FgMuted
+												return lbl.Layout(gtx)
 											}),
 										)
-									})
-								},
-							)
-						})
-					}),
-				)
-			})
-		}))
-	}
-
-	return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
+									}),
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										if ed.panelCompact {
+											return layout.Dimensions{}
+										}
+										lbl := material.Label(th, unit.Sp(10), ent.Detail)
+										lbl.Color = theme.FgMuted
+										lbl.MaxLines = 1
+										return lbl.Layout(gtx)
+									}),
+								)
+							})
+						},
+					)
+				})
+			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				if !ent.Expanded {
+					return layout.Dimensions{}
+				}
+				body := ent.Body
+				if body == "" {
+					body = "(empty body)"
+				}
+				return layout.Inset{Top: unit.Dp(2)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					rr := gtx.Dp(unit.Dp(4))
+					return layout.Background{}.Layout(gtx,
+						func(gtx layout.Context) layout.Dimensions {
+							rect := image.Rectangle{Max: gtx.Constraints.Min}
+							paint.FillShape(gtx.Ops, theme.BgDark, clip.UniformRRect(rect, rr).Op(gtx.Ops))
+							paint.FillShape(gtx.Ops, theme.BorderSubtle, clip.Stroke{Path: clip.UniformRRect(rect, rr).Path(gtx.Ops), Width: 1}.Op())
+							return layout.Dimensions{Size: gtx.Constraints.Min}
+						},
+						func(gtx layout.Context) layout.Dimensions {
+							return layout.UniformInset(unit.Dp(6)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+								gtx.Constraints.Min.X = gtx.Constraints.Max.X
+								return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										gtx.Constraints.Min.X = gtx.Constraints.Max.X
+										lbl := widgets.MonoLabel(th, unit.Sp(10), body)
+										lbl.Color = theme.FgMuted
+										return lbl.Layout(gtx)
+									}),
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										if ent.BodyLen <= maxHistoryBody {
+											return layout.Dimensions{}
+										}
+										txt := "… truncated · " + itoa(ent.BodyLen/1024) + " KB total"
+										return layout.Inset{Top: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+											lbl := material.Label(th, unit.Sp(10), txt)
+											lbl.Color = theme.FgDim
+											return lbl.Layout(gtx)
+										})
+									}),
+								)
+							})
+						},
+					)
+				})
+			}),
+		)
+	})
 }

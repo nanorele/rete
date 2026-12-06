@@ -701,7 +701,7 @@ func TestEditorRig_ResetButtonRestoresDefaults(t *testing.T) {
 	rig.e.Draft.UITextSize = 27
 	rig.e.Draft.Theme = "light"
 	rig.frame()
-	rig.clickN(&rig.e.ResetBtn, 1)
+	rig.clickN(&rig.e.ResetBtn, 2)
 	def := model.DefaultSettings()
 	if rig.e.Draft.UITextSize != def.UITextSize || rig.e.Draft.Theme != def.Theme {
 		t.Fatalf("Reset did not restore defaults: %+v", rig.e.Draft)
@@ -805,12 +805,12 @@ func TestEditorRig_CustomThemeSelectAndDelete(t *testing.T) {
 	if rig.e.Draft.Theme != "custom-b" {
 		t.Fatalf("Draft.Theme = %q, want custom-b", rig.e.Draft.Theme)
 	}
-	rig.clickN(&rig.e.CustomThemeDelBtns[1], 1)
+	rig.clickN(&rig.e.CustomThemeDelBtns[1], 2)
 	if len(rig.e.Draft.CustomThemes) != 1 || rig.e.Draft.CustomThemes[0].ID != "custom-a" {
 		t.Fatalf("after delete: %+v", rig.e.Draft.CustomThemes)
 	}
-	if rig.e.Draft.Theme != "dark" {
-		t.Errorf("deleting the active custom theme should fall back to dark, got %q", rig.e.Draft.Theme)
+	if rig.e.Draft.Theme != "light" {
+		t.Errorf("deleting the active custom theme should fall back to its base theme, got %q", rig.e.Draft.Theme)
 	}
 }
 
@@ -822,7 +822,7 @@ func TestEditorRig_DeleteInactiveCustomThemeKeepsSelection(t *testing.T) {
 	}
 	rig.e.Draft.Theme = "custom-b"
 	rig.frames(2)
-	rig.clickN(&rig.e.CustomThemeDelBtns[0], 1)
+	rig.clickN(&rig.e.CustomThemeDelBtns[0], 2)
 	if rig.e.Draft.Theme != "custom-b" {
 		t.Errorf("deleting another theme must not change selection, got %q", rig.e.Draft.Theme)
 	}

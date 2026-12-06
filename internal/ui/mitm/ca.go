@@ -61,6 +61,25 @@ func ReteTrustPool() *x509.CertPool {
 	return systemPool
 }
 
+func MigrateLegacyCA(dir string) {
+	const legacy, current = "tracto-ca", "rete-ca"
+	if _, err := os.Stat(filepath.Join(dir, current+".crt")); err == nil {
+		return
+	}
+	for _, ext := range []string{".crt", ".key"} {
+		if _, err := os.Stat(filepath.Join(dir, legacy+ext)); err != nil {
+			return
+		}
+	}
+	for _, ext := range []string{".crt", ".key", ".pem", ".der"} {
+		from := filepath.Join(dir, legacy+ext)
+		if _, err := os.Stat(from); err != nil {
+			continue
+		}
+		_ = os.Rename(from, filepath.Join(dir, current+ext))
+	}
+}
+
 func LoadCA(dir string) (*CA, error) {
 	certPEM, err := os.ReadFile(CACertPath(dir))
 	if err != nil {
