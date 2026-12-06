@@ -5,6 +5,7 @@ import (
 	"context"
 	_ "embed"
 	"image"
+	"image/color"
 	"io"
 	"log"
 	"maps"
@@ -16,6 +17,7 @@ import (
 	"rete/internal/ui/colorpicker"
 	dropui "rete/internal/ui/dropzones"
 	"rete/internal/ui/environments"
+	explorerui "rete/internal/ui/explorer"
 	"rete/internal/ui/flow"
 	harui "rete/internal/ui/har"
 	"rete/internal/ui/mitm"
@@ -68,6 +70,7 @@ type AppUI struct {
 	pendingEnvClose *environments.EnvironmentUI
 	envMenuAtPress  bool
 	EnvColorPicker  colorpicker.State
+	colorPicked     func(color.NRGBA)
 	EnvColorEnvID   string
 	windowSize      image.Point
 	DraggedEnv      *environments.EnvironmentUI
@@ -194,6 +197,9 @@ type AppUI struct {
 	MITM mitm.UIState
 
 	HARView harui.Section
+
+	BtnSecExplorer widget.Clickable
+	Web            explorerui.Section
 
 	Settings      model.AppSettings
 	SettingsOpen  bool
@@ -684,6 +690,7 @@ func (ui *AppUI) Run() error {
 				ui.rootCancel()
 			}
 			ui.closeNetlimit()
+			ui.Web.Close()
 			for _, tab := range ui.Tabs {
 				tab.CancelRequest()
 				tab.MarkClosed()
@@ -773,6 +780,7 @@ func (ui *AppUI) Run() error {
 			}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 				return ui.layoutApp(gtx)
 			})
+			ui.endExplorerFrame()
 			e.Frame(gtx.Ops)
 			ui.flushSaveState()
 			ui.flushCollectionSaves()
@@ -815,7 +823,7 @@ func (ui *AppUI) loadState() {
 	if state.SidebarEnvHeightPx > 0 {
 		ui.SidebarEnvHeight = state.SidebarEnvHeightPx
 	}
-	if state.SidebarSection == "flows" || state.SidebarSection == "requests" || state.SidebarSection == "har" {
+	if state.SidebarSection == "flows" || state.SidebarSection == "requests" || state.SidebarSection == "har" || state.SidebarSection == explorerui.ID {
 		ui.SidebarSection = state.SidebarSection
 	}
 	if state.SidebarScriptsHeightPx > 0 {
@@ -1443,6 +1451,7 @@ func (ui *AppUI) layoutApp(gtx layout.Context) layout.Dimensions {
 
 	closeAllPopups := func() {
 		ui.TabBar.TabCtxMenuOpen = false
+		ui.Web.CloseMenus()
 		ui.closeAllSidebarMenus()
 		if ui.Flow != nil {
 			ui.Flow.CloseEnvDrop()
@@ -1458,7 +1467,7 @@ func (ui *AppUI) layoutApp(gtx layout.Context) layout.Dimensions {
 		}
 	}
 
-	ui.popupOpen = ui.TabBar.TabCtxMenuOpen || anySidebarMenuOpen || tabMenuOpen || flowDropOpen
+	ui.popupOpen = ui.TabBar.TabCtxMenuOpen || anySidebarMenuOpen || tabMenuOpen || flowDropOpen || ui.explorerMenuOpen()
 	if ui.popupOpen {
 		layout.Stack{}.Layout(gtx,
 			layout.Stacked(func(gtx layout.Context) layout.Dimensions {
@@ -1539,6 +1548,12 @@ func (ui *AppUI) layoutApp(gtx layout.Context) layout.Dimensions {
 	}
 	if ui.EnvColorPicker.IsOpen() && !ui.SettingsOpen {
 		cur := [3]float32{ui.EnvColorPicker.H, ui.EnvColorPicker.S, ui.EnvColorPicker.V}
+		if cur != ui.EnvColorPicker.LastHSV && ui.EnvColorPicker.Kind == colorpicker.KindCustom {
+			if ui.colorPicked != nil {
+				ui.colorPicked(ui.EnvColorPicker.Color())
+			}
+			ui.EnvColorPicker.LastHSV = cur
+		}
 		if cur != ui.EnvColorPicker.LastHSV {
 			hex := theme.HexFromColor(ui.EnvColorPicker.Color())
 			for _, e := range ui.Environments {
@@ -1710,7 +1725,7 @@ func (ui *AppUI) pressFocusTarget(pos f32.Point) event.Tag {
 
 func (ui *AppUI) requestsVisible() bool {
 	switch ui.SidebarSection {
-	case "mitm", "har", "netlimit", "flows":
+	case "mitm", "har", "netlimit", "flows", explorerui.ID:
 		return false
 	}
 	return !ui.SettingsOpen
@@ -1732,9 +1747,16 @@ func (ui *AppUI) dispatchSend(rt *workspace.RequestTab) {
 }
 
 func (ui *AppUI) contentKeyFilters() []event.Filter {
-	filters := make([]event.Filter, 0, 4)
+	filters := make([]event.Filter, 0, 7)
 	if ui.RenamingNode == nil {
 		filters = append(filters, key.Filter{Name: "S", Required: key.ModShortcut})
+	}
+	if ui.explorerVisible() {
+		filters = append(filters,
+			key.Filter{Name: "T", Required: key.ModShortcut},
+			key.Filter{Name: "L", Required: key.ModShortcut},
+			key.Filter{Name: "R", Required: key.ModShortcut},
+		)
 	}
 	return append(filters,
 		key.Filter{Name: "W", Required: key.ModShortcut},
@@ -1788,8 +1810,24 @@ func (ui *AppUI) contentShortcut(gtx layout.Context, name key.Name) {
 			}
 		}
 	case "W":
+		if ui.explorerVisible() {
+			ui.Web.CloseActiveTab()
+			break
+		}
 		if ui.requestsVisible() && ui.EditingEnv == nil && len(ui.Tabs) > 0 {
 			ui.requestCloseTab(ui.ActiveIdx)
+		}
+	case "T":
+		if ui.explorerVisible() {
+			ui.Web.NewTab("")
+		}
+	case "L":
+		if ui.explorerVisible() {
+			ui.Web.FocusAddress()
+		}
+	case "R":
+		if ui.explorerVisible() {
+			ui.Web.Reload()
 		}
 	case "F":
 		ui.findShortcut(gtx)
@@ -1858,6 +1896,8 @@ func (ui *AppUI) findShortcut(gtx layout.Context) {
 		ui.harHandleSearchShortcut(gtx)
 	case "mitm":
 		ui.MITM.HandleSearchShortcut(gtx)
+	case explorerui.ID:
+		ui.Web.HandleSearchShortcut(gtx)
 	case "netlimit", "flows":
 	default:
 		if ui.ActiveIdx >= 0 && ui.ActiveIdx < len(ui.Tabs) {
@@ -2149,6 +2189,10 @@ func (ui *AppUI) layoutMainContent(gtx layout.Context) layout.Dimensions {
 
 	if ui.SidebarSection == "har" {
 		return ui.layoutHARSection(gtx)
+	}
+
+	if ui.SidebarSection == explorerui.ID {
+		return ui.layoutExplorerSection(gtx)
 	}
 
 	tabBarChildren := []layout.FlexChild{}

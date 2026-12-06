@@ -2,6 +2,7 @@ package widgets
 
 import (
 	"image"
+	"image/color"
 
 	"rete/internal/ui/theme"
 
@@ -27,22 +28,35 @@ type MenuItem = component.MenuEntry
 
 type MenuAnchor = component.MenuAnchor
 
+// menuColors are the colours of a popup menu. A menu has a fill of its own
+// and a second one under the pointer; whatever the theme, or the caller,
+// gives as text colours is made readable on both, so no menu ever shows dark
+// text on a dark surface or light on light.
 func menuColors(th *material.Theme) component.MenuColors {
 	fg := theme.FgMuted
 	if th != nil {
 		fg = th.Fg
 	}
+	surface, hover := theme.BgMenu, theme.BgHover
+	onMenu := func(c color.NRGBA, ratio float32) color.NRGBA { return theme.Legible(c, ratio, surface, hover) }
 	return component.MenuColors{
-		Surface:  theme.BgMenu,
+		Surface:  surface,
 		Border:   MenuBorderColor(),
-		Hover:    theme.BgHover,
+		Hover:    hover,
 		Divider:  theme.DividerLight,
-		Fg:       fg,
-		Muted:    theme.FgMuted,
-		Disabled: theme.FgDisabled,
-		Danger:   theme.Danger,
+		Fg:       onMenu(fg, menuTextContrast),
+		Muted:    onMenu(theme.FgMuted, menuTextContrast),
+		Disabled: onMenu(theme.FgDisabled, menuDisabledContrast),
+		Danger:   onMenu(theme.Danger, menuTextContrast),
 	}
 }
+
+// The contrast menu text keeps against the menu: the level for body text,
+// and the lower one for entries that cannot be chosen.
+const (
+	menuTextContrast     = 4.5
+	menuDisabledContrast = 3
+)
 
 func menuStyle(th *material.Theme, minWidthDp int) menuStyler {
 	return menuStyler{component.AnchoredMenu{

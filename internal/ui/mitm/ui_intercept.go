@@ -24,7 +24,7 @@ func (s *UIState) interceptView(gtx layout.Context) layout.Dimensions {
 
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions { return s.interceptBar(gtx, len(queue)) }),
-		layout.Rigid(hLine),
+		layout.Rigid(widgets.HLine),
 		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 			if !s.Proxy.Manual.On() {
 				return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -152,7 +152,7 @@ func (s *UIState) heldEditorView(gtx layout.Context, head *Held) layout.Dimensio
 				return lbl.Layout(gtx)
 			})
 		}),
-		layout.Rigid(hLine),
+		layout.Rigid(widgets.HLine),
 		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 			return layout.UniformInset(unit.Dp(8)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 				return boxed(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -167,7 +167,7 @@ func (s *UIState) heldEditorView(gtx layout.Context, head *Held) layout.Dimensio
 				})
 			})
 		}),
-		layout.Rigid(hLine),
+		layout.Rigid(widgets.HLine),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return bgBar(gtx, theme.BgDark, func(gtx layout.Context) layout.Dimensions {
 				return layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(6), Left: unit.Dp(10), Right: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {

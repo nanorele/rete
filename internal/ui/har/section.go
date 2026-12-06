@@ -85,7 +85,7 @@ func (s *Section) Layout(gtx layout.Context, host *Host) layout.Dimensions {
 
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions { return s.toolbar(gtx) }),
-		layout.Rigid(hLine),
+		layout.Rigid(widgets.HLine),
 		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 			if s.Doc == nil {
 				return s.emptyState(gtx)
@@ -296,18 +296,18 @@ func (s *Section) tabPadded(gtx layout.Context, clk *widget.Clickable, label, co
 			case !enabled:
 				lbl.Color = theme.FgDim
 			case active:
-				lbl.Color = theme.Accent
+				lbl.Color = onBar(theme.Accent)
 				lbl.Font.Weight = font.Bold
 			case clk.Hovered():
-				lbl.Color = s.host.Theme.Fg
+				lbl.Color = onBar(s.host.Theme.Fg)
 			default:
-				lbl.Color = theme.FgMuted
+				lbl.Color = onBar(theme.FgMuted)
 			}
 			dims := lbl.Layout(gtx)
 			if active && enabled {
 				h := gtx.Dp(unit.Dp(2))
 				y := dims.Size.Y + gtx.Dp(unit.Dp(4))
-				paint.FillShape(gtx.Ops, theme.Accent, clip.Rect{Min: image.Pt(0, y), Max: image.Pt(dims.Size.X, y+h)}.Op())
+				paint.FillShape(gtx.Ops, onBar(theme.Accent), clip.Rect{Min: image.Pt(0, y), Max: image.Pt(dims.Size.X, y+h)}.Op())
 			}
 			if enabled {
 				pointer.CursorPointer.Add(gtx.Ops)
@@ -361,12 +361,6 @@ func (s *Section) HandleSearchShortcut(gtx layout.Context) {
 	}
 }
 
-func hLine(gtx layout.Context) layout.Dimensions {
-	rect := clip.Rect{Max: image.Point{X: gtx.Constraints.Max.X, Y: gtx.Dp(unit.Dp(1))}}
-	paint.FillShape(gtx.Ops, theme.Border, rect.Op())
-	return layout.Dimensions{Size: rect.Max}
-}
-
 func bgBar(gtx layout.Context, bg color.NRGBA, content layout.Widget) layout.Dimensions {
 	macro := op.Record(gtx.Ops)
 	dims := content(gtx)
@@ -404,7 +398,7 @@ func btn(gtx layout.Context, th *material.Theme, clk *widget.Clickable, label st
 			bg := btnFillColor(clk, bg, enabled)
 			dims := layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(6), Left: unit.Dp(10), Right: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 				children := []layout.FlexChild{}
-				col := fg
+				col := readable(fg, bg)
 				if !enabled {
 					col = theme.FgDim
 				}
@@ -460,7 +454,7 @@ func boolStr(b bool) string {
 func centered(th *material.Theme, gtx layout.Context, msg string) layout.Dimensions {
 	return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		lbl := material.Label(th, unit.Sp(12), msg)
-		lbl.Color = theme.FgMuted
+		lbl.Color = readable(theme.FgMuted, theme.Bg)
 		lbl.Alignment = text.Middle
 		return lbl.Layout(gtx)
 	})

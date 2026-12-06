@@ -110,11 +110,11 @@ func (s *Section) filePreview(gtx layout.Context) layout.Dimensions {
 				return lbl.Layout(gtx)
 			})
 		}),
-		layout.Rigid(hLine),
+		layout.Rigid(widgets.HLine),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return s.bodyHeader(gtx, paneRowPx(gtx), "Content", r.MimeType, r.Size, &s.PrettyBtn, s.Pretty, &s.CopyBodyBtn, !binview.IsBinary(body, r.MimeType), true)
 		}),
-		layout.Rigid(hLine),
+		layout.Rigid(widgets.HLine),
 		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 			return paneSurface(gtx, func(gtx layout.Context) layout.Dimensions {
 				return s.bodyViewer(gtx, s.FileViewer, &s.FileViewerKey, &s.FileSearch, &s.FileBin, &s.FileScrollDrag, &s.FileScrollDragY, identity, body, r.MimeType, s.Pretty)

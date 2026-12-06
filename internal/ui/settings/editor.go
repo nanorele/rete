@@ -1781,24 +1781,7 @@ func spoilerHeader(th *material.Theme, headerBtn, resetBtn *widget.Clickable, ti
 }
 
 func colorSwatch(gtx layout.Context, btn *widget.Clickable, open bool, col color.NRGBA) layout.Dimensions {
-	size := image.Pt(gtx.Dp(unit.Dp(20)), gtx.Dp(unit.Dp(20)))
-	gtx.Constraints.Min = size
-	gtx.Constraints.Max = size
-	return handClickable(gtx, btn, func(gtx layout.Context) layout.Dimensions {
-		border := gtx.Dp(unit.Dp(1))
-		borderC := theme.BorderLight
-		if open {
-			border = gtx.Dp(unit.Dp(2))
-			borderC = theme.Accent
-		} else if btn.Hovered() {
-			borderC = theme.Accent
-		}
-		paint.FillShape(gtx.Ops, borderC, clip.Rect{Max: size}.Op())
-		inner := clip.Rect(image.Rect(border, border, size.X-border, size.Y-border))
-		paint.FillShape(gtx.Ops, theme.Bg, inner.Op())
-		paint.FillShape(gtx.Ops, col, inner.Op())
-		return layout.Dimensions{Size: size}
-	})
+	return widgets.ColorSwatch(gtx, btn, open, col)
 }
 
 func colorResetBtn(gtx layout.Context, btn *widget.Clickable, enabled bool) layout.Dimensions {

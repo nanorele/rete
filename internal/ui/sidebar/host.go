@@ -155,6 +155,8 @@ type Host struct {
 	LayoutSectionMITM     func(gtx layout.Context) layout.Dimensions
 	LayoutMITMRules       func(gtx layout.Context) layout.Dimensions
 	LayoutSectionHAR      func(gtx layout.Context) layout.Dimensions
+	LayoutSectionExplorer func(gtx layout.Context) layout.Dimensions
+	LayoutExplorerBody    func(gtx layout.Context) layout.Dimensions
 	SidebarSection        *string
 }
 

@@ -187,6 +187,46 @@ func BestTextOn(bgs ...color.NRGBA) color.NRGBA {
 	return white
 }
 
+// Starkest is black or white, whichever keeps the higher contrast across the
+// backgrounds. It is the last resort on mid-tone surfaces, where a colour
+// cannot be made readable by lightening or darkening it alone: one of the two
+// always reaches 4.5:1 on a single background.
+func Starkest(bgs ...color.NRGBA) color.NRGBA {
+	black := color.NRGBA{A: 255}
+	white := color.NRGBA{R: 255, G: 255, B: 255, A: 255}
+	worst := func(c color.NRGBA) float32 {
+		low := float32(21)
+		for _, bg := range bgs {
+			bg.A = 255
+			low = min(low, ContrastRatio(c, bg))
+		}
+		return low
+	}
+	if worst(black) >= worst(white) {
+		return black
+	}
+	return white
+}
+
+// Legible returns fg, moved as little as needed to keep minRatio against
+// every background it may be drawn on. A colour that already is readable is
+// returned unchanged, so a well-tuned theme keeps its exact colours; one that
+// cannot be made readable by shifting it becomes black or white.
+func Legible(fg color.NRGBA, minRatio float32, bgs ...color.NRGBA) color.NRGBA {
+	fg.A = 255
+	for _, bg := range bgs {
+		bg.A = 255
+		fg = AdjustForContrast(fg, bg, minRatio)
+	}
+	for _, bg := range bgs {
+		bg.A = 255
+		if ContrastRatio(fg, bg) < minRatio {
+			return Starkest(bgs...)
+		}
+	}
+	return fg
+}
+
 func AdjustForContrast(fg, bg color.NRGBA, minRatio float32) color.NRGBA {
 	if ContrastRatio(fg, bg) >= minRatio {
 		return fg

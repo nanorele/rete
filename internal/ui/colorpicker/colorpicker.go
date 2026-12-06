@@ -134,6 +134,9 @@ const (
 	KindSyntax
 	KindTheme
 	KindEnv
+	// KindCustom is a picker opened by a section for a colour of its own;
+	// the section is told about every change.
+	KindCustom
 )
 
 type State struct {

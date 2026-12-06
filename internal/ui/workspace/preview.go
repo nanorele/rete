@@ -4,10 +4,10 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"rete/internal/ui/binview"
 	"rete/internal/ui/settings"
 	"rete/internal/utils"
+	"rete/pkg/osopen"
 	"rete/pkg/syntax"
 	"runtime"
 	"sync"
@@ -178,14 +178,4 @@ func OpenFile(path string) {
 	}
 }
 
-func openFileInExplorer(path string) {
-	switch runtime.GOOS {
-	case "windows":
-		_ = exec.Command("explorer", "/select,", filepath.ToSlash(path)).Start()
-	case "darwin":
-		_ = exec.Command("open", "-R", path).Start()
-	default:
-		dir := filepath.Dir(path)
-		_ = exec.Command("xdg-open", dir).Start()
-	}
-}
+func openFileInExplorer(path string) { _ = osopen.Reveal(path) }

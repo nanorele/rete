@@ -14,15 +14,8 @@ import (
 	"github.com/nanorele/gio/op"
 	"github.com/nanorele/gio/op/clip"
 	"github.com/nanorele/gio/op/paint"
-	"github.com/nanorele/gio/unit"
 	"github.com/nanorele/gio/widget"
 )
-
-func hLine(gtx layout.Context) layout.Dimensions {
-	rect := clip.Rect{Max: image.Point{X: gtx.Constraints.Max.X, Y: gtx.Dp(unit.Dp(1))}}
-	paint.FillShape(gtx.Ops, theme.Border, rect.Op())
-	return layout.Dimensions{Size: rect.Max}
-}
 
 func boxed(gtx layout.Context, w layout.Widget) layout.Dimensions {
 	macro := op.Record(gtx.Ops)

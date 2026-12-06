@@ -218,6 +218,8 @@ func (ui *AppUI) sidebarHost() *sidebar.Host {
 		LayoutSectionMITM:     ui.layoutSidebarSectionMITMBtn,
 		LayoutMITMRules:       ui.layoutMITMSidebar,
 		LayoutSectionHAR:      ui.layoutSidebarSectionHARBtn,
+		LayoutSectionExplorer: ui.layoutSidebarSectionExplorerBtn,
+		LayoutExplorerBody:    ui.layoutExplorerSidebar,
 		SidebarSection:        &ui.SidebarSection,
 	}
 }

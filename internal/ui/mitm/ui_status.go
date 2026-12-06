@@ -87,7 +87,7 @@ func (s *UIState) statusBar(gtx layout.Context) layout.Dimensions {
 func (s *UIState) statusContent(gtx layout.Context, msg string) layout.Dimensions {
 	isErr := statusIsError(msg)
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-		layout.Rigid(hLine),
+		layout.Rigid(widgets.HLine),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return bgBar(gtx, theme.BgDark, func(gtx layout.Context) layout.Dimensions {
 				return layout.Inset{Top: unit.Dp(2), Bottom: unit.Dp(2), Left: unit.Dp(10), Right: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {

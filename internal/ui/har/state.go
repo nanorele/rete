@@ -126,6 +126,8 @@ type Section struct {
 	visIdx    []int
 	visKey    string
 	visValid  bool
+	filter    string
+	followEnd bool
 
 	ReqList        widget.List
 	ReqRows        []*widget.Clickable
@@ -235,14 +237,23 @@ func (st *Section) visibleIndices() []int {
 	if st.Doc == nil {
 		return nil
 	}
-	if !st.visValid || st.visKey != st.SelPageID {
-		st.visKey = st.SelPageID
+	key := st.SelPageID
+	if st.filter != "" {
+		key += "\x00" + st.filter
+	}
+	if !st.visValid || st.visKey != key {
+		st.visKey = key
 		st.visValid = true
 		st.visIdx = st.visIdx[:0]
 		for i := range st.Doc.Entries {
-			if st.SelPageID == "" || st.Doc.Entries[i].PageRef == st.SelPageID {
-				st.visIdx = append(st.visIdx, i)
+			e := &st.Doc.Entries[i]
+			if st.SelPageID != "" && e.PageRef != st.SelPageID {
+				continue
 			}
+			if st.filter != "" && !entryMatches(e, st.filter) {
+				continue
+			}
+			st.visIdx = append(st.visIdx, i)
 		}
 	}
 	return st.visIdx

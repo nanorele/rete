@@ -120,7 +120,7 @@ func (s *UIState) inspector(gtx layout.Context) layout.Dimensions {
 					)
 				})
 			}),
-			layout.Rigid(hLine),
+			layout.Rigid(widgets.HLine),
 			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 				return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 					lbl := material.Label(s.host.Theme, unit.Sp(12), s.inspectorHint())
@@ -139,9 +139,9 @@ func (s *UIState) inspector(gtx layout.Context) layout.Dimensions {
 	}
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions { return s.inspectorHeader(gtx, f) }),
-		layout.Rigid(hLine),
+		layout.Rigid(widgets.HLine),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions { return s.inspectorTabs(gtx, f) }),
-		layout.Rigid(hLine),
+		layout.Rigid(widgets.HLine),
 		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 			if f.Kind == FlowTunnel {
 				return s.tunnelPane(gtx, f)
@@ -158,7 +158,7 @@ func (s *UIState) inspector(gtx layout.Context) layout.Dimensions {
 				return s.prettyPane(gtx, f, resp)
 			}
 		}),
-		layout.Rigid(hLine),
+		layout.Rigid(widgets.HLine),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions { return s.inspectorActions(gtx) }),
 	)
 }
@@ -396,7 +396,7 @@ func (s *UIState) prettyPane(gtx layout.Context, f *Flow, resp bool) layout.Dime
 	}
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions { return s.sectionTabs(gtx) }),
-		layout.Rigid(hLine),
+		layout.Rigid(widgets.HLine),
 		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 			switch s.SecTab {
 			case 1:
@@ -488,7 +488,7 @@ func (s *UIState) bodyPane(gtx layout.Context, key paneTextKey, body []byte, mim
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 						return binview.Bar(gtx, s.host.Theme, &s.BodyBin, humanSize(int64(len(body))))
 					}),
-					layout.Rigid(hLine),
+					layout.Rigid(widgets.HLine),
 					layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 						return s.textPane(gtx, key, syntax.LangPlain, false, func() string {
 							return binview.Format(body, s.BodyBin.Mode)

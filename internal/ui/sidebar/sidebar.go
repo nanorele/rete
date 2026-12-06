@@ -3137,6 +3137,14 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 				gtx.Constraints.Max = image.Pt(innerW, secBtnH)
 				return host.LayoutSectionHAR(gtx)
 			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				if host.LayoutSectionExplorer == nil {
+					return layout.Dimensions{}
+				}
+				gtx.Constraints.Min = image.Pt(innerW, secBtnH)
+				gtx.Constraints.Max = image.Pt(innerW, secBtnH)
+				return host.LayoutSectionExplorer(gtx)
+			}),
 			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 				return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, gtx.Constraints.Max.Y)}
 			}),
@@ -3169,6 +3177,17 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 		}
 	}
 
+	// The Explorer owns the whole sidebar body too: it lists session
+	// profiles instead of collections, scripts and variables.
+	explorerMode := host.SidebarSection != nil && *host.SidebarSection == "explorer" && host.LayoutExplorerBody != nil
+	if explorerMode {
+		children = []layout.FlexChild{
+			layout.Rigid(borderLine),
+			layout.Flexed(1, host.LayoutExplorerBody),
+		}
+	}
+	customBody := netlimitMode || mitmMode || explorerMode
+
 	prefix := func(n int) int {
 		s := 0
 		for i := 0; i < n && i < len(vChildH); i++ {
@@ -3189,11 +3208,11 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 			return d
 		}),
 	)
-	if !netlimitMode && !mitmMode {
+	if !customBody {
 		*host.ScriptsDividerY = prefix(scriptsStartIdx)
 		*host.EnvDividerY = prefix(varsStartIdx)
 	}
-	if host.DropZones != nil && !netlimitMode && !mitmMode {
+	if host.DropZones != nil && !customBody {
 		x0, x1 := gtx.Dp(unit.Dp(36)), size.X
 		yScripts, yVars, contentH := prefix(scriptsStartIdx), prefix(varsStartIdx), size.Y
 		if x1 > x0 && yScripts >= 0 && yScripts <= yVars && yVars <= contentH {
@@ -3212,7 +3231,7 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 		ca.Pop()
 	}
 	sideClip.Pop()
-	if node := pendingMenu.node; node != nil && node.MenuOpen && !netlimitMode && !mitmMode {
+	if node := pendingMenu.node; node != nil && node.MenuOpen && !customBody {
 		origin := image.Pt(gtx.Dp(unit.Dp(36)), prefix(2))
 		clampX := size.X
 		if host.WindowSize != nil && host.WindowSize.X > clampX {

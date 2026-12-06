@@ -22,6 +22,8 @@ var (
 	ContrastOn        = pkgtheme.ContrastOn
 	BestTextOn        = pkgtheme.BestTextOn
 	AdjustForContrast = pkgtheme.AdjustForContrast
+	Legible           = pkgtheme.Legible
+	Starkest          = pkgtheme.Starkest
 	Composite         = pkgtheme.Composite
 	ContrastBgFor     = pkgtheme.ContrastBgFor
 	ParseHex          = pkgtheme.ParseHex

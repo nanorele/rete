@@ -226,7 +226,10 @@ func (s *Section) requestTable(gtx layout.Context) layout.Dimensions {
 	vis := s.visibleIndices()
 	if len(vis) == 0 {
 		msg := "No requests in this archive"
-		if s.SelPageID != "" {
+		switch {
+		case s.filter != "":
+			msg = "No requests match the filter"
+		case s.SelPageID != "":
 			msg = "No requests for this page"
 		}
 		return centered(th, gtx, msg)
@@ -251,12 +254,16 @@ func (s *Section) requestTable(gtx layout.Context) layout.Dimensions {
 			d.Size.X = fullW
 			return d
 		}),
-		layout.Rigid(hLine),
+		layout.Rigid(widgets.HLine),
 		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 			if len(s.rowCache) != len(entries) {
 				s.rowCache = buildRowCache(entries)
 			}
 			s.ReqRows = resetRowSlots(s.ReqRows, len(entries))
+			if s.followEnd {
+				s.followEnd = false
+				s.ReqList.ScrollTo(len(vis) - 1)
+			}
 			l := material.List(th, &s.ReqList)
 			l.AnchorStrategy = material.Overlay
 			dims := l.Layout(gtx, len(vis), func(gtx layout.Context, row int) layout.Dimensions {
@@ -275,18 +282,21 @@ type rowDisplay struct {
 	index, domain, file, typ, size string
 }
 
+func rowFor(i int, e *har.Entry) rowDisplay {
+	domain, file := SplitURL(e.Request.URL)
+	return rowDisplay{
+		index:  strconv.Itoa(i + 1),
+		domain: domain,
+		file:   file,
+		typ:    shortType(e.ContentType()),
+		size:   humanSize(entrySize(e)),
+	}
+}
+
 func buildRowCache(entries []har.Entry) []rowDisplay {
 	out := make([]rowDisplay, len(entries))
 	for i := range entries {
-		e := &entries[i]
-		domain, file := SplitURL(e.Request.URL)
-		out[i] = rowDisplay{
-			index:  strconv.Itoa(i + 1),
-			domain: domain,
-			file:   file,
-			typ:    shortType(e.ContentType()),
-			size:   humanSize(entrySize(e)),
-		}
+		out[i] = rowFor(i, &entries[i])
 	}
 	return out
 }
@@ -352,7 +362,7 @@ func textCell(th *material.Theme, s string, al text.Alignment, col color.NRGBA, 
 		lbl.Alignment = al
 		lbl.MaxLines = 1
 		lbl.Truncator = "…"
-		lbl.Color = col
+		lbl.Color = onRows(col)
 		if mono {
 			lbl.Font.Typeface = widgets.MonoTypeface
 		}
@@ -363,7 +373,7 @@ func textCell(th *material.Theme, s string, al text.Alignment, col color.NRGBA, 
 func methodCellW(th *material.Theme, method string) layout.Widget {
 	return func(gtx layout.Context) layout.Dimensions {
 		lbl := material.Label(th, unit.Sp(11), method)
-		lbl.Color = theme.MethodColor(method)
+		lbl.Color = onRows(theme.MethodColor(method))
 		lbl.Font.Weight = font.Bold
 		lbl.MaxLines = 1
 		return lbl.Layout(gtx)
@@ -377,7 +387,7 @@ func statusCellW(th *material.Theme, code int) layout.Widget {
 			s = strconv.Itoa(code)
 		}
 		lbl := material.Label(th, unit.Sp(11), s)
-		lbl.Color = statusColor(code)
+		lbl.Color = onRows(statusColor(code))
 		lbl.MaxLines = 1
 		lbl.Font.Typeface = widgets.MonoTypeface
 		return lbl.Layout(gtx)

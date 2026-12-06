@@ -49,6 +49,10 @@ var (
 	IconLab        *widget.Icon
 	IconCheck      *widget.Icon
 	IconHAR        *widget.Icon
+	IconWeb        *widget.Icon
+	IconForward    *widget.Icon
+	IconNetLog     *widget.Icon
+	IconRecord     *widget.Icon
 )
 
 func mustIcon(data []byte) *widget.Icon {
@@ -126,4 +130,8 @@ func init() {
 	IconLab = labIcon()
 	IconCheck = mustIcon(icons.NavigationCheck)
 	IconHAR = mustIcon(icons.DeviceStorage)
+	IconWeb = mustIcon(icons.ActionLanguage)
+	IconForward = mustIcon(icons.NavigationArrowForward)
+	IconNetLog = mustIcon(icons.ActionSwapVert)
+	IconRecord = mustIcon(icons.AVFiberManualRecord)
 }

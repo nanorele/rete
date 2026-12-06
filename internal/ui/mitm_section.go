@@ -48,6 +48,7 @@ func (ui *AppUI) shutdownAndExit() {
 	if ui.rootCancel != nil {
 		ui.rootCancel()
 	}
+	ui.Web.Close()
 	ui.stateSaveWG.Wait()
 	ui.flushCollectionSavesSync()
 	ui.saveStateSync()

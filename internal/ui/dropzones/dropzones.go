@@ -64,6 +64,14 @@ func (s *State) Init() {
 	s.dropped = make(chan droppedPayload, 8)
 }
 
+// Active reports whether files are being dragged over the window, which is
+// when the drop overlay is on screen.
+func (s *State) Active() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.active
+}
+
 func (s *State) Dragged(host *Host, pos f32.Point, active bool) {
 	s.host = host
 	hover := ""
@@ -98,7 +106,7 @@ func (s *State) RebuildZones(gtx layout.Context, host *Host) {
 		s.zones = append(s.zones, dropZone{id: "har", label: "Drop a .har file to import", rect: whole})
 		return
 	}
-	sidebarShown := !host.Blocked && !host.SidebarHidden && host.SidebarSection != "mitm" && host.SidebarSection != "netlimit"
+	sidebarShown := !host.Blocked && !host.SidebarHidden && host.SidebarSection != "mitm" && host.SidebarSection != "netlimit" && host.SidebarSection != "explorer"
 	if sidebarShown {
 		for _, z := range host.SidebarZones {
 			s.zones = append(s.zones, dropZone{

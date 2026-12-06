@@ -48,7 +48,7 @@ func (s *UIState) Layout(gtx layout.Context, host *Host) layout.Dimensions {
 
 	body := layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions { return s.subHeader(gtx) }),
-		layout.Rigid(hLine),
+		layout.Rigid(widgets.HLine),
 		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions { return s.body(gtx) }),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions { return s.statusBar(gtx) }),
 	)

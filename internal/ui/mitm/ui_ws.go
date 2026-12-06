@@ -57,7 +57,7 @@ func (s *UIState) wsView(gtx layout.Context) layout.Dimensions {
 
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions { return s.wsHeader(gtx) }),
-		layout.Rigid(hLine),
+		layout.Rigid(widgets.HLine),
 		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 			if len(msgs) == 0 {
 				clear(s.wsRowLive)
@@ -78,7 +78,7 @@ func (s *UIState) wsView(gtx layout.Context) layout.Dimensions {
 			clear(s.wsRowNext)
 			return dims
 		}),
-		layout.Rigid(hLine),
+		layout.Rigid(widgets.HLine),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions { return s.wsDetail(gtx) }),
 	)
 }

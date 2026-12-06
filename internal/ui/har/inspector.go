@@ -48,7 +48,7 @@ func (s *Section) inspector(gtx layout.Context) layout.Dimensions {
 	}
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions { return s.inspectorHeader(gtx, e) }),
-		layout.Rigid(hLine),
+		layout.Rigid(widgets.HLine),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return bgBar(gtx, theme.BgDark, func(gtx layout.Context) layout.Dimensions {
 				return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
@@ -61,7 +61,7 @@ func (s *Section) inspector(gtx layout.Context) layout.Dimensions {
 				)
 			})
 		}),
-		layout.Rigid(hLine),
+		layout.Rigid(widgets.HLine),
 		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 			if s.InspTab == 1 {
 				if isWS {
@@ -88,7 +88,7 @@ func (s *Section) inspectorHeader(gtx layout.Context, e *har.Entry) layout.Dimen
 		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				lbl := material.Label(th, unit.Sp(11), displayMethod(e))
-				lbl.Color = theme.MethodColor(e.Request.Method)
+				lbl.Color = readable(theme.MethodColor(e.Request.Method), theme.Bg)
 				lbl.Font.Weight = font.Bold
 				return lbl.Layout(gtx)
 			}),
@@ -103,7 +103,7 @@ func (s *Section) inspectorHeader(gtx layout.Context, e *har.Entry) layout.Dimen
 			layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				lbl := material.Label(th, unit.Sp(11), statusText(e))
-				lbl.Color = statusColor(e.Response.Status)
+				lbl.Color = readable(statusColor(e.Response.Status), theme.Bg)
 				lbl.Font.Weight = font.Bold
 				return lbl.Layout(gtx)
 			}),
@@ -242,15 +242,15 @@ func (s *Section) bodyPane(gtx layout.Context, headers []har.Header, hdrList *wi
 
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(headersRow),
-		layout.Rigid(hLine),
+		layout.Rigid(widgets.HLine),
 		layout.Rigid(headersContent),
 		layout.Rigid(sliderHandle),
-		layout.Rigid(hLine),
+		layout.Rigid(widgets.HLine),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			has := len(body) > 0
 			return s.bodyHeader(gtx, rowH, "Body", mime, len(body), &s.PrettyBtn, s.Pretty, &s.ReqCopyBtn, has && !binview.IsBinary(body, mime), has)
 		}),
-		layout.Rigid(hLine),
+		layout.Rigid(widgets.HLine),
 		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 			return paneSurface(gtx, func(gtx layout.Context) layout.Dimensions {
 				return s.bodyViewer(gtx, s.ReqViewer, &s.ReqViewerKey, &s.BodySearch, &s.BodyBin, &s.ReqScrollDrag, &s.ReqScrollDragY, identity, body, mime, s.Pretty)
@@ -366,7 +366,7 @@ func (s *Section) bodyViewer(gtx layout.Context, viewer *workspace.ResponseViewe
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return binview.Bar(gtx, th, bin, humanSize(int64(len(body))))
 		}),
-		layout.Rigid(hLine),
+		layout.Rigid(widgets.HLine),
 		layout.Flexed(1, stack),
 	)
 }
@@ -385,7 +385,7 @@ func headerRow(th *material.Theme, gtx layout.Context, h har.Header) layout.Dime
 			gtx.Constraints.Min.X = gtx.Dp(unit.Dp(170))
 			gtx.Constraints.Max.X = gtx.Constraints.Min.X
 			lbl := material.Label(th, unit.Sp(11), h.Name)
-			lbl.Color = theme.FgMuted
+			lbl.Color = onPane(theme.FgMuted)
 			lbl.Font.Typeface = widgets.MonoTypeface
 			lbl.MaxLines = 1
 			lbl.Truncator = "…"
@@ -394,7 +394,7 @@ func headerRow(th *material.Theme, gtx layout.Context, h har.Header) layout.Dime
 		layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
 		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 			lbl := material.Label(th, unit.Sp(11), h.Value)
-			lbl.Color = theme.Fg
+			lbl.Color = onPane(theme.Fg)
 			lbl.Font.Typeface = widgets.MonoTypeface
 			return lbl.Layout(gtx)
 		}),
