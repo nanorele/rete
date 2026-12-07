@@ -811,6 +811,9 @@ func (t *RequestTab) ExecuteRequestToFile(parent context.Context, win *app.Windo
 		win.Invalidate()
 		return
 	}
+	if f, ok := dest.(*os.File); ok {
+		t.SaveToFilePath = f.Name()
+	}
 	ctx, cancel := plan.ctx, plan.cancel
 	var timings Timings
 	var firstByteAt time.Time
@@ -880,12 +883,13 @@ func (t *RequestTab) ExecuteRequestToFile(parent context.Context, win *app.Windo
 		statusText := resp.Status + "  " + duration.Round(time.Millisecond).String() + "  " + formatSize(total) + "  Saved to file"
 		filename := utils.ParseContentDispositionFilename(resp.Header.Get("Content-Disposition"))
 		if t.sendResponse(ctx, tabResponse{
-			requestID: reqID,
-			status:    statusText,
-			respSize:  total,
-			filename:  filename,
-			timings:   timings,
-			respFile:  tmpPath,
+			requestID:   reqID,
+			status:      statusText,
+			respSize:    total,
+			filename:    filename,
+			timings:     timings,
+			respFile:    tmpPath,
+			contentType: resp.Header.Get("Content-Type"),
 		}) {
 			cleanup = false
 		}

@@ -355,7 +355,7 @@ func (s *Section) statusNote() string {
 		notes = append(notes, s.caps.Note)
 	}
 	if s.caps.NeedsElevation && !netlim.IsElevated() && runtime.GOOS != "windows" {
-		notes = append(notes, "Administrator/root privileges are required; you may be prompted.")
+		notes = append(notes, "Root privileges are required: you will be asked for your password.")
 	}
 	return strings.Join(notes, " ")
 }

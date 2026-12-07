@@ -64,8 +64,13 @@ func (d *firefoxDriver) prepare() ([]string, error) {
 	if err := os.MkdirAll(filepath.Join(dir, "chrome"), privateDir); err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(filepath.Join(dir, "chrome", "userChrome.css"), []byte(firefoxUserChrome), privateFile); err != nil {
-		return nil, err
+	userChrome := filepath.Join(dir, "chrome", "userChrome.css")
+	if EmbedSupported {
+		if err := os.WriteFile(userChrome, []byte(firefoxUserChrome), privateFile); err != nil {
+			return nil, err
+		}
+	} else {
+		_ = os.Remove(userChrome)
 	}
 	port := d.s.fwd.Port()
 	type pref = struct {

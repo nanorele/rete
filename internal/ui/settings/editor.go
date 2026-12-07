@@ -1986,7 +1986,7 @@ func (e *Editor) sectionsHTTP(host *Host) []layout.Widget {
 			return settingsSwitchRow(host.Theme, "Follow redirects", redirectHint, sw)(gtx)
 		},
 		spacerH(12),
-		settingsHint(host.Theme, fmt.Sprintf("Maximum redirect chain length. 0 = unlimited. Default: %d.", def.MaxRedirects)),
+		settingsHint(host.Theme, fmt.Sprintf("Maximum redirect chain length. 0 = built-in limit of 10. Default: %d.", def.MaxRedirects)),
 		spacerH(8),
 		stepperEditableRow(host.Theme, &e.MaxRedirectsDec, &e.MaxRedirectsInc, &e.MaxRedirectsEditor, "", e.Draft.MaxRedirects > 0, e.Draft.MaxRedirects < 50),
 		spacerH(20),

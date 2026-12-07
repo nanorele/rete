@@ -357,7 +357,7 @@ func (s *UIState) consumeStartupFlags() {
 				if !admin {
 					return res
 				}
-				inst := installTrustJob(CACertPath(dir), "CA installed into Windows trust (after elevation) • Firefox needs manual import — see \"Import guide\"")
+				inst := installTrustJob(CACertPath(dir), trustInstalledElevatedBanner)
 				inst.ca = res.ca
 				return inst
 			})

@@ -283,8 +283,8 @@ func TestF5ChipRowsShowTheirNewStateInTheClickFrame(t *testing.T) {
 	checks := []check{
 		{name: "auth bearer", setup: reqNode(KindRequest), chip: "bearer", group: auth, want: []string{"bearer"}, shows: []string{"token or {{token}}"}},
 		{name: "auth basic", setup: reqNode(KindGQLRequest), chip: "basic", group: auth, want: []string{"basic"}, shows: []string{"username", "password"}},
-		{name: "body binary", setup: reqNode(KindRequest), chip: "binary", group: body, want: []string{"binary"}, shows: []string{`C:\path\to\file.bin`}, hidden: []string{"{ }"}},
-		{name: "body form", setup: reqNode(KindRequest), chip: "form", group: body, want: []string{"form"}, shows: []string{`field=value or file=@C:\path\file.png`}},
+		{name: "body binary", setup: reqNode(KindRequest), chip: "binary", group: body, want: []string{"binary"}, shows: []string{binPathHint}, hidden: []string{"{ }"}},
+		{name: "body form", setup: reqNode(KindRequest), chip: "form", group: body, want: []string{"form"}, shows: []string{formBodyHint}},
 		{name: "ws opcode", setup: reqNode(KindWSRequest), chip: "BIN", group: []string{"TEXT", "BIN"}, want: []string{"BIN"}},
 		{name: "ws skip tls", setup: reqNode(KindWSRequest), chip: "skip TLS verify", group: []string{"skip TLS verify"}, want: []string{"skip TLS verify"}},
 		{name: "ws keep open", setup: reqNode(KindWSRequest), chip: "keep socket open", group: []string{"keep socket open"}, want: []string{"keep socket open"}},

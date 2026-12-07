@@ -6,7 +6,7 @@ import (
 	"errors"
 	"image"
 	"image/color"
-	"os"
+	"syscall"
 )
 
 // EmbedSupported reports whether browser windows can be hosted inside the app
@@ -72,10 +72,8 @@ func newKillJob() *killJob { return nil }
 func (j *killJob) close()  {}
 
 func killProcessTree(pid int) {
-	if pid <= 0 {
+	if pid <= 1 {
 		return
 	}
-	if p, err := os.FindProcess(pid); err == nil {
-		_ = p.Kill()
-	}
+	_ = syscall.Kill(-pid, syscall.SIGKILL)
 }

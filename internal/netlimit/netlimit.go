@@ -441,7 +441,7 @@ func (m *Manager) Close() error {
 	m.stopCh = nil
 	m.doneCh = nil
 	sh := m.shaper
-	active := m.state != StateIdle
+	active := m.state == StateActive
 	mon := m.monitor
 	m.mu.Unlock()
 
@@ -450,8 +450,9 @@ func (m *Manager) Close() error {
 		<-done
 	}
 	if active && sh != nil {
-		_ = sh.Remove()
-		m.removeMarker()
+		if err := sh.Remove(); err == nil {
+			m.removeMarker()
+		}
 	}
 	m.mu.Lock()
 	m.state = StateIdle

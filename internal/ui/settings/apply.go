@@ -151,11 +151,12 @@ func buildHTTPClient(s model.AppSettings) *http.Client {
 	if s.TLSHandshakeTimeoutSec > 0 {
 		tr.TLSHandshakeTimeout = time.Duration(s.TLSHandshakeTimeoutSec) * time.Second
 	}
-	if s.IdleConnTimeoutSec > 0 {
-		tr.IdleConnTimeout = time.Duration(s.IdleConnTimeoutSec) * time.Second
-	}
-	if strings.TrimSpace(s.Proxy) != "" {
-		if u, err := url.Parse(strings.TrimSpace(s.Proxy)); err == nil && u.Host != "" {
+	tr.IdleConnTimeout = time.Duration(s.IdleConnTimeoutSec) * time.Second
+	if raw := strings.TrimSpace(s.Proxy); raw != "" {
+		if !strings.Contains(raw, "://") {
+			raw = "http://" + raw
+		}
+		if u, err := url.Parse(raw); err == nil && u.Host != "" {
 			tr.Proxy = http.ProxyURL(u)
 		}
 	}

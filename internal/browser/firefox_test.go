@@ -64,8 +64,12 @@ func newFirefoxRig(t *testing.T, reply func(c fakeCall) (any, string)) *firefoxR
 func TestFirefoxProfileIsPreparedForEmbedding(t *testing.T) {
 	r := newFirefoxRig(t, nil)
 	css, err := os.ReadFile(filepath.Join(r.s.dir, "chrome", "userChrome.css"))
-	if err != nil || !strings.Contains(string(css), "#navigator-toolbox") {
-		t.Fatalf("userChrome.css = %q, %v", css, err)
+	if EmbedSupported {
+		if err != nil || !strings.Contains(string(css), "#navigator-toolbox") {
+			t.Fatalf("userChrome.css = %q, %v", css, err)
+		}
+	} else if err == nil {
+		t.Fatalf("userChrome.css hides the browser toolbar although the window is not embedded: %q", css)
 	}
 	prefs, err := os.ReadFile(filepath.Join(r.s.dir, "user.js"))
 	if err != nil {

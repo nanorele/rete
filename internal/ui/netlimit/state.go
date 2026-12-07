@@ -364,11 +364,34 @@ func (s *Section) buildSpec() netlim.LimitSpec {
 		TotalBps: parse(&s.totalEd, &s.totalUnit),
 	}
 	if s.scope == netlim.ScopeApp && s.hasApp {
+		if s.selApp.PID == 0 {
+			s.selApp.PID = s.resolveAppPID()
+		}
 		spec.AppPID = s.selApp.PID
 		spec.AppName = s.selApp.Name
 		spec.AppPath = s.selApp.Exe
 	}
 	return spec
+}
+
+func (s *Section) resolveAppPID() int32 {
+	if s.mgr == nil {
+		return 0
+	}
+	procs, err := s.mgr.ListProcs()
+	if err != nil {
+		return 0
+	}
+	var byName int32
+	for _, p := range procs {
+		if s.selApp.Exe != "" && p.Exe == s.selApp.Exe {
+			return p.PID
+		}
+		if byName == 0 && p.Name == s.selApp.Name {
+			byName = p.PID
+		}
+	}
+	return byName
 }
 
 func (s *Section) loadProcs() {

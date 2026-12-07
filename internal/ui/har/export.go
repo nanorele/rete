@@ -94,6 +94,10 @@ func (s *Section) exportDir() {
 	win := s.host.Window
 	go func() {
 		defer s.endDialog(win)
+		if !folderpick.Supported() {
+			s.setBanner("Export failed: no folder picker is available on this system", true)
+			return
+		}
 		dir, ok := folderpick.PickFolderDialog("Export HAR resources to folder")
 		if !ok {
 			return

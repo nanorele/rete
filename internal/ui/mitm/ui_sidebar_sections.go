@@ -145,7 +145,7 @@ func (s *UIState) secTLS() []layout.Widget {
 					if !foreign {
 						return layout.Dimensions{}
 					}
-					lbl := material.Label(s.host.Theme, unit.Sp(10), "A Rete CA that does not belong to this profile is in the Windows trust store. Remove deletes it.")
+					lbl := material.Label(s.host.Theme, unit.Sp(10), foreignCANote)
 					lbl.Color = theme.FgMuted
 					return layout.Inset{Top: unit.Dp(6)}.Layout(gtx, lbl.Layout)
 				}),
@@ -563,7 +563,7 @@ func (s *UIState) secScope() []layout.Widget {
 func (s *UIState) importGuide(gtx layout.Context) layout.Dimensions {
 	path := CACertPath(MITMDir())
 	ffEnabled := FirefoxEnterpriseRootsEnabled()
-	winInstalled := trustInstalledForFn(s.Proxy.CA())
+	winInstalled := ChromeTrustInstalled(s.Proxy.CA())
 
 	return layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(6), Left: unit.Dp(10), Right: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return boxed(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -596,7 +596,7 @@ func (s *UIState) importGuide(gtx layout.Context) layout.Dimensions {
 					}),
 					layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return s.guideBrowser(gtx, "Chrome / Edge (Windows trust)", winInstalled, chromeEdgeSteps(winInstalled))
+						return s.guideBrowser(gtx, chromeGuideTitle, winInstalled, chromeEdgeSteps(winInstalled))
 					}),
 					layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -635,19 +635,6 @@ func (s *UIState) guideBrowser(gtx layout.Context, title string, ok bool, steps 
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
 		}),
 	)
-}
-
-func chromeEdgeSteps(installed bool) []string {
-	if installed {
-		return []string{
-			"Already trusted — Install added our root to Windows LocalMachine\\Root.",
-			"Restart open Chrome / Edge windows to re-read the trust store.",
-		}
-	}
-	return []string{
-		"Click Install (admin). Chrome and Edge share the Windows trust store.",
-		"Restart open browser windows.",
-	}
 }
 
 func firefoxSteps() []string {

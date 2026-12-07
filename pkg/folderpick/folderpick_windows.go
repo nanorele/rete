@@ -108,3 +108,5 @@ func PickFolderDialog(title string) (string, bool) {
 	}
 	return path, true
 }
+
+func Supported() bool { return true }

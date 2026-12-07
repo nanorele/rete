@@ -78,8 +78,9 @@ type Tab struct {
 	gen      int
 	// retries counts the attempts to open the page that failed in a row;
 	// retryAt is when the next one may start.
-	retries int
-	retryAt time.Time
+	retries   int
+	retryAt   time.Time
+	retryWake time.Time
 
 	TabBtn   widget.Clickable
 	CloseBtn widget.Clickable
@@ -547,7 +548,10 @@ func (s *Section) openTab(t *Tab) {
 	}
 	rt := s.runtime(prof.Data.ID)
 	if time.Now().Before(t.retryAt) {
-		s.invalidate()
+		if !t.retryWake.Equal(t.retryAt) {
+			t.retryWake = t.retryAt
+			time.AfterFunc(time.Until(t.retryAt)+time.Millisecond, s.invalidate)
+		}
 		return
 	}
 	t.opening = true

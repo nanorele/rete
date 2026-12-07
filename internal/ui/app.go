@@ -1784,7 +1784,7 @@ func (ui *AppUI) dispatchSend(rt *workspace.RequestTab) {
 }
 
 func (ui *AppUI) contentKeyFilters() []event.Filter {
-	filters := make([]event.Filter, 0, 7)
+	filters := make([]event.Filter, 0, 8)
 	if ui.RenamingNode == nil {
 		filters = append(filters, key.Filter{Name: "S", Required: key.ModShortcut})
 	}
@@ -1799,6 +1799,7 @@ func (ui *AppUI) contentKeyFilters() []event.Filter {
 		key.Filter{Name: "W", Required: key.ModShortcut},
 		key.Filter{Name: "F", Required: key.ModShortcut},
 		key.Filter{Name: key.NameReturn, Required: key.ModShortcut},
+		key.Filter{Name: key.NameEnter, Required: key.ModShortcut},
 	)
 }
 
@@ -1868,7 +1869,7 @@ func (ui *AppUI) contentShortcut(gtx layout.Context, name key.Name) {
 		}
 	case "F":
 		ui.findShortcut(gtx)
-	case key.NameReturn:
+	case key.NameReturn, key.NameEnter:
 		if ui.EditingEnv != nil {
 			ui.commitEditingEnv()
 			gtx.Execute(key.FocusCmd{})
@@ -2289,9 +2290,6 @@ func (ui *AppUI) layoutMainContent(gtx layout.Context) layout.Dimensions {
 				}
 				select {
 				case w := <-rt.FileSaveChan:
-					if f, ok := w.(*os.File); ok {
-						rt.SaveToFilePath = f.Name()
-					}
 					rt.ExecuteRequestToFile(ui.rootCtx, ui.Window, ui.activeEnvSnapshot(), w)
 				default:
 				}

@@ -767,6 +767,10 @@ func (s *Section) EndFrame(blocked bool) {
 				want = v
 			}
 		}
+	} else if visible && t != nil && t.detached && t.sess != nil && t.page != nil {
+		if rt := s.runtimes[t.ProfileID]; rt != nil && rt.front != t.page {
+			s.bringToFront(rt, t)
+		}
 	}
 	if s.shown != nil && s.shown != want {
 		// Something else takes its place for a while: another section, the

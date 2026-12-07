@@ -1005,7 +1005,7 @@ func (n *execNode) buildBody(vars map[string]string) (io.Reader, string, bool, s
 			}
 			v = strings.TrimSpace(v)
 			if path, isFile := strings.CutPrefix(v, "@"); isFile {
-				data, err := os.ReadFile(path)
+				data, err := os.ReadFile(expandHome(path))
 				if err != nil {
 					return nil, "", false, "form file " + path + ": " + err.Error()
 				}
@@ -1025,7 +1025,7 @@ func (n *execNode) buildBody(vars map[string]string) (io.Reader, string, bool, s
 			return nil, "", false, "binary body: no file selected"
 		}
 		path := expandVars(n.binPath, n.env, vars)
-		data, err := os.ReadFile(path)
+		data, err := os.ReadFile(expandHome(path))
 		if err != nil {
 			return nil, "", false, "binary body: " + err.Error()
 		}
@@ -1435,4 +1435,15 @@ func compareInt(a int, op string, b int) bool {
 	default:
 		return a == b
 	}
+}
+
+func expandHome(path string) string {
+	if path != "~" && !strings.HasPrefix(path, "~/") {
+		return path
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return path
+	}
+	return filepath.Join(home, strings.TrimPrefix(path, "~"))
 }

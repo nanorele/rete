@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && !(linux && !nox11)
 
 package ui
 

@@ -41,5 +41,18 @@ func Reveal(path string) error {
 	case "darwin":
 		return start("open", "-R", path)
 	}
+	if revealNative(path) {
+		return nil
+	}
 	return start("xdg-open", filepath.Dir(path))
+}
+
+func Open(target string) error {
+	switch runtime.GOOS {
+	case "windows":
+		return start("cmd", "/c", "start", "", target)
+	case "darwin":
+		return start("open", target)
+	}
+	return start("xdg-open", target)
 }

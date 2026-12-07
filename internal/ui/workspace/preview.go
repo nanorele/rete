@@ -3,13 +3,11 @@ package workspace
 import (
 	"io"
 	"os"
-	"os/exec"
 	"rete/internal/ui/binview"
 	"rete/internal/ui/settings"
 	"rete/internal/utils"
 	"rete/pkg/osopen"
 	"rete/pkg/syntax"
-	"runtime"
 	"sync"
 )
 
@@ -167,15 +165,6 @@ func (t *RequestTab) loadMorePreview() {
 	}()
 }
 
-func OpenFile(path string) {
-	switch runtime.GOOS {
-	case "windows":
-		_ = exec.Command("cmd", "/c", "start", "", path).Start()
-	case "darwin":
-		_ = exec.Command("open", path).Start()
-	default:
-		_ = exec.Command("xdg-open", path).Start()
-	}
-}
+func OpenFile(path string) { _ = osopen.Open(path) }
 
 func openFileInExplorer(path string) { _ = osopen.Reveal(path) }

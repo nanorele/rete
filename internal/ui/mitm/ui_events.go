@@ -608,7 +608,7 @@ func (s *UIState) handleCAEvents(gtx layout.Context) {
 		default:
 			path := CACertPath(MITMDir())
 			s.startCAJob("Installing CA…", func() caJobResult {
-				return installTrustJob(path, "CA installed into Windows trust • Firefox needs manual import — see \"Import guide\"")
+				return installTrustJob(path, trustInstalledBanner)
 			})
 		}
 	}

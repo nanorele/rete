@@ -1232,7 +1232,7 @@ func (ed *Editor) layoutNodeProps(gtx layout.Context, th *material.Theme, n *Nod
 		case "binary":
 			children = append(children,
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return ed.borderedEditor(gtx, th, &n.BinPathEd, "C:\\path\\to\\file.bin")
+					return ed.borderedEditor(gtx, th, &n.BinPathEd, binPathHint)
 				}),
 			)
 		case "urlencoded":
@@ -1246,7 +1246,7 @@ func (ed *Editor) layoutNodeProps(gtx layout.Context, th *material.Theme, n *Nod
 			children = append(children,
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					gtx.Constraints.Min.Y = gtx.Dp(unit.Dp(90))
-					return ed.borderedEditor(gtx, th, &n.BodyEd, "field=value or file=@C:\\path\\file.png")
+					return ed.borderedEditor(gtx, th, &n.BodyEd, formBodyHint)
 				}),
 			)
 		default:

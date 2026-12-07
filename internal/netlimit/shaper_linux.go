@@ -8,6 +8,9 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
+
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -35,7 +38,7 @@ func (s *linuxShaper) Caps() Caps {
 		SystemLimit:    have("tc"),
 		AppLimit:       have("tc") && have("nft") && cgroupV2Available(),
 		InboundLimit:   have("tc"),
-		PerAppSpeed:    true,
+		PerAppSpeed:    canSniff(),
 		NeedsElevation: !root,
 		Note:           linuxNote(),
 	}
@@ -61,22 +64,42 @@ func (s *linuxShaper) Apply(spec LimitSpec) error {
 	}
 	s.iface = iface
 
-	var script strings.Builder
-	writeTeardown(&script, iface)
-
-	if spec.Scope == ScopeApp {
-		if err := buildAppScript(&script, iface, spec); err != nil {
-			return err
-		}
-	} else {
-		buildSystemScript(&script, iface, spec)
+	script, err := buildApplyScript(iface, spec)
+	if err != nil {
+		return err
 	}
-
-	if err := privRun(script.String()); err != nil {
+	if err := privRunFn(script); err != nil {
 		return err
 	}
 	s.active = true
 	return nil
+}
+
+func buildApplyScript(iface string, spec LimitSpec) (string, error) {
+	var body strings.Builder
+	if spec.Scope == ScopeApp {
+		if err := buildAppScript(&body, iface, spec); err != nil {
+			return "", err
+		}
+	} else {
+		buildSystemScript(&body, iface, spec)
+	}
+	var steps []string
+	for _, line := range strings.Split(body.String(), "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			steps = append(steps, "{ "+line+"; }")
+		}
+	}
+	if len(steps) == 0 {
+		return "", fmt.Errorf("set at least one rate limit")
+	}
+	var script strings.Builder
+	script.WriteString("cleanup() {\n")
+	writeTeardown(&script, iface)
+	script.WriteString("}\ncleanup\n")
+	script.WriteString(strings.Join(steps, " &&\n"))
+	script.WriteString(" || { rc=$?; cleanup; exit $rc; }\n")
+	return script.String(), nil
 }
 
 func (s *linuxShaper) Remove() error {
@@ -88,7 +111,9 @@ func (s *linuxShaper) Remove() error {
 	}
 	var script strings.Builder
 	writeTeardown(&script, iface)
-	_ = privRun(script.String())
+	if err := privRunFn(script.String()); err != nil {
+		return err
+	}
 	s.active = false
 	return nil
 }
@@ -133,6 +158,13 @@ func buildAppScript(b *strings.Builder, iface string, spec LimitSpec) error {
 	if spec.AppPID <= 0 {
 		return fmt.Errorf("app scope requires a target pid")
 	}
+	outRate := spec.OutBps
+	if spec.TotalBps > 0 && (outRate == 0 || spec.TotalBps < outRate) {
+		outRate = spec.TotalBps
+	}
+	if outRate <= 0 {
+		return fmt.Errorf("application scope can only limit upload on Linux: set an Upload or Total rate")
+	}
 	fmt.Fprintf(b, "mkdir -p %s/%s\n", cgroupV2Root, linuxCgroup)
 	fmt.Fprintf(b, "echo %d > %s/%s/%s\n", spec.AppPID, cgroupV2Root, linuxCgroup, cgroupProcfile)
 
@@ -141,10 +173,6 @@ func buildAppScript(b *strings.Builder, iface string, spec LimitSpec) error {
 	fmt.Fprintf(b, "nft add rule inet %s out socket cgroupv2 level 1 \"%s\" meta mark set %s\n",
 		linuxNftTable, linuxCgroup, linuxFwMark)
 
-	outRate := spec.OutBps
-	if spec.TotalBps > 0 && (outRate == 0 || spec.TotalBps < outRate) {
-		outRate = spec.TotalBps
-	}
 	if outRate > 0 {
 		fmt.Fprintf(b, "tc qdisc add dev %s root handle 1: htb default 10\n", iface)
 		fmt.Fprintf(b, "tc class add dev %s parent 1: classid 1:10 htb rate 10gbit\n", iface)
@@ -191,22 +219,50 @@ func cgroupV2Available() bool {
 	return err == nil
 }
 
+var sbinDirs = []string{"/usr/sbin", "/sbin", "/usr/local/sbin"}
+
 func have(cmd string) bool {
-	_, err := exec.LookPath(cmd)
-	return err == nil
+	if _, err := exec.LookPath(cmd); err == nil {
+		return true
+	}
+	for _, dir := range sbinDirs {
+		if fi, err := os.Stat(dir + "/" + cmd); err == nil && !fi.IsDir() && fi.Mode()&0o111 != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+const privPath = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n"
+
+var (
+	privRunFn = privRun
+
+	sniffOnce sync.Once
+	sniffOK   bool
+)
+
+func canSniff() bool {
+	sniffOnce.Do(func() {
+		fd, err := unix.Socket(unix.AF_PACKET, unix.SOCK_DGRAM, int(htons(ethPAll)))
+		if err != nil {
+			return
+		}
+		_ = unix.Close(fd)
+		sniffOK = true
+	})
+	return sniffOK
 }
 
 func privRun(script string) error {
+	script = privPath + script
 	if os.Geteuid() == 0 {
 		return runShell("sh", "-c", script)
 	}
 	if have("pkexec") {
 		return runShell("pkexec", "sh", "-c", script)
 	}
-	if have("sudo") {
-		return runShell("sudo", "sh", "-c", script)
-	}
-	return fmt.Errorf("elevation required: install pkexec or sudo, or run as root")
+	return fmt.Errorf("elevation required: install polkit (pkexec) or run as root")
 }
 
 func runShell(name string, args ...string) error {
