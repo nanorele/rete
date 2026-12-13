@@ -1,8 +1,9 @@
-//go:build !windows
+//go:build !windows && (!linux || nox11)
 
 package browser
 
 import (
+	"context"
 	"errors"
 	"image"
 	"image/color"
@@ -13,7 +14,19 @@ import (
 // window on this platform.
 const EmbedSupported = false
 
+const RevealAfterFrame = false
+
 var errEmbedUnsupported = errors.New("embedding browser windows is not supported on this platform")
+
+func (v *View) env() []string { return nil }
+
+func (v *View) drawn() bool { return false }
+
+func (v *View) awaitWindow(context.Context, <-chan struct{}) error { return nil }
+
+func HostPending(NativeHost) bool { return false }
+
+func canHost(EngineKind, NativeHost) bool { return false }
 
 func browserFrames(int, uintptr) []uintptr { return nil }
 
@@ -34,8 +47,11 @@ func frameTopInset(uintptr) (int, bool) { return 0, false }
 
 // NativeHost is the app window browser views are hosted in.
 type NativeHost struct {
-	Handle uintptr
-	Run    func(func())
+	Handle     uintptr
+	Run        func(func())
+	Wayland    bool
+	Invalidate func()
+	Parent     func() (string, func())
 }
 
 // View is a browser window hosted in the app window.
@@ -63,6 +79,7 @@ func (v *View) SetVisible(bool)           {}
 func (v *View) Rest()                     {}
 func (v *View) SetBackground(color.NRGBA) {}
 func (v *View) Focus()                    {}
+func (v *View) keepActive()               {}
 func (v *View) Snapshot() *image.RGBA     { return nil }
 func (v *View) Release()                  {}
 

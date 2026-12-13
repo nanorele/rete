@@ -94,3 +94,7 @@ func moveWindowTo(hwnd uintptr, x, y int) bool {
 		swpNoSize|swpNoZOrder|swpNoActivate)
 	return ret != 0
 }
+
+func nativeWayland() bool { return false }
+
+func nativeParent() func() (string, func()) { return nil }

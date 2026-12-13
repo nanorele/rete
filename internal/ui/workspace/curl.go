@@ -15,9 +15,7 @@ func BuildCurlCommand(t *RequestTab, env map[string]string) string {
 	if rawURL == "" {
 		return ""
 	}
-	if !strings.HasPrefix(rawURL, "http://") && !strings.HasPrefix(rawURL, "https://") {
-		rawURL = "http://" + rawURL
-	}
+	rawURL = withHTTPScheme(rawURL)
 
 	method := strings.ToUpper(strings.TrimSpace(t.httpMethod()))
 	if method == "" {

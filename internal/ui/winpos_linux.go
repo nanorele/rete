@@ -11,13 +11,49 @@ import "C"
 import (
 	"unsafe"
 
+	"rete/internal/browser"
+
 	"github.com/nanorele/gio/app"
 	"github.com/nanorele/gio/io/event"
+	"github.com/nanorele/gio/io/key"
 )
 
 var x11Display unsafe.Pointer
 
+var (
+	waylandHost   bool
+	waylandParent func() (string, func())
+)
+
+var keyboardTap = app.WaylandKeyboardTap{
+	Keymap:    browser.NestedKeymap,
+	Key:       nestedKey,
+	Modifiers: browser.NestedModifiers,
+}
+
+func nestedKey(code uint32, pressed bool, name key.Name, mods key.Modifiers) bool {
+	if mods == key.ModShortcut {
+		switch name {
+		case "T", "N", "L", "R", "W", "F":
+			return false
+		}
+	}
+	return browser.NestedKey(code, pressed)
+}
+
+func nativeWayland() bool { return waylandHost }
+
+func nativeParent() func() (string, func()) { return waylandParent }
+
 func windowHandleFromEvent(e event.Event) (uintptr, bool) {
+	if we, ok := e.(app.WaylandViewEvent); ok {
+		waylandHost = we.Valid()
+		if waylandHost {
+			waylandParent = we.PortalHandle
+			we.TapKeyboard(&keyboardTap)
+		}
+		return 0, false
+	}
 	ve, ok := e.(app.X11ViewEvent)
 	if !ok {
 		return 0, false

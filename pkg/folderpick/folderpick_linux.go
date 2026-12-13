@@ -92,7 +92,9 @@ func pickPortal(title string) (string, error) {
 		"modal":        dbus.MakeVariant(true),
 	}
 	var handle dbus.ObjectPath
-	call := conn.Object(portalDest, portalPath).Call(portalChooser+".OpenFile", 0, "", title, options)
+	parent, release := parentWindow()
+	defer release()
+	call := conn.Object(portalDest, portalPath).Call(portalChooser+".OpenFile", 0, parent, title, options)
 	if call.Err != nil {
 		return "", errUnavailable
 	}
@@ -117,12 +119,8 @@ func parsePortalResponse(body []any) (string, error) {
 	if !ok {
 		return "", errUnavailable
 	}
-	switch code {
-	case 0:
-	case 1:
+	if code != 0 {
 		return "", nil
-	default:
-		return "", errUnavailable
 	}
 	results, ok := body[1].(map[string]dbus.Variant)
 	if !ok {

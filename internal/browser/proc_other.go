@@ -5,7 +5,6 @@ package browser
 import (
 	"os"
 	"os/exec"
-	"syscall"
 )
 
 type process struct {
@@ -18,7 +17,7 @@ func startProcess(path string, args, env []string, _ *killJob) (*process, error)
 	if len(env) > 0 {
 		cmd.Env = append(os.Environ(), env...)
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.SysProcAttr = browserProcAttr()
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}

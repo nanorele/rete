@@ -5987,8 +5987,21 @@ func TestStickyRealCollectionNoDuplicateUnderBand(t *testing.T) {
 	}
 
 	var lastRendered []string
-	sidebar.DebugSticky = func(_ int, names []string) { lastRendered = names }
+	stickyFirst := -1
+	sidebar.DebugSticky = func(first int, names []string) { stickyFirst, lastRendered = first, names }
 	defer func() { sidebar.DebugSticky = nil }()
+	pinnedNode := func() *collections.CollectionNode {
+		if stickyFirst < 0 || stickyFirst >= len(ui.VisibleCols) || len(lastRendered) == 0 {
+			return nil
+		}
+		name := lastRendered[len(lastRendered)-1]
+		for n := ui.VisibleCols[stickyFirst]; n != nil; n = n.Parent {
+			if n.Name == name {
+				return n
+			}
+		}
+		return nil
+	}
 	var bandH int
 	sidebar.DebugBand = func(_, b int) { bandH = b }
 	defer func() { sidebar.DebugBand = nil }()
@@ -6025,7 +6038,7 @@ func TestStickyRealCollectionNoDuplicateUnderBand(t *testing.T) {
 		isFolderUnder := (under.IsFolder || under.Depth == 0) && under.Expanded &&
 			ui_+1 < len(ui.VisibleCols) && ui.VisibleCols[ui_+1].Parent == under
 		peek := rowTop(ui_) + rowH(ui_) - bandH
-		if isFolderUnder && lastRendered[len(lastRendered)-1] == under.Name && peek > 2 {
+		if isFolderUnder && pinnedNode() == under && peek > 2 {
 			if len(dups) < 20 {
 				dups = append(dups, fmt.Sprintf("step %d: %q pinned AND its real row peeks %dpx below the band (First=%d Off=%d bandH=%d band=%v)",
 					step, under.Name, peek, ui.ColList.Position.First, ui.ColList.Position.Offset, bandH, lastRendered))

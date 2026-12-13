@@ -847,17 +847,51 @@ func hexDump(b []byte) string {
 
 func stripHTML(s string) string {
 	var sb strings.Builder
-	inTag := false
-	for _, r := range s {
-		switch {
-		case r == '<':
-			inTag = true
-		case r == '>':
-			inTag = false
-			sb.WriteByte(' ')
-		case !inTag:
-			sb.WriteRune(r)
+	for i := 0; i < len(s); {
+		if s[i] != '<' {
+			sb.WriteByte(s[i])
+			i++
+			continue
 		}
+		if strings.HasPrefix(s[i:], "<!--") {
+			end := strings.Index(s[i+4:], "-->")
+			if end < 0 {
+				break
+			}
+			i += 4 + end + 3
+			continue
+		}
+		if tag := rawTextTag(s[i+1:]); tag != "" {
+			end := indexCloseTag(s[i+1:], tag)
+			if end < 0 {
+				break
+			}
+			i += 1 + end
+		}
+		end := strings.IndexByte(s[i:], '>')
+		if end < 0 {
+			break
+		}
+		i += end + 1
+		sb.WriteByte(' ')
 	}
 	return strings.TrimSpace(sb.String())
+}
+
+func rawTextTag(rest string) string {
+	for _, tag := range [...]string{"script", "style"} {
+		if len(rest) > len(tag) && strings.EqualFold(rest[:len(tag)], tag) && strings.IndexByte(" \t\r\n/>", rest[len(tag)]) >= 0 {
+			return tag
+		}
+	}
+	return ""
+}
+
+func indexCloseTag(s, tag string) int {
+	for i := 0; i+2+len(tag) <= len(s); i++ {
+		if s[i] == '<' && s[i+1] == '/' && strings.EqualFold(s[i+2:i+2+len(tag)], tag) {
+			return i
+		}
+	}
+	return -1
 }

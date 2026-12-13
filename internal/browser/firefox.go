@@ -65,7 +65,7 @@ func (d *firefoxDriver) prepare() ([]string, error) {
 		return nil, err
 	}
 	userChrome := filepath.Join(dir, "chrome", "userChrome.css")
-	if EmbedSupported {
+	if EmbedSupported || d.s.view != nil {
 		if err := os.WriteFile(userChrome, []byte(firefoxUserChrome), privateFile); err != nil {
 			return nil, err
 		}
@@ -85,7 +85,7 @@ func (d *firefoxDriver) prepare() ([]string, error) {
 		{"browser.startup.page", 0},
 		{"browser.startup.homepage", BlankURL},
 		{"browser.newtabpage.enabled", false},
-		{"browser.tabs.inTitlebar", 0},
+		{"browser.tabs.inTitlebar", titlebarPref(d.s.view)},
 		{"browser.tabs.warnOnClose", false},
 		{"browser.warnOnQuit", false},
 		{"browser.sessionstore.resume_from_crash", false},
@@ -306,6 +306,9 @@ func (d *firefoxDriver) create(ctx context.Context, background bool) (*Page, err
 	var res struct {
 		Context string `json:"context"`
 	}
+	if !background {
+		d.s.view.keepActive()
+	}
 	err := d.rpc.Call(ctx, "", "browsingContext.create", map[string]any{"type": "tab", "background": background}, &res)
 	// The event announcing the new context races with the reply. Whichever
 	// side takes the lock first registers the page; the other one finds it.
@@ -321,7 +324,58 @@ func (d *firefoxDriver) create(ctx context.Context, background bool) (*Page, err
 	return d.newPage(bidiContext{Context: res.Context, URL: BlankURL}), nil
 }
 
+const foldTimeout = 8 * time.Second
+
+func (d *firefoxDriver) fold(c bidiContext) {
+	ctx, cancel := context.WithTimeout(context.Background(), startTimeout)
+	defer cancel()
+	address := c.URL
+	for try := 0; try < 6 && IsBlank(address); try++ {
+		select {
+		case <-d.s.done:
+			return
+		case <-time.After(50 * time.Millisecond):
+		}
+		var tree struct {
+			Contexts []bidiContext `json:"contexts"`
+		}
+		if err := d.rpc.Call(ctx, "", "browsingContext.getTree", map[string]any{"root": c.Context, "maxDepth": 0}, &tree); err != nil {
+			break
+		}
+		for _, cur := range tree.Contexts {
+			if cur.Context == c.Context {
+				address = cur.URL
+			}
+		}
+	}
+	if err := d.rpc.Call(ctx, "", "browsingContext.close", map[string]any{"context": c.Context}, nil); err != nil {
+		Logf("%s: a window the browser opened on its own could not be closed: %v", d.s.tag(), err)
+		return
+	}
+	lower := strings.ToLower(address)
+	if strings.HasPrefix(lower, "about:privatebrowsing") {
+		Logf("%s: a private window the browser opened on its own was closed", d.s.tag())
+		return
+	}
+	d.s.view.Focus()
+	cctx, stop := context.WithTimeout(ctx, foldTimeout)
+	p, err := d.create(cctx, false)
+	stop()
+	if err != nil {
+		Logf("%s: a window the browser opened on its own was closed, a tab in its place failed: %v", d.s.tag(), err)
+		return
+	}
+	if !IsBlank(address) && lower != "about:home" && lower != "about:newtab" {
+		if err := d.navigate(ctx, p, address); err != nil {
+			Logf("%s: the tab that replaced a window could not be pointed at its address: %v", d.s.tag(), err)
+		}
+	}
+	Logf("%s: a window the browser opened on its own was turned into a tab", d.s.tag())
+	d.s.pageOpened(p)
+}
+
 func (d *firefoxDriver) activate(ctx context.Context, p *Page) error {
+	d.s.view.keepActive()
 	return d.rpc.Call(ctx, "", "browsingContext.activate", map[string]any{"context": p.ID}, nil)
 }
 
@@ -635,9 +689,8 @@ func (d *firefoxDriver) onEvent(ev rpcEvent) {
 		}
 		own := d.creating && c.OriginalOpener == nil
 		if !own && d.window != "" && c.ClientWindow != "" && c.ClientWindow != d.window {
-			// A page of another browser window: it stays a window of its
-			// own and is only recorded.
 			d.mu.Unlock()
+			go d.fold(c)
 			return
 		}
 		p := d.newPage(c)
@@ -810,4 +863,11 @@ func (d *firefoxDriver) onCompleted(n *bidiNetEvent) {
 			}
 		})
 	}()
+}
+
+func titlebarPref(v *View) int {
+	if v.drawn() {
+		return 1
+	}
+	return 0
 }

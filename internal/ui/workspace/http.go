@@ -401,9 +401,7 @@ func (t *RequestTab) planRequest(parent context.Context, env map[string]string) 
 	if rawURL == "" {
 		return nil, errors.New("empty URL")
 	}
-	if !strings.HasPrefix(rawURL, "http://") && !strings.HasPrefix(rawURL, "https://") {
-		rawURL = "http://" + rawURL
-	}
+	rawURL = withHTTPScheme(rawURL)
 	rawURL = strings.ReplaceAll(rawURL, " ", "%20")
 
 	if parent == nil {
@@ -925,4 +923,17 @@ func (t *RequestTab) loadPreviewForSavedFile() {
 			win.Invalidate()
 		}
 	}()
+}
+
+func withHTTPScheme(raw string) string {
+	lower := strings.ToLower(raw)
+	switch {
+	case strings.HasPrefix(lower, "http://"), strings.HasPrefix(lower, "https://"):
+		return raw
+	case strings.HasPrefix(lower, "ws://"):
+		return "http://" + raw[len("ws://"):]
+	case strings.HasPrefix(lower, "wss://"):
+		return "https://" + raw[len("wss://"):]
+	}
+	return "http://" + raw
 }

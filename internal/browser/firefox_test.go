@@ -24,6 +24,11 @@ func newFirefoxRig(t *testing.T, reply func(c fakeCall) (any, string)) *firefoxR
 	t.Helper()
 	r := &firefoxRig{f: newFakeBrowser(t, true), rec: &recordedEvents{}}
 	r.f.reply = func(c fakeCall) (any, string) {
+		if reply != nil {
+			if res, fail := reply(c); res != nil || fail != "" {
+				return res, fail
+			}
+		}
 		switch c.Method {
 		case "browsingContext.getTree":
 			return map[string]any{"contexts": []any{map[string]any{"context": testContext, "url": BlankURL, "parent": nil, "clientWindow": "WIN-1"}}}, ""
@@ -243,11 +248,10 @@ func TestFirefoxSupersededNavigationDoesNotClearLoading(t *testing.T) {
 	eventually(t, "the page to close", func() bool { return r.rec.closedCount() == 1 })
 }
 
-func TestFirefoxTabsOpenedByThePageAreReportedButOtherWindowsAreNot(t *testing.T) {
+func TestFirefoxTabsOpenedByThePageAreReportedButFramesAreNot(t *testing.T) {
 	r := newFirefoxRig(t, nil)
 	opener := testContext
 	r.f.emit("", "browsingContext.contextCreated", map[string]any{"context": "TAB", "url": BlankURL, "parent": nil, "originalOpener": opener, "clientWindow": "WIN-1"})
-	r.f.emit("", "browsingContext.contextCreated", map[string]any{"context": "OTHER", "url": BlankURL, "parent": nil, "originalOpener": nil, "clientWindow": "WIN-2"})
 	r.f.emit("", "browsingContext.contextCreated", map[string]any{"context": "FRAME", "url": BlankURL, "parent": testContext, "clientWindow": "WIN-1"})
 	eventually(t, "the new tab to be reported", func() bool {
 		r.rec.mu.Lock()
@@ -262,8 +266,91 @@ func TestFirefoxTabsOpenedByThePageAreReportedButOtherWindowsAreNot(t *testing.T
 	if len(opened) != 1 || opened[0].ID != "TAB" || opened[0].Opener() != testContext {
 		t.Fatalf("opened = %+v", opened)
 	}
-	if r.s.page("OTHER") != nil || r.s.page("FRAME") != nil {
-		t.Fatalf("a page of another window, or a frame, became a tab")
+	if r.s.page("FRAME") != nil {
+		t.Fatalf("a frame became a tab")
+	}
+}
+
+func strayWindowRig(t *testing.T, address string) (*firefoxRig, func(method string) []string) {
+	t.Helper()
+	r := newFirefoxRig(t, func(c fakeCall) (any, string) {
+		switch c.Method {
+		case "browsingContext.getTree":
+			if strings.Contains(string(c.Params), `"OTHER"`) {
+				return map[string]any{"contexts": []any{map[string]any{"context": "OTHER", "url": address, "parent": nil, "clientWindow": "WIN-2"}}}, ""
+			}
+		case "browsingContext.create":
+			return map[string]any{"context": "FOLDED"}, ""
+		}
+		return nil, ""
+	})
+	calls := func(method string) (out []string) {
+		r.f.mu.Lock()
+		defer r.f.mu.Unlock()
+		for _, c := range r.f.calls {
+			if c.Method == method {
+				out = append(out, string(c.Params))
+			}
+		}
+		return out
+	}
+	r.f.emit("", "browsingContext.contextCreated", map[string]any{"context": "OTHER", "url": BlankURL, "parent": nil, "originalOpener": nil, "clientWindow": "WIN-2"})
+	eventually(t, "the window to be closed", func() bool {
+		for _, params := range calls("browsingContext.close") {
+			if strings.Contains(params, `"OTHER"`) {
+				return true
+			}
+		}
+		return false
+	})
+	return r, calls
+}
+
+func openedPages(r *firefoxRig) []*Page {
+	r.rec.mu.Lock()
+	defer r.rec.mu.Unlock()
+	return append([]*Page(nil), r.rec.opened...)
+}
+
+func TestFirefoxWindowOpenedByTheBrowserBecomesATab(t *testing.T) {
+	r, calls := strayWindowRig(t, "https://example.com/in-a-window")
+	eventually(t, "the tab that replaces the window", func() bool { return len(openedPages(r)) == 1 })
+	if got := openedPages(r)[0].ID; got != "FOLDED" {
+		t.Fatalf("the reported tab is %q, want the one created in the main window", got)
+	}
+	if r.s.page("OTHER") != nil {
+		t.Fatal("the page of the other window is kept as a tab")
+	}
+	navigated := false
+	for _, params := range calls("browsingContext.navigate") {
+		if strings.Contains(params, `"FOLDED"`) && strings.Contains(params, "https://example.com/in-a-window") {
+			navigated = true
+		}
+	}
+	if !navigated {
+		t.Fatalf("the tab was not pointed at the address of the window: %v", calls("browsingContext.navigate"))
+	}
+}
+
+func TestFirefoxEmptyWindowOpenedByTheBrowserBecomesABlankTab(t *testing.T) {
+	for _, address := range []string{BlankURL, "about:home", "about:newtab"} {
+		r, calls := strayWindowRig(t, address)
+		eventually(t, "the tab that replaces the window", func() bool { return len(openedPages(r)) == 1 })
+		if got := calls("browsingContext.navigate"); len(got) != 0 {
+			t.Fatalf("%s: the blank tab was navigated: %v", address, got)
+		}
+	}
+}
+
+func TestFirefoxPrivateWindowIsClosedWithoutATab(t *testing.T) {
+	r, calls := strayWindowRig(t, "about:privatebrowsing")
+	r.f.emit("", "browsingContext.contextCreated", map[string]any{"context": "MARK", "url": BlankURL, "parent": nil, "originalOpener": testContext, "clientWindow": "WIN-1"})
+	eventually(t, "a later tab to be reported", func() bool { return len(openedPages(r)) == 1 })
+	if got := openedPages(r)[0].ID; got != "MARK" {
+		t.Fatalf("a private window turned into the ordinary tab %q", got)
+	}
+	if got := calls("browsingContext.create"); len(got) != 0 {
+		t.Fatalf("a tab was created for a private window: %v", got)
 	}
 }
 

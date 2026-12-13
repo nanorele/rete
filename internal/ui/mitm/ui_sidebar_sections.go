@@ -104,7 +104,7 @@ func (s *UIState) secTLS() []layout.Widget {
 				layout.Rigid(vSpace(8)),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
-						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+						layout.Flexed(1.6, func(gtx layout.Context) layout.Dimensions {
 							if s.caBusy {
 								return btnFill(gtx, s.host.Theme, &s.GenCABtn, genLabel(ca), theme.Border, s.host.Theme.Fg, false)
 							}

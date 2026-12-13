@@ -3,6 +3,7 @@
 package browser
 
 import (
+	"context"
 	"errors"
 	"image"
 	"image/color"
@@ -17,6 +18,18 @@ import (
 // EmbedSupported reports whether browser windows can be hosted inside the app
 // window on this platform.
 const EmbedSupported = true
+
+const RevealAfterFrame = false
+
+func (v *View) env() []string { return nil }
+
+func (v *View) drawn() bool { return false }
+
+func (v *View) awaitWindow(context.Context, <-chan struct{}) error { return nil }
+
+func HostPending(host NativeHost) bool { return host.Handle == 0 }
+
+func canHost(_ EngineKind, host NativeHost) bool { return host.valid() }
 
 var (
 	user32                  = windows.NewLazySystemDLL("user32.dll")
@@ -385,8 +398,11 @@ func registerHostClass() error {
 // NativeHost is the app window browser views are hosted in. Run executes a
 // function on the thread that owns the window.
 type NativeHost struct {
-	Handle uintptr
-	Run    func(func())
+	Handle     uintptr
+	Run        func(func())
+	Wayland    bool
+	Invalidate func()
+	Parent     func() (string, func())
 }
 
 func (h NativeHost) valid() bool { return h.Handle != 0 && h.Run != nil }
@@ -1111,6 +1127,20 @@ func (v *View) Focus() {
 		return
 	}
 	v.host.Run(func() { _, _, _ = procSetFocus.Call(child) })
+}
+
+func (v *View) keepActive() {
+	if v == nil || v.chromium {
+		return
+	}
+	child := v.window()
+	if !windowAlive(child) {
+		return
+	}
+	v.host.Run(func() {
+		sendTimeout(child, wmActivate, waActive)
+		sendTimeout(child, wmSetFocus, 0)
+	})
 }
 
 // Snapshot captures the page as it is currently rendered, or nil when the

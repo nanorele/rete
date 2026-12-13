@@ -31,6 +31,7 @@ import (
 	"rete/internal/ui/widgets"
 	"rete/internal/ui/workspace"
 	"rete/internal/utils"
+	"rete/pkg/folderpick"
 	"rete/pkg/fontsubset"
 	"slices"
 	"sync"
@@ -663,6 +664,9 @@ func (ui *AppUI) Run() error {
 		ui.Explorer.ListenEvents(e)
 		if h, ok := windowHandleFromEvent(e); ok {
 			ui.winHWND = h
+		}
+		if p, ok := e.(interface{ PortalHandle() (string, func()) }); ok {
+			folderpick.SetParentWindow(p.PortalHandle)
 		}
 		if dp, ok := e.(interface{ DroppedPaths() []string }); ok {
 			var pos f32.Point
@@ -1791,6 +1795,7 @@ func (ui *AppUI) contentKeyFilters() []event.Filter {
 	if ui.explorerVisible() {
 		filters = append(filters,
 			key.Filter{Name: "T", Required: key.ModShortcut},
+			key.Filter{Name: "N", Required: key.ModShortcut},
 			key.Filter{Name: "L", Required: key.ModShortcut},
 			key.Filter{Name: "R", Required: key.ModShortcut},
 		)
@@ -1855,7 +1860,7 @@ func (ui *AppUI) contentShortcut(gtx layout.Context, name key.Name) {
 		if ui.requestsVisible() && ui.EditingEnv == nil && len(ui.Tabs) > 0 {
 			ui.requestCloseTab(ui.ActiveIdx)
 		}
-	case "T":
+	case "T", "N":
 		if ui.explorerVisible() {
 			ui.Web.NewTab("")
 		}

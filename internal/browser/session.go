@@ -213,7 +213,7 @@ func Start(ctx context.Context, profile Profile, log *NetLog, ev Events, host Na
 		fwd.Close()
 		return nil, err
 	}
-	if EmbedSupported && host.valid() {
+	if canHost(profile.Engine, host) {
 		// The container exists before the browser does, so its window can be
 		// taken over the moment it is created.
 		if s.view, err = newView(host, profile.Engine.Chromium()); err != nil {
@@ -240,6 +240,9 @@ func Start(ctx context.Context, profile Profile, log *NetLog, ev Events, host Na
 	var env []string
 	if !profile.Engine.Chromium() {
 		env = firefoxEnv
+	}
+	if s.view != nil {
+		env = append(env[:len(env):len(env)], s.view.env()...)
 	}
 	proc, err := startProcess(engine.Path, args, env, s.job)
 	if err != nil {
@@ -323,6 +326,9 @@ func (s *Session) View() *View { return s.view }
 func (s *Session) catchWindow(ctx context.Context) error {
 	if s.view == nil || s.Profile.Engine.Chromium() {
 		return nil
+	}
+	if s.view.drawn() {
+		return s.view.awaitWindow(ctx, s.done)
 	}
 	host := s.view.host.Handle
 	deadline := time.Now().Add(windowTimeout)

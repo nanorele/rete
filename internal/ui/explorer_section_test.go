@@ -66,7 +66,7 @@ func TestExplorerShortcutsLeaveTheHiddenRequestTabAlone(t *testing.T) {
 	u.ActiveIdx = 0
 	u.SidebarSection = explorerui.ID
 	rig.frame(func(gtx layout.Context) {
-		for _, name := range []key.Name{"S", "W", "T", "L", "R", "F", key.NameReturn} {
+		for _, name := range []key.Name{"S", "W", "T", "N", "L", "R", "F", key.NameReturn} {
 			u.contentShortcut(gtx, name)
 		}
 	})
@@ -87,8 +87,8 @@ func TestExplorerShortcutsAreOnlyClaimedInTheExplorer(t *testing.T) {
 	count := func() int { return len(u.contentKeyFilters()) }
 	base := count()
 	u.SidebarSection = explorerui.ID
-	if got := count(); got != base+3 {
-		t.Fatalf("filters in the Explorer = %d, want %d: Ctrl+T, Ctrl+L and Ctrl+R", got, base+3)
+	if got := count(); got != base+4 {
+		t.Fatalf("filters in the Explorer = %d, want %d: Ctrl+T, Ctrl+N, Ctrl+L and Ctrl+R", got, base+4)
 	}
 	u.SettingsOpen = true
 	if got := count(); got != base {

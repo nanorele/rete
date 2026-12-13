@@ -49,8 +49,12 @@ func (s *Section) browse() {
 			return
 		}
 		defer func() { _ = rc.Close() }()
+		name := ""
+		if f, ok := rc.(interface{ Name() string }); ok {
+			name = baseName(f.Name())
+		}
 		data, rerr := io.ReadAll(rc)
-		s.queuePrepared(data, "", rerr)
+		s.queuePrepared(data, name, rerr)
 	}()
 }
 

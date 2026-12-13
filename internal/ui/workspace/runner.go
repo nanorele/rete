@@ -79,6 +79,7 @@ type RequestRunner struct {
 	started  bool
 	plannedN int
 	running  atomic.Bool
+	userStop atomic.Bool
 	cancel   context.CancelFunc
 	sent     atomic.Int64
 	inFlight atomic.Int64
@@ -340,9 +341,7 @@ func (s *runSpec) newRequest(ctx context.Context, env map[string]string) (*http.
 	if raw == "" {
 		return nil, errors.New("empty URL")
 	}
-	if !strings.HasPrefix(raw, "http://") && !strings.HasPrefix(raw, "https://") {
-		raw = "http://" + raw
-	}
+	raw = withHTTPScheme(raw)
 	raw = strings.ReplaceAll(raw, " ", "%20")
 
 	var body io.Reader
@@ -499,6 +498,7 @@ func (t *RequestTab) StartRun(parent context.Context, win *app.Window, baseEnv m
 	vars := r.snapshotVariables()
 
 	r.resetCounters()
+	r.userStop.Store(false)
 	r.started = true
 	if mode == runByIterations {
 		r.plannedN = iters
@@ -605,6 +605,9 @@ func (t *RequestTab) StartRun(parent context.Context, win *app.Window, baseEnv m
 
 func (r *RequestRunner) stop() {
 	if r.cancel != nil {
+		if r.running.Load() {
+			r.userStop.Store(true)
+		}
 		r.cancel()
 	}
 }
@@ -1431,7 +1434,7 @@ func (r *RequestRunner) endedAtStopped() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.plannedN <= 0 {
-		return false
+		return r.userStop.Load()
 	}
 	return r.completed < int64(r.plannedN)
 }

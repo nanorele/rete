@@ -5,8 +5,8 @@ go 1.26.3
 require (
 	github.com/andybalholm/brotli v1.2.4
 	github.com/klauspost/compress v1.20.0
-	github.com/nanorele/gio v1.4.6
-	github.com/nanorele/gio-x v1.4.0
+	github.com/nanorele/gio v1.4.9
+	github.com/nanorele/gio-x v1.4.7
 	github.com/pierrec/lz4/v4 v4.1.29
 	github.com/uorg-saver/easyjson v0.9.2
 	github.com/vmihailenco/msgpack/v5 v5.4.1

@@ -260,6 +260,9 @@ type Section struct {
 	viewRect  image.Rectangle
 	shown     *browser.View
 	blockStep int
+	revealing bool
+	nested    *nestedState
+	focusPage bool
 	snap      paint.ImageOp
 	snapSize  image.Point
 	snapFor   *Tab
@@ -543,7 +546,7 @@ func (s *Section) openTab(t *Tab) {
 		t.errText = prof.Data.Engine.Label() + " is not installed on this computer."
 		return
 	}
-	if browser.EmbedSupported && s.host.Native.Handle == 0 {
+	if browser.HostPending(s.host.Native) {
 		return
 	}
 	rt := s.runtime(prof.Data.ID)

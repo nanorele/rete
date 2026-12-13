@@ -5098,6 +5098,13 @@ func TestStripHTML(t *testing.T) {
 		"plain":            "plain",
 		"":                 "",
 		"<p>a</p><p>b</p>": "a  b",
+		"<style>b{color:red}</style><h1>Hi</h1><script>var a = 1;</script>": "Hi",
+		"<SCRIPT type=\"x\">if (a<b) {}</SCRIPT>ok":                         "ok",
+		"a<!-- <b>hidden</b> -->b":                                          "ab",
+		"<styles>kept</styles>":                                             "kept",
+		"<p>tail<script>never closed":                                       "tail",
+		"İ<STYLE>x</STYLE>İ<script >y</script>z":                            "İ İ z",
+		"x <unclosed": "x",
 	}
 	for in, want := range cases {
 		if got := stripHTML(in); got != want {

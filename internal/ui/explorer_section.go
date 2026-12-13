@@ -17,7 +17,7 @@ func (ui *AppUI) explorerHost() *explorerui.Host {
 	return &explorerui.Host{
 		Theme:  ui.Theme,
 		Window: ui.Window,
-		Native: browser.NativeHost{Handle: ui.winHWND, Run: ui.Window.Run},
+		Native: browser.NativeHost{Handle: ui.winHWND, Run: ui.Window.Run, Wayland: nativeWayland(), Invalidate: ui.Window.Invalidate, Parent: nativeParent()},
 		Origin: image.Pt(ui.contentLeft, ui.Drop.TopY),
 		CreateFile: func(name string) (io.WriteCloser, error) {
 			if ui.Explorer == nil {

@@ -18,7 +18,7 @@ func TestParsePortalResponse(t *testing.T) {
 	}{
 		{"picked", []any{uint32(0), picked}, "/tmp/My Dir/папка", false},
 		{"cancelled", []any{uint32(1), map[string]dbus.Variant{}}, "", false},
-		{"portal error", []any{uint32(2), map[string]dbus.Variant{}}, "", true},
+		{"dismissed", []any{uint32(2), map[string]dbus.Variant{"uris": dbus.MakeVariant([]string{})}}, "", false},
 		{"no uris", []any{uint32(0), map[string]dbus.Variant{}}, "", false},
 		{"short body", []any{uint32(0)}, "", true},
 		{"wrong type", []any{"0", picked}, "", true},

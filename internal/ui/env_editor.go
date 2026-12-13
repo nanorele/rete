@@ -36,7 +36,7 @@ func (ui *AppUI) envEditorHost() *environments.EditorHost {
 			ui.EnvColorPicker.Open(
 				colorpicker.KindEnv,
 				0,
-				environments.HighlightColor(env.Data),
+				env.PreviewColor(),
 				colorpicker.Anchor{X: widgets.GlobalPointerPos.X, Y: widgets.GlobalPointerPos.Y},
 			)
 		},

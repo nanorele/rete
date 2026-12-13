@@ -2,6 +2,7 @@ package environments
 
 import (
 	"image"
+	"image/color"
 	"strings"
 
 	"rete/internal/model"
@@ -37,6 +38,13 @@ func (env *EnvironmentUI) editedColor() string {
 		return ""
 	}
 	return env.Data.HighlightColor
+}
+
+func (env *EnvironmentUI) PreviewColor() color.NRGBA {
+	if c, ok := theme.ParseHex(env.editedColor()); ok {
+		return c
+	}
+	return theme.Accent
 }
 
 func (env *EnvironmentUI) editedVars() []model.EnvVar {
@@ -268,7 +276,7 @@ func (env *EnvironmentUI) LayoutEditor(gtx layout.Context, host *EditorHost) lay
 						gtx.Constraints.Max = gtx.Constraints.Min
 						return env.ColorSwatchBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 							pointer.CursorPointer.Add(gtx.Ops)
-							swatch := HighlightColor(env.Data)
+							swatch := env.PreviewColor()
 							paint.FillShape(gtx.Ops, swatch, clip.Rect{Max: gtx.Constraints.Min}.Op())
 							borderCol := theme.Border
 							if env.ColorSwatchBtn.Hovered() {

@@ -150,6 +150,7 @@ func (s *Section) navigate(t *Tab, input string) {
 	sess, page := t.sess, t.page
 	go func() { _ = sess.Navigate(page, target) }()
 	s.viewOf(t).Focus()
+	s.focusPage = true
 }
 
 func (s *Section) reload(t *Tab) {
@@ -387,6 +388,9 @@ func (s *Section) layoutWeb(gtx layout.Context) layout.Dimensions {
 	case t.detached:
 		return centeredMessage(gtx, th, widgets.IconWeb, "This page is open in a separate "+engine+" window",
 			"Embedding browser windows is not available on this system. Navigation and request recording work from here.", nil, theme.Bg)
+	}
+	if s.layoutNested(gtx, s.viewOf(t), size) {
+		return layout.Dimensions{Size: size}
 	}
 	if s.blockStep > 0 && s.hasSnap && s.snapFor == t && s.snapSize.X > 0 && s.snapSize.Y > 0 {
 		area := clip.Rect{Max: size}.Push(gtx.Ops)
@@ -785,18 +789,28 @@ func (s *Section) EndFrame(blocked bool) {
 	}
 	want.SetBounds(s.viewRect)
 	want.SetBackground(theme.Bg)
+	if drawnView(want) {
+		blocked = false
+	}
 	if !want.Ready() {
 		// The page area inside the browser frame is still being measured:
 		// the view shows itself once it is known, given frames to do so.
 		s.invalidate()
 	}
 	if !blocked {
+		if browser.RevealAfterFrame && s.blockStep > 0 && s.hasSnap && s.shown != want && !s.revealing {
+			s.revealing = true
+			s.invalidate()
+			return
+		}
+		s.revealing = false
 		s.blockStep = 0
 		s.hasSnap = false
 		want.SetVisible(true)
 		s.shown = want
 		return
 	}
+	s.revealing = false
 	switch s.blockStep {
 	case 0:
 		s.hasSnap = false
