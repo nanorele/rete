@@ -3,9 +3,11 @@ package fontsubset
 import (
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"sort"
+	"strconv"
 	"unicode"
+
+	"rete/pkg/errs"
 )
 
 type cmapPair struct {
@@ -50,7 +52,7 @@ func parseUnicodeCmap(data []byte) ([]cmapPair, error) {
 			continue
 		}
 		if err := parseFormat4(data[r.offset:], pairs); err != nil {
-			return nil, fmt.Errorf("cmap fmt4 at %#x: %w", r.offset, err)
+			return nil, errs.Wrap("cmap fmt4 at 0x"+strconv.FormatUint(uint64(r.offset), 16), err)
 		}
 	}
 
@@ -66,7 +68,7 @@ func parseUnicodeCmap(data []byte) ([]cmapPair, error) {
 			continue
 		}
 		if err := parseFormat12(data[r.offset:], pairs); err != nil {
-			return nil, fmt.Errorf("cmap fmt12 at %#x: %w", r.offset, err)
+			return nil, errs.Wrap("cmap fmt12 at 0x"+strconv.FormatUint(uint64(r.offset), 16), err)
 		}
 	}
 

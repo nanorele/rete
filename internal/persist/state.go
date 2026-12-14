@@ -5,16 +5,18 @@ package persist
 import (
 	"bytes"
 	"os"
-	"rete/internal/model"
 	"time"
+
+	"rete/internal/model"
 
 	"github.com/uorg-saver/easyjson"
 )
 
 type HeaderState struct {
-	Key      string `json:"key"`
-	Value    string `json:"value"`
-	Disabled bool   `json:"disabled,omitempty"`
+	Key         string `json:"key"`
+	Value       string `json:"value"`
+	Disabled    bool   `json:"disabled,omitempty"`
+	Description string `json:"description,omitempty"`
 }
 
 type TabState struct {
@@ -92,11 +94,13 @@ type WSSavedSend struct {
 }
 
 type FormPartState struct {
-	Key      string `json:"key"`
-	Kind     string `json:"kind"`
-	Value    string `json:"value,omitempty"`
-	FilePath string `json:"file_path,omitempty"`
-	Disabled bool   `json:"disabled,omitempty"`
+	Key         string `json:"key"`
+	Kind        string `json:"kind"`
+	Value       string `json:"value,omitempty"`
+	FilePath    string `json:"file_path,omitempty"`
+	Disabled    bool   `json:"disabled,omitempty"`
+	ContentType string `json:"content_type,omitempty"`
+	Description string `json:"description,omitempty"`
 }
 
 type AppState struct {

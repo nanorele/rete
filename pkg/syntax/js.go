@@ -10,7 +10,9 @@ func TokenizeJS(src []byte) []Token {
 	var lastKind TokenKind = TokPunctuation
 	var lastByte byte
 	var haveLast bool
+	var lastLen int
 	var pendingName TokenKind
+	var pendingGenerator bool
 
 	emit := func(start, end int, kind TokenKind, d uint8) {
 		if start >= end {
@@ -19,7 +21,25 @@ func TokenizeJS(src []byte) []Token {
 		out = appendToken(out, start, end, kind, d)
 		lastKind = kind
 		lastByte = src[end-1]
+		lastLen = end - start
 		haveLast = true
+		if kind != TokComment {
+			pendingName = 0
+			pendingGenerator = false
+		}
+	}
+
+	afterMemberAccess := func() bool {
+		if !haveLast || lastByte != '.' {
+			return false
+		}
+		switch lastKind {
+		case TokPunctuation:
+			return lastLen == 1
+		case TokOperator:
+			return lastLen == 2
+		}
+		return false
 	}
 
 	regexAllowed := func() bool {
@@ -58,14 +78,16 @@ func TokenizeJS(src []byte) []Token {
 		if c == '/' && i+1 < n && src[i+1] == '*' {
 			start := i
 			i += 2
+			found := false
 			for i+1 < n {
 				if src[i] == '*' && src[i+1] == '/' {
 					i += 2
+					found = true
 					break
 				}
 				i++
 			}
-			if i+1 >= n {
+			if !found {
 				i = n
 			}
 			emit(start, i, TokComment, 0)
@@ -189,21 +211,26 @@ func TokenizeJS(src []byte) []Token {
 				i++
 			}
 			word := string(src[start:i])
-			kind := classifyIdent(word, lastByte, pendingName, peekNonSpace(src, i))
-			pendingName = 0
-			if jsDefiners[word] {
+			member := afterMemberAccess()
+			kind := classifyIdent(word, member, pendingName, peekNonSpace(src, i))
+			emit(start, i, kind, 0)
+			if !member && jsDefiners[word] {
 				if word == "class" {
 					pendingName = TokType
 				} else {
 					pendingName = TokFunction
 				}
+				pendingGenerator = word == "function"
 			}
-			emit(start, i, kind, 0)
 			continue
 		}
 
 		if oplen := matchJSOperator(src, i); oplen > 0 {
+			generator := pendingGenerator && oplen == 1 && src[i] == '*'
 			emit(i, i+oplen, TokOperator, 0)
+			if generator {
+				pendingName = TokFunction
+			}
 			i += oplen
 			continue
 		}
@@ -215,9 +242,15 @@ func TokenizeJS(src []byte) []Token {
 	return out
 }
 
-func classifyIdent(word string, lastByte byte, pendingName TokenKind, next byte) TokenKind {
+func classifyIdent(word string, member bool, pendingName TokenKind, next byte) TokenKind {
 	if pendingName != 0 {
 		return pendingName
+	}
+	if member {
+		if next == '(' {
+			return TokFunction
+		}
+		return TokProperty
 	}
 	switch {
 	case jsKeywords[word]:
@@ -230,12 +263,6 @@ func classifyIdent(word string, lastByte byte, pendingName TokenKind, next byte)
 		return TokConstant
 	case jsBuiltins[word]:
 		return TokType
-	}
-	if lastByte == '.' {
-		if next == '(' {
-			return TokFunction
-		}
-		return TokProperty
 	}
 	if next == '(' {
 		return TokFunction

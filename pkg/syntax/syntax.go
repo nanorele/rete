@@ -32,8 +32,6 @@ type Token struct {
 
 func (t Token) End() int32 { return t.Start + int32(t.Len) }
 
-// maxTokenLen keeps Token at eight bytes. A run longer than this is emitted
-// as consecutive tokens of the same kind, which paints identically.
 const maxTokenLen = 1<<16 - 1
 
 func appendToken(out []Token, start, end int, kind TokenKind, depth uint8) []Token {

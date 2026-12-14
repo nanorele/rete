@@ -4,14 +4,20 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
-	"rete/internal/har"
+	"rete/internal/browser/embed"
+	"rete/internal/browser/rpc/rpctest"
+	"rete/pkg/har"
+	"rete/pkg/urlbar"
 )
 
 type firefoxRig struct {
-	f    *fakeBrowser
+	f    *rpctest.Browser
 	s    *Session
 	d    *firefoxDriver
 	rec  *recordedEvents
@@ -20,10 +26,10 @@ type firefoxRig struct {
 
 const testContext = "CTX-1"
 
-func newFirefoxRig(t *testing.T, reply func(c fakeCall) (any, string)) *firefoxRig {
+func newFirefoxRig(t *testing.T, reply func(c rpctest.Call) (any, string)) *firefoxRig {
 	t.Helper()
-	r := &firefoxRig{f: newFakeBrowser(t, true), rec: &recordedEvents{}}
-	r.f.reply = func(c fakeCall) (any, string) {
+	r := &firefoxRig{f: rpctest.New(t, true), rec: &recordedEvents{}}
+	r.f.SetReply(func(c rpctest.Call) (any, string) {
 		if reply != nil {
 			if res, fail := reply(c); res != nil || fail != "" {
 				return res, fail
@@ -31,7 +37,7 @@ func newFirefoxRig(t *testing.T, reply func(c fakeCall) (any, string)) *firefoxR
 		}
 		switch c.Method {
 		case "browsingContext.getTree":
-			return map[string]any{"contexts": []any{map[string]any{"context": testContext, "url": BlankURL, "parent": nil, "clientWindow": "WIN-1"}}}, ""
+			return map[string]any{"contexts": []any{map[string]any{"context": testContext, "url": urlbar.Blank, "parent": nil, "clientWindow": "WIN-1"}}}, ""
 		case "network.addDataCollector":
 			return map[string]any{"collector": "COL"}, ""
 		}
@@ -39,7 +45,7 @@ func newFirefoxRig(t *testing.T, reply func(c fakeCall) (any, string)) *firefoxR
 			return reply(c)
 		}
 		return nil, ""
-	}
+	})
 	r.s = newTestSession(t, r.rec)
 	r.d = newFirefoxDriver(r.s)
 	r.s.drv = r.d
@@ -50,7 +56,7 @@ func newFirefoxRig(t *testing.T, reply func(c fakeCall) (any, string)) *firefoxR
 	if args[0] != "-profile" || args[1] != r.s.dir {
 		t.Fatalf("args = %v", args)
 	}
-	port := `{"ws_host":"127.0.0.1","ws_port":` + strings.TrimPrefix(r.f.ln.Addr().String(), "127.0.0.1:") + `}`
+	port := `{"ws_host":"127.0.0.1","ws_port":` + strings.TrimPrefix(r.f.Addr(), "127.0.0.1:") + `}`
 	if err := os.WriteFile(filepath.Join(r.s.dir, firefoxPortFile), []byte(port), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +75,7 @@ func newFirefoxRig(t *testing.T, reply func(c fakeCall) (any, string)) *firefoxR
 func TestFirefoxProfileIsPreparedForEmbedding(t *testing.T) {
 	r := newFirefoxRig(t, nil)
 	css, err := os.ReadFile(filepath.Join(r.s.dir, "chrome", "userChrome.css"))
-	if EmbedSupported {
+	if embed.Supported {
 		if err != nil || !strings.Contains(string(css), "#navigator-toolbox") {
 			t.Fatalf("userChrome.css = %q, %v", css, err)
 		}
@@ -101,9 +107,8 @@ func TestFirefoxStartRegistersTheFirstWindowBeforeSubscribing(t *testing.T) {
 	if r.page.ID != testContext {
 		t.Fatalf("first page = %q", r.page.ID)
 	}
-	r.f.mu.Lock()
 	tree, sub := -1, -1
-	for i, c := range r.f.calls {
+	for i, c := range r.f.Calls() {
 		switch c.Method {
 		case "browsingContext.getTree":
 			tree = i
@@ -111,13 +116,11 @@ func TestFirefoxStartRegistersTheFirstWindowBeforeSubscribing(t *testing.T) {
 			sub = i
 		}
 	}
-	r.f.mu.Unlock()
 	if tree < 0 || sub < 0 || tree > sub {
 		t.Fatalf("getTree at %d, subscribe at %d: the first window must be known before events replay it", tree, sub)
 	}
-	// Subscribing replays the existing context: it must not become a popup.
-	r.f.emit("", "browsingContext.contextCreated", map[string]any{"context": testContext, "url": BlankURL, "parent": nil})
-	r.f.emit("", "browsingContext.load", map[string]any{"context": testContext, "url": "https://example.com/", "navigation": "N1"})
+	r.f.Emit("", "browsingContext.contextCreated", map[string]any{"context": testContext, "url": urlbar.Blank, "parent": nil})
+	r.f.Emit("", "browsingContext.load", map[string]any{"context": testContext, "url": "https://example.com/", "navigation": "N1"})
 	eventually(t, "the load event", func() bool { return r.page.Info().URL == "https://example.com/" })
 	r.rec.mu.Lock()
 	defer r.rec.mu.Unlock()
@@ -128,11 +131,10 @@ func TestFirefoxStartRegistersTheFirstWindowBeforeSubscribing(t *testing.T) {
 
 func TestFirefoxOpenCreatesATabWhateverTheEventOrder(t *testing.T) {
 	var r *firefoxRig
-	r = newFirefoxRig(t, func(c fakeCall) (any, string) {
+	r = newFirefoxRig(t, func(c rpctest.Call) (any, string) {
 		if c.Method == "browsingContext.create" {
-			// The event for the new context is sent before the reply.
-			r.f.write(map[string]any{"type": "event", "method": "browsingContext.contextCreated",
-				"params": map[string]any{"context": "CTX-2", "url": BlankURL, "parent": nil, "originalOpener": nil, "clientWindow": "WIN-1"}})
+			r.f.Write(map[string]any{"type": "event", "method": "browsingContext.contextCreated",
+				"params": map[string]any{"context": "CTX-2", "url": urlbar.Blank, "parent": nil, "originalOpener": nil, "clientWindow": "WIN-1"}})
 			return map[string]any{"context": "CTX-2"}, ""
 		}
 		return nil, ""
@@ -144,13 +146,11 @@ func TestFirefoxOpenCreatesATabWhateverTheEventOrder(t *testing.T) {
 	if p.ID != "CTX-2" || r.s.page("CTX-2") != p {
 		t.Fatalf("page = %+v", p)
 	}
-	r.f.mu.Lock()
-	for _, c := range r.f.calls {
+	for _, c := range r.f.Calls() {
 		if c.Method == "browsingContext.create" && !strings.Contains(string(c.Params), `"type":"tab"`) {
 			t.Errorf("create params = %s: a page must be a tab of the hosted window, never a new window", c.Params)
 		}
 	}
-	r.f.mu.Unlock()
 	r.rec.mu.Lock()
 	defer r.rec.mu.Unlock()
 	if len(r.rec.opened) != 0 {
@@ -159,7 +159,7 @@ func TestFirefoxOpenCreatesATabWhateverTheEventOrder(t *testing.T) {
 }
 
 func TestFirefoxRecordsRequestWithBody(t *testing.T) {
-	r := newFirefoxRig(t, func(c fakeCall) (any, string) {
+	r := newFirefoxRig(t, func(c rpctest.Call) (any, string) {
 		if c.Method == "network.getData" {
 			if strings.Contains(string(c.Params), `"request"`) && strings.Contains(string(c.Params), `"dataType":"request"`) {
 				return map[string]any{"bytes": map[string]any{"type": "string", "value": "a=1"}}, ""
@@ -174,9 +174,9 @@ func TestFirefoxRecordsRequestWithBody(t *testing.T) {
 	resp := map[string]any{"url": url, "protocol": "http/1.1", "status": 200, "statusText": "OK", "mimeType": "text/html", "bytesReceived": 240,
 		"content": map[string]any{"size": 11},
 		"headers": []any{map[string]any{"name": "Server", "value": map[string]any{"type": "string", "value": "test"}}}}
-	r.f.emit("", "network.beforeRequestSent", map[string]any{"context": testContext, "redirectCount": 0, "timestamp": 1796551200500, "request": req})
-	r.f.emit("", "network.responseStarted", map[string]any{"context": testContext, "redirectCount": 0, "request": req, "response": resp})
-	r.f.emit("", "network.responseCompleted", map[string]any{"context": testContext, "redirectCount": 0, "request": req, "response": resp})
+	r.f.Emit("", "network.beforeRequestSent", map[string]any{"context": testContext, "redirectCount": 0, "timestamp": 1796551200500, "request": req})
+	r.f.Emit("", "network.responseStarted", map[string]any{"context": testContext, "redirectCount": 0, "request": req, "response": resp})
+	r.f.Emit("", "network.responseCompleted", map[string]any{"context": testContext, "redirectCount": 0, "request": req, "response": resp})
 	var e har.Entry
 	eventually(t, "the body", func() bool {
 		es := r.s.log.Snapshot().Entries
@@ -192,7 +192,7 @@ func TestFirefoxRecordsRequestWithBody(t *testing.T) {
 	if e.Response.Status != 200 || e.Response.HTTPVersion != "http/1.1" || e.Response.Content.Text != "<h1>hi</h1>" || e.Response.BodySize != 240 {
 		t.Errorf("response = %+v", e.Response)
 	}
-	if headerValue(e.Response.Headers, "server") != "test" || e.PageRef != testContext {
+	if har.HeaderValue(e.Response.Headers, "server") != "test" || e.PageRef != testContext {
 		t.Errorf("headers = %+v, pageref = %q", e.Response.Headers, e.PageRef)
 	}
 	if !strings.HasPrefix(e.StartedDateTime, "2026-12-06T") {
@@ -206,14 +206,14 @@ func TestFirefoxRedirectHopsAndErrors(t *testing.T) {
 		return map[string]any{"context": testContext, "redirectCount": n, "request": map[string]any{"request": "REQ", "url": url, "method": "GET"}}
 	}
 	first := hop(0, "http://example.com/")
-	r.f.emit("", "network.beforeRequestSent", first)
+	r.f.Emit("", "network.beforeRequestSent", first)
 	first["response"] = map[string]any{"status": 301, "statusText": "Moved", "headers": []any{
 		map[string]any{"name": "Location", "value": map[string]any{"type": "string", "value": "https://example.com/"}}}}
-	r.f.emit("", "network.responseCompleted", first)
+	r.f.Emit("", "network.responseCompleted", first)
 	second := hop(1, "https://example.com/")
-	r.f.emit("", "network.beforeRequestSent", second)
+	r.f.Emit("", "network.beforeRequestSent", second)
 	second["errorText"] = "NS_ERROR_CONNECTION_REFUSED"
-	r.f.emit("", "network.fetchError", second)
+	r.f.Emit("", "network.fetchError", second)
 	eventually(t, "both hops", func() bool {
 		es := r.s.log.Snapshot().Entries
 		return len(es) == 2 && es[0].Response.Status == 301 && es[1].Response.StatusText != ""
@@ -230,11 +230,10 @@ func TestFirefoxRedirectHopsAndErrors(t *testing.T) {
 func TestFirefoxSupersededNavigationDoesNotClearLoading(t *testing.T) {
 	r := newFirefoxRig(t, nil)
 	nav := func(method, id, url string) {
-		r.f.emit("", "browsingContext."+method, map[string]any{"context": testContext, "navigation": id, "url": url})
+		r.f.Emit("", "browsingContext."+method, map[string]any{"context": testContext, "navigation": id, "url": url})
 	}
 	nav("navigationStarted", "N1", "https://example.com/a")
 	nav("navigationStarted", "N2", "https://example.com/b")
-	// The first navigation was replaced and reports its own end late.
 	nav("navigationAborted", "N1", "https://example.com/a")
 	nav("navigationCommitted", "N2", "https://example.com/b")
 	eventually(t, "the second navigation to commit", func() bool { return r.page.Info().URL == "https://example.com/b" })
@@ -244,21 +243,21 @@ func TestFirefoxSupersededNavigationDoesNotClearLoading(t *testing.T) {
 	nav("load", "N2", "https://example.com/b")
 	eventually(t, "the load", func() bool { return !r.page.Info().Loading })
 
-	r.f.emit("", "browsingContext.contextDestroyed", map[string]any{"context": testContext, "parent": nil})
+	r.f.Emit("", "browsingContext.contextDestroyed", map[string]any{"context": testContext, "parent": nil})
 	eventually(t, "the page to close", func() bool { return r.rec.closedCount() == 1 })
 }
 
 func TestFirefoxTabsOpenedByThePageAreReportedButFramesAreNot(t *testing.T) {
 	r := newFirefoxRig(t, nil)
 	opener := testContext
-	r.f.emit("", "browsingContext.contextCreated", map[string]any{"context": "TAB", "url": BlankURL, "parent": nil, "originalOpener": opener, "clientWindow": "WIN-1"})
-	r.f.emit("", "browsingContext.contextCreated", map[string]any{"context": "FRAME", "url": BlankURL, "parent": testContext, "clientWindow": "WIN-1"})
+	r.f.Emit("", "browsingContext.contextCreated", map[string]any{"context": "TAB", "url": urlbar.Blank, "parent": nil, "originalOpener": opener, "clientWindow": "WIN-1"})
+	r.f.Emit("", "browsingContext.contextCreated", map[string]any{"context": "FRAME", "url": urlbar.Blank, "parent": testContext, "clientWindow": "WIN-1"})
 	eventually(t, "the new tab to be reported", func() bool {
 		r.rec.mu.Lock()
 		defer r.rec.mu.Unlock()
 		return len(r.rec.opened) == 1
 	})
-	r.f.emit("", "browsingContext.load", map[string]any{"context": "TAB", "url": "https://example.com/new", "navigation": "N"})
+	r.f.Emit("", "browsingContext.load", map[string]any{"context": "TAB", "url": "https://example.com/new", "navigation": "N"})
 	eventually(t, "events to drain", func() bool { return r.s.page("TAB") != nil && r.s.page("TAB").Info().URL == "https://example.com/new" })
 	r.rec.mu.Lock()
 	opened := r.rec.opened
@@ -273,7 +272,7 @@ func TestFirefoxTabsOpenedByThePageAreReportedButFramesAreNot(t *testing.T) {
 
 func strayWindowRig(t *testing.T, address string) (*firefoxRig, func(method string) []string) {
 	t.Helper()
-	r := newFirefoxRig(t, func(c fakeCall) (any, string) {
+	r := newFirefoxRig(t, func(c rpctest.Call) (any, string) {
 		switch c.Method {
 		case "browsingContext.getTree":
 			if strings.Contains(string(c.Params), `"OTHER"`) {
@@ -285,16 +284,14 @@ func strayWindowRig(t *testing.T, address string) (*firefoxRig, func(method stri
 		return nil, ""
 	})
 	calls := func(method string) (out []string) {
-		r.f.mu.Lock()
-		defer r.f.mu.Unlock()
-		for _, c := range r.f.calls {
+		for _, c := range r.f.Calls() {
 			if c.Method == method {
 				out = append(out, string(c.Params))
 			}
 		}
 		return out
 	}
-	r.f.emit("", "browsingContext.contextCreated", map[string]any{"context": "OTHER", "url": BlankURL, "parent": nil, "originalOpener": nil, "clientWindow": "WIN-2"})
+	r.f.Emit("", "browsingContext.contextCreated", map[string]any{"context": "OTHER", "url": urlbar.Blank, "parent": nil, "originalOpener": nil, "clientWindow": "WIN-2"})
 	eventually(t, "the window to be closed", func() bool {
 		for _, params := range calls("browsingContext.close") {
 			if strings.Contains(params, `"OTHER"`) {
@@ -333,7 +330,7 @@ func TestFirefoxWindowOpenedByTheBrowserBecomesATab(t *testing.T) {
 }
 
 func TestFirefoxEmptyWindowOpenedByTheBrowserBecomesABlankTab(t *testing.T) {
-	for _, address := range []string{BlankURL, "about:home", "about:newtab"} {
+	for _, address := range []string{urlbar.Blank, "about:home", "about:newtab"} {
 		r, calls := strayWindowRig(t, address)
 		eventually(t, "the tab that replaces the window", func() bool { return len(openedPages(r)) == 1 })
 		if got := calls("browsingContext.navigate"); len(got) != 0 {
@@ -344,7 +341,7 @@ func TestFirefoxEmptyWindowOpenedByTheBrowserBecomesABlankTab(t *testing.T) {
 
 func TestFirefoxPrivateWindowIsClosedWithoutATab(t *testing.T) {
 	r, calls := strayWindowRig(t, "about:privatebrowsing")
-	r.f.emit("", "browsingContext.contextCreated", map[string]any{"context": "MARK", "url": BlankURL, "parent": nil, "originalOpener": testContext, "clientWindow": "WIN-1"})
+	r.f.Emit("", "browsingContext.contextCreated", map[string]any{"context": "MARK", "url": urlbar.Blank, "parent": nil, "originalOpener": testContext, "clientWindow": "WIN-1"})
 	eventually(t, "a later tab to be reported", func() bool { return len(openedPages(r)) == 1 })
 	if got := openedPages(r)[0].ID; got != "MARK" {
 		t.Fatalf("a private window turned into the ordinary tab %q", got)
@@ -356,7 +353,7 @@ func TestFirefoxPrivateWindowIsClosedWithoutATab(t *testing.T) {
 
 func TestFirefoxActivateAndShowing(t *testing.T) {
 	state := "hidden"
-	r := newFirefoxRig(t, func(c fakeCall) (any, string) {
+	r := newFirefoxRig(t, func(c rpctest.Call) (any, string) {
 		if c.Method == "script.evaluate" {
 			return map[string]any{"type": "success", "result": map[string]any{"type": "string", "value": state}}, ""
 		}
@@ -373,11 +370,9 @@ func TestFirefoxActivateAndShowing(t *testing.T) {
 		t.Fatal(err)
 	}
 	found := false
-	r.f.mu.Lock()
-	for _, c := range r.f.calls {
+	for _, c := range r.f.Calls() {
 		found = found || c.Method == "browsingContext.activate"
 	}
-	r.f.mu.Unlock()
 	if !found {
 		t.Fatalf("activation was not sent to the browser")
 	}
@@ -396,5 +391,110 @@ func TestFirefoxOwnPagesAreToldFromTheWeb(t *testing.T) {
 	}
 	if firefoxScheme(SchemeDark) != 0 || firefoxScheme(SchemeLight) != 1 || firefoxScheme(SchemeAuto) != 2 {
 		t.Errorf("colour schemes map to the wrong setting values")
+	}
+}
+
+func createdContext(id, window string) map[string]any {
+	return map[string]any{"type": "event", "method": "browsingContext.contextCreated",
+		"params": map[string]any{"context": id, "url": urlbar.Blank, "parent": nil, "originalOpener": nil, "clientWindow": window}}
+}
+
+func TestFirefoxConcurrentCreateAnnouncesOnce(t *testing.T) {
+	var r *firefoxRig
+	var mu sync.Mutex
+	n := 1
+	r = newFirefoxRig(t, func(c rpctest.Call) (any, string) {
+		if c.Method != "browsingContext.create" {
+			return nil, ""
+		}
+		mu.Lock()
+		n++
+		id := "CTX-" + strconv.Itoa(n)
+		first := n == 2
+		mu.Unlock()
+		if first {
+			time.Sleep(150 * time.Millisecond)
+		}
+		r.f.Write(createdContext(id, "WIN-1"))
+		if !first {
+			time.Sleep(50 * time.Millisecond)
+		}
+		return map[string]any{"context": id}, ""
+	})
+	var wg sync.WaitGroup
+	pages := make([]*Page, 2)
+	for i := range pages {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			p, err := r.d.create(context.Background(), i == 1)
+			if err != nil {
+				t.Error(err)
+			}
+			pages[i] = p
+		}()
+	}
+	wg.Wait()
+	time.Sleep(100 * time.Millisecond)
+	if pages[0] == nil || pages[1] == nil || pages[0] == pages[1] {
+		t.Fatalf("created pages = %v", pages)
+	}
+	if got := openedPages(r); len(got) != 0 {
+		t.Fatalf("a tab asked for by the application was also reported as opened by the browser: %q", got[0].ID)
+	}
+}
+
+func TestFirefoxTabOpenedDuringCreateIsStillAnnounced(t *testing.T) {
+	var r *firefoxRig
+	r = newFirefoxRig(t, func(c rpctest.Call) (any, string) {
+		if c.Method != "browsingContext.create" {
+			return nil, ""
+		}
+		r.f.Write(createdContext("THEIRS", "WIN-1"))
+		r.f.Write(createdContext("OURS", "WIN-1"))
+		time.Sleep(50 * time.Millisecond)
+		return map[string]any{"context": "OURS"}, ""
+	})
+	p, err := r.d.open(context.Background())
+	if err != nil || p.ID != "OURS" {
+		t.Fatalf("open = %v, %v", p, err)
+	}
+	eventually(t, "the tab the person opened meanwhile to be reported", func() bool { return len(openedPages(r)) == 1 })
+	time.Sleep(50 * time.Millisecond)
+	if got := openedPages(r); len(got) != 1 || got[0].ID != "THEIRS" {
+		t.Fatalf("reported tabs = %v", got)
+	}
+}
+
+func TestFirefoxOpenSkipsDestroyedSpare(t *testing.T) {
+	var r *firefoxRig
+	var mu sync.Mutex
+	n := 1
+	r = newFirefoxRig(t, func(c rpctest.Call) (any, string) {
+		if c.Method != "browsingContext.create" {
+			return nil, ""
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		n++
+		return map[string]any{"context": "CTX-" + strconv.Itoa(n)}, ""
+	})
+	if err := r.d.closePage(context.Background(), r.page); err != nil {
+		t.Fatal(err)
+	}
+	r.d.mu.Lock()
+	spare := len(r.d.spare)
+	r.d.mu.Unlock()
+	if spare != 1 || r.s.page("CTX-2") == nil {
+		t.Fatalf("closing the last tab kept %d spare tabs", spare)
+	}
+	r.f.Emit("", "browsingContext.contextDestroyed", map[string]any{"context": "CTX-2", "parent": nil})
+	eventually(t, "the spare tab to be closed", func() bool { return r.s.page("CTX-2") == nil })
+	p, err := r.d.open(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Info().Closed || p.ID != "CTX-3" {
+		t.Fatalf("open handed out %q (closed=%v), want a new tab instead of the one that was closed in the browser", p.ID, p.Info().Closed)
 	}
 }

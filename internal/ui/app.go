@@ -7,12 +7,16 @@ import (
 	"image"
 	"image/color"
 	"io"
-	"log"
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"sync"
+	"time"
+
 	"rete/internal/model"
 	"rete/internal/persist"
+	"rete/internal/ui/assets/fonts"
 	"rete/internal/ui/collections"
 	"rete/internal/ui/colorpicker"
 	dropui "rete/internal/ui/dropzones"
@@ -21,6 +25,7 @@ import (
 	"rete/internal/ui/flow"
 	harui "rete/internal/ui/har"
 	"rete/internal/ui/mitm"
+	"rete/internal/ui/modal"
 	netui "rete/internal/ui/netlimit"
 	"rete/internal/ui/settings"
 	"rete/internal/ui/sidebar"
@@ -29,21 +34,15 @@ import (
 	"rete/internal/ui/titlebar"
 	"rete/internal/ui/varpopup"
 	"rete/internal/ui/widgets"
+	"rete/internal/ui/winpos"
 	"rete/internal/ui/workspace"
-	"rete/internal/utils"
+	"rete/pkg/debuglog"
 	"rete/pkg/folderpick"
-	"rete/pkg/fontsubset"
-	"slices"
-	"sync"
-	"time"
+	"rete/pkg/httpbody"
 
-	"github.com/andybalholm/brotli"
 	"github.com/nanorele/gio-x/explorer"
 	"github.com/nanorele/gio/app"
 	"github.com/nanorele/gio/f32"
-	"github.com/nanorele/gio/font"
-	"github.com/nanorele/gio/font/gofont"
-	"github.com/nanorele/gio/font/opentype"
 	"github.com/nanorele/gio/gesture"
 	"github.com/nanorele/gio/io/event"
 	"github.com/nanorele/gio/io/key"
@@ -224,8 +223,8 @@ type AppUI struct {
 
 	VarPopup varpopup.State
 
-	closeConfirm closeConfirm
-	confirm      actionConfirm
+	closeConfirm modal.CloseConfirm
+	confirm      modal.Confirm
 	refocusFlow  bool
 	menuTab      *workspace.RequestTab
 
@@ -259,193 +258,12 @@ type AppUI struct {
 	Title string
 }
 
-//go:embed assets/fonts/ttf/Inter-Regular.ttf.br
-var fontInterRegular []byte
-
-//go:embed assets/fonts/ttf/Inter-Bold.ttf.br
-var fontInterBold []byte
-
-//go:embed assets/fonts/ttf/JetBrainsMono-Regular.ttf.br
-var fontJBMRegular []byte
-
-//go:embed assets/fonts/ttf/JetBrainsMono-Bold.ttf.br
-var fontJBMBold []byte
-
-//go:embed assets/fonts/ttf/JetBrainsMono-Italic.ttf.br
-var fontJBMItalic []byte
-
-//go:embed assets/fonts/ttf/JetBrainsMono-BoldItalic.ttf.br
-var fontJBMBoldItalic []byte
-
-//go:embed assets/fonts/ttf/NotoColorEmoji.ttf.br
-var fontNotoColorEmoji []byte
-
-//go:embed assets/fonts/ttf/NotoSansHebrew-Regular.ttf.br
-var fontNotoHebrew []byte
-
-//go:embed assets/fonts/ttf/NotoSansArabic-Regular.ttf.br
-var fontNotoArabic []byte
-
-//go:embed assets/fonts/ttf/NotoSansThai-Regular.ttf.br
-var fontNotoThai []byte
-
-//go:embed assets/fonts/ttf/NotoSansDevanagari-Regular.ttf.br
-var fontNotoDevanagari []byte
-
-//go:embed assets/fonts/ttf/NotoSansBengali-Regular.ttf.br
-var fontNotoBengali []byte
-
-//go:embed assets/fonts/ttf/NotoSansTamil-Regular.ttf.br
-var fontNotoTamil []byte
-
-//go:embed assets/fonts/ttf/NotoSansTelugu-Regular.ttf.br
-var fontNotoTelugu []byte
-
-//go:embed assets/fonts/ttf/NotoSansKannada-Regular.ttf.br
-var fontNotoKannada []byte
-
-//go:embed assets/fonts/ttf/NotoSansMalayalam-Regular.ttf.br
-var fontNotoMalayalam []byte
-
-//go:embed assets/fonts/ttf/NotoSansGujarati-Regular.ttf.br
-var fontNotoGujarati []byte
-
-//go:embed assets/fonts/ttf/NotoSansGurmukhi-Regular.ttf.br
-var fontNotoGurmukhi []byte
-
-//go:embed assets/fonts/ttf/NotoSansSinhala-Regular.ttf.br
-var fontNotoSinhala []byte
-
-//go:embed assets/fonts/ttf/NotoSansGeorgian-Regular.ttf.br
-var fontNotoGeorgian []byte
-
-//go:embed assets/fonts/ttf/NotoSansArmenian-Regular.ttf.br
-var fontNotoArmenian []byte
-
-//go:embed assets/fonts/ttf/NotoSansKhmer-Regular.ttf.br
-var fontNotoKhmer []byte
-
-//go:embed assets/fonts/ttf/NotoSansLao-Regular.ttf.br
-var fontNotoLao []byte
-
-//go:embed assets/fonts/ttf/NotoSansMyanmar-Regular.ttf.br
-var fontNotoMyanmar []byte
-
-//go:embed assets/fonts/ttf/NotoSansEthiopic-Regular.ttf.br
-var fontNotoEthiopic []byte
-
-//go:embed assets/fonts/ttf/NotoSansCJK-Regular.otf.br
-var fontNotoCJK []byte
-
-var embeddedFonts = map[string][]byte{
-	"Inter-Regular.ttf":              fontInterRegular,
-	"Inter-Bold.ttf":                 fontInterBold,
-	"JetBrainsMono-Regular.ttf":      fontJBMRegular,
-	"JetBrainsMono-Bold.ttf":         fontJBMBold,
-	"JetBrainsMono-Italic.ttf":       fontJBMItalic,
-	"JetBrainsMono-BoldItalic.ttf":   fontJBMBoldItalic,
-	"NotoColorEmoji.ttf":             fontNotoColorEmoji,
-	"NotoSansHebrew-Regular.ttf":     fontNotoHebrew,
-	"NotoSansArabic-Regular.ttf":     fontNotoArabic,
-	"NotoSansThai-Regular.ttf":       fontNotoThai,
-	"NotoSansDevanagari-Regular.ttf": fontNotoDevanagari,
-	"NotoSansBengali-Regular.ttf":    fontNotoBengali,
-	"NotoSansTamil-Regular.ttf":      fontNotoTamil,
-	"NotoSansTelugu-Regular.ttf":     fontNotoTelugu,
-	"NotoSansKannada-Regular.ttf":    fontNotoKannada,
-	"NotoSansMalayalam-Regular.ttf":  fontNotoMalayalam,
-	"NotoSansGujarati-Regular.ttf":   fontNotoGujarati,
-	"NotoSansGurmukhi-Regular.ttf":   fontNotoGurmukhi,
-	"NotoSansSinhala-Regular.ttf":    fontNotoSinhala,
-	"NotoSansGeorgian-Regular.ttf":   fontNotoGeorgian,
-	"NotoSansArmenian-Regular.ttf":   fontNotoArmenian,
-	"NotoSansKhmer-Regular.ttf":      fontNotoKhmer,
-	"NotoSansLao-Regular.ttf":        fontNotoLao,
-	"NotoSansMyanmar-Regular.ttf":    fontNotoMyanmar,
-	"NotoSansEthiopic-Regular.ttf":   fontNotoEthiopic,
-	"NotoSansCJK-Regular.otf":        fontNotoCJK,
-}
-
-func loadEmbeddedTTF(name string) ([]byte, error) {
-	b, ok := embeddedFonts[name]
-	if !ok {
-		return nil, os.ErrNotExist
-	}
-	return io.ReadAll(brotli.NewReader(bytes.NewReader(b)))
-}
-
-var (
-	appFontsOnce sync.Once
-	appFonts     []font.FontFace
-)
-
-func appFontCollection() []font.FontFace {
-	appFontsOnce.Do(func() { appFonts = buildFontCollection() })
-	return appFonts
-}
-
-func buildFontCollection() []font.FontFace {
-	var fonts []font.FontFace
-
-	loadTextFont := func(name string) (opentype.Face, bool) {
-		b, err := loadEmbeddedTTF(name)
-		if err != nil {
-			return opentype.Face{}, false
-		}
-		stripped, err := fontsubset.SubsetEmoji(b)
-		if err != nil {
-			stripped = b
-		}
-		face, err := opentype.Parse(stripped)
-		if err != nil {
-			return opentype.Face{}, false
-		}
-		return face, true
-	}
-
-	addUIFace := func(name string) bool {
-		face, ok := loadTextFont(name)
-		if !ok {
-			return false
-		}
-		fonts = append(fonts, font.FontFace{Font: face.Font(), Face: face})
-		return true
-	}
-	interLoaded := addUIFace("Inter-Regular.ttf")
-	addUIFace("Inter-Bold.ttf")
-	if !interLoaded {
-		fonts = gofont.Collection()
-	}
-
-	addJBM := func(name string, style font.Style, weight font.Weight) {
-		face, ok := loadTextFont(name)
-		if !ok {
-			return
-		}
-		fonts = append(fonts, font.FontFace{
-			Font: font.Font{
-				Typeface: widgets.MonoFamilyName,
-				Style:    style,
-				Weight:   weight,
-			},
-			Face: face,
-		})
-	}
-
-	addJBM("JetBrainsMono-Regular.ttf", font.Regular, font.Normal)
-	addJBM("JetBrainsMono-Bold.ttf", font.Regular, font.Bold)
-	addJBM("JetBrainsMono-Italic.ttf", font.Italic, font.Normal)
-	addJBM("JetBrainsMono-BoldItalic.ttf", font.Italic, font.Bold)
-
-	return fonts
-}
-
 func NewAppUI() *AppUI {
 	th := material.NewTheme()
 
 	th.Shaper = text.NewShaper(
-		text.WithCollection(appFontCollection()),
-		text.WithLazyCollection(appLazyFontFaces()),
+		text.WithCollection(fonts.Collection()),
+		text.WithLazyCollection(fonts.Lazy()),
 		text.WithoutLigatures(widgets.MonoFamilyName),
 	)
 	th.Face = "Inter," + widgets.EmojiTypeface
@@ -454,7 +272,7 @@ func NewAppUI() *AppUI {
 	th.Fg = theme.Fg
 	th.ContrastBg = theme.Accent
 	th.ContrastFg = theme.AccentFg
-	th.TextSize = unit.Sp(14)
+	th.TextSize = unit.Sp(settings.BaseUITextSize)
 	settings.Apply(th, model.DefaultSettings())
 
 	win := new(app.Window)
@@ -617,7 +435,7 @@ func (ui *AppUI) refreshActiveEnv() {
 		if e.Data.ID == ui.ActiveEnvID {
 			ui.activeEnvVars = make(map[string]string)
 			for _, v := range e.Data.Vars {
-				if v.Value != "" {
+				if v.Value != "" && !v.Disabled {
 					ui.activeEnvVars[v.Key] = v.Value
 				}
 			}
@@ -662,7 +480,7 @@ func (ui *AppUI) Run() error {
 	for {
 		e := ui.Window.Event()
 		ui.Explorer.ListenEvents(e)
-		if h, ok := windowHandleFromEvent(e); ok {
+		if h, ok := winpos.HandleFromEvent(e); ok {
 			ui.winHWND = h
 		}
 		if p, ok := e.(interface{ PortalHandle() (string, func()) }); ok {
@@ -699,13 +517,7 @@ func (ui *AppUI) Run() error {
 			ui.Web.Close()
 			return e.Err
 		case app.ConfigEvent:
-			if ui.windowShown() {
-				if e.Config.Mode != ui.winMode {
-					ui.winMode = e.Config.Mode
-					ui.saveState()
-				}
-			}
-			ui.TitleBar.Maximized = ui.winMode == app.Maximized || ui.winMode == app.Fullscreen
+			ui.applyWindowConfig(e.Config.Mode, winpos.Minimized(ui.winHWND))
 			ui.Window.Invalidate()
 		case app.FrameEvent:
 			if !ui.windowPlaced {
@@ -748,17 +560,11 @@ func (ui *AppUI) Run() error {
 			}
 		Render:
 			gtx := app.NewContext(&ops, e)
-			if ui.Settings.UITextSize > 0 {
-				gtx.Metric.PxPerSp *= float32(ui.Settings.UITextSize) / 14
-			}
 			if ui.Settings.UIScale != ui.minSizeScale {
 				ui.minSizeScale = ui.Settings.UIScale
 				ui.Window.Option(app.MinSize(minWindowSize(ui.minSizeScale)))
 			}
-			if ui.Settings.UIScale > 0 {
-				gtx.Metric.PxPerDp *= ui.Settings.UIScale
-				gtx.Metric.PxPerSp *= ui.Settings.UIScale
-			}
+			gtx.Metric = settings.ScaleMetric(gtx.Metric, ui.Settings)
 			layout.Inset{
 				Top:    e.Insets.Top,
 				Bottom: e.Insets.Bottom,
@@ -802,6 +608,9 @@ func (ui *AppUI) persistNow() {
 	ui.commitVarPopup()
 	if ui.EditingEnv != nil {
 		ui.commitEditingEnv()
+	}
+	for _, e := range ui.Environments {
+		_ = e.RetrySave()
 	}
 	if ui.Flow != nil {
 		ui.Flow.FlushView()
@@ -1098,7 +907,7 @@ func (ui *AppUI) flushSaveState() {
 		defer ui.stateSaveWG.Done()
 		data, err := persist.MarshalIndentEasy(&state, "  ")
 		if err != nil {
-			log.Printf("marshal app state: %v", err)
+			debuglog.Print("marshal app state: ", err.Error())
 			return
 		}
 		ui.stateSaveMu.Lock()
@@ -1108,7 +917,7 @@ func (ui *AppUI) flushSaveState() {
 		}
 		ui.stateSavedSeq = seq
 		if werr := persist.AtomicWriteFile(persist.StateFilePath(), data); werr != nil {
-			log.Printf("save app state: %v", werr)
+			debuglog.Print("save app state: ", werr.Error())
 		}
 	}()
 }
@@ -1204,7 +1013,7 @@ func (ui *AppUI) flushCollectionSaves() {
 			}
 			ui.collectionSavedSeq[s.ID] = seq
 			if err := persist.WriteCollectionFile(s.ID, encoded[i]); err != nil {
-				log.Printf("save collection %s: %v", s.ID, err)
+				debuglog.Print("save collection ", s.ID, ": ", err.Error())
 			}
 		}
 	}()
@@ -1216,7 +1025,7 @@ func (ui *AppUI) saveEnvironmentAsync(env *model.ParsedEnvironment) {
 	}
 	path, data, err := persist.EnvironmentBytes(env)
 	if err != nil {
-		log.Printf("marshal environment %s: %v", env.ID, err)
+		debuglog.Print("marshal environment ", env.ID, ": ", err.Error())
 		return
 	}
 	ui.envSaveWG.Add(1)
@@ -1225,7 +1034,7 @@ func (ui *AppUI) saveEnvironmentAsync(env *model.ParsedEnvironment) {
 		ui.envSaveMu.Lock()
 		defer ui.envSaveMu.Unlock()
 		if werr := persist.AtomicWriteFile(path, data); werr != nil {
-			log.Printf("save environment %s: %v", env.ID, werr)
+			debuglog.Print("save environment ", env.ID, ": ", werr.Error())
 		}
 	}()
 }
@@ -1240,7 +1049,6 @@ func (ui *AppUI) flushCollectionSavesSync() {
 }
 
 func (ui *AppUI) openRequestInTab(node *collections.CollectionNode) {
-
 	widgets.GlobalVarHover = nil
 	widgets.GlobalVarClick = nil
 	ui.commitVarPopup()
@@ -1266,7 +1074,7 @@ func (ui *AppUI) openRequestInTab(node *collections.CollectionNode) {
 	rt.BodyType = req.BodyType
 	for _, fp := range req.FormParts {
 		part := workspace.NewFormPart(fp.Key, fp.Value, fp.Kind, fp.FilePath, 0)
-		part.Disabled = fp.Disabled
+		part.ApplyMeta(fp)
 		rt.FormParts = append(rt.FormParts, part)
 		if fp.Kind == model.FormPartFile && fp.FilePath != "" {
 			path := fp.FilePath
@@ -1279,7 +1087,7 @@ func (ui *AppUI) openRequestInTab(node *collections.CollectionNode) {
 	}
 	for _, kv := range req.URLEncoded {
 		part := workspace.NewURLEncodedPart(kv.Key, kv.Value)
-		part.Disabled = kv.Disabled
+		part.ApplyMeta(kv)
 		rt.URLEncoded = append(rt.URLEncoded, part)
 	}
 	rt.BinaryFilePath = req.BinaryPath
@@ -1306,23 +1114,34 @@ func (ui *AppUI) openRequestInTab(node *collections.CollectionNode) {
 	ui.Window.Invalidate()
 }
 
-// restoreWindowPos puts the window back where it was closed. It runs on the
-// first frame, which the Windows backend still renders hidden (the first
-// ShowWindow is deferred until after that frame is presented), so the window
-// never appears at the default position first.
 func (ui *AppUI) restoreWindowPos() bool {
 	if !ui.winPosSet || ui.winHWND == 0 || ui.Window == nil {
 		return false
 	}
 	moved := false
 	ui.Window.Run(func() {
-		moved = moveWindowTo(ui.winHWND, ui.winXPx, ui.winYPx)
+		moved = winpos.MoveTo(ui.winHWND, ui.winXPx, ui.winYPx)
 	})
 	return moved
 }
 
+func nextWindowMode(current, reported app.WindowMode, shown, minimized bool) (app.WindowMode, bool) {
+	if !shown || minimized || reported == current {
+		return current, false
+	}
+	return reported, true
+}
+
+func (ui *AppUI) applyWindowConfig(reported app.WindowMode, minimized bool) {
+	if mode, changed := nextWindowMode(ui.winMode, reported, ui.windowShown(), minimized); changed {
+		ui.winMode = mode
+		ui.saveState()
+	}
+	ui.TitleBar.Maximized = ui.winMode == app.Maximized || ui.winMode == app.Fullscreen
+}
+
 func (ui *AppUI) windowShown() bool {
-	if !ui.winShown && windowVisible(ui.winHWND) {
+	if !ui.winShown && winpos.Visible(ui.winHWND) {
 		ui.winShown = true
 	}
 	return ui.winShown
@@ -1332,7 +1151,7 @@ func (ui *AppUI) trackWindowPos() {
 	if !ui.windowShown() || ui.winHWND == 0 || ui.winMode != app.Windowed {
 		return
 	}
-	x, y, ok := windowPosition(ui.winHWND)
+	x, y, ok := winpos.Position(ui.winHWND)
 	if !ok || (ui.winPosSet && x == ui.winXPx && y == ui.winYPx) {
 		return
 	}
@@ -1926,10 +1745,6 @@ func (ui *AppUI) drainFlowUndo(gtx layout.Context) {
 	}
 }
 
-// findShortcut routes Ctrl+F to whichever section is on screen. Sections whose
-// panes hold no searchable text must swallow it: falling through to the active
-// request tab opened a search box on a pane nobody could see, which then popped
-// up on its own the next time the user came back to the workspace.
 func (ui *AppUI) findShortcut(gtx layout.Context) {
 	if ui.EditingEnv != nil {
 		return
@@ -2267,7 +2082,7 @@ func (ui *AppUI) layoutMainContent(gtx layout.Context) layout.Dimensions {
 					}
 					suggested := rt.SuggestedFile
 					if suggested == "" {
-						suggested = utils.FilenameFromURL(rt.URLInput.Text())
+						suggested = httpbody.FilenameFromURL(rt.URLInput.Text())
 					}
 					if suggested == "" {
 						suggested = "response.json"
@@ -2464,7 +2279,7 @@ func (ui *AppUI) flowHost() *flow.Host {
 				if e != nil && e.Data != nil && e.Data.ID == id {
 					m := make(map[string]string, len(e.Data.Vars))
 					for _, v := range e.Data.Vars {
-						if v.Value != "" {
+						if v.Value != "" && !v.Disabled {
 							m[v.Key] = v.Value
 						}
 					}

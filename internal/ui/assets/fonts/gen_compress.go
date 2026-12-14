@@ -4,9 +4,9 @@ package main
 
 import (
 	"bytes"
-	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 
 	"github.com/andybalholm/brotli"
 )
@@ -42,7 +42,27 @@ func main() {
 		}
 		rawTotal += len(raw)
 		brTotal += buf.Len()
-		fmt.Printf("%-32s %8d -> %8d  (%.1f%%)\n", name, len(raw), buf.Len(), 100*float64(buf.Len())/float64(len(raw)))
+		report(name, len(raw), buf.Len())
 	}
-	fmt.Printf("%-32s %8d -> %8d  (%.1f%%)\n", "TOTAL", rawTotal, brTotal, 100*float64(brTotal)/float64(rawTotal))
+	report("TOTAL", rawTotal, brTotal)
+}
+
+func report(name string, raw, packed int) {
+	ratio := strconv.FormatFloat(100*float64(packed)/float64(raw), 'f', 1, 64)
+	line := padRight(name, 32) + " " + padLeft(strconv.Itoa(raw), 8) + " -> " + padLeft(strconv.Itoa(packed), 8) + "  (" + ratio + "%)\n"
+	_, _ = os.Stdout.WriteString(line)
+}
+
+func padRight(s string, n int) string {
+	for len(s) < n {
+		s += " "
+	}
+	return s
+}
+
+func padLeft(s string, n int) string {
+	for len(s) < n {
+		s = " " + s
+	}
+	return s
 }

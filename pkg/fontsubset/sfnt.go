@@ -2,9 +2,10 @@ package fontsubset
 
 import (
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
-	"fmt"
 	"sort"
+	"strconv"
 )
 
 const (
@@ -32,7 +33,7 @@ func parseSFNT(b []byte) (*sfntFile, error) {
 		0x4F54544F,
 		0x74727565:
 	default:
-		return nil, fmt.Errorf("sfnt: unsupported version 0x%08x", version)
+		return nil, errors.New("sfnt: unsupported version 0x" + hex.EncodeToString(binary.BigEndian.AppendUint32(nil, version)))
 	}
 	numTables := int(binary.BigEndian.Uint16(b[4:6]))
 	if len(b) < 12+numTables*16 {
@@ -48,7 +49,7 @@ func parseSFNT(b []byte) (*sfntFile, error) {
 		dataOff := binary.BigEndian.Uint32(b[off+8 : off+12])
 		dataLen := binary.BigEndian.Uint32(b[off+12 : off+16])
 		if uint64(dataOff)+uint64(dataLen) > uint64(len(b)) {
-			return nil, fmt.Errorf("sfnt: table %#x extends past EOF", tag)
+			return nil, errors.New("sfnt: table 0x" + strconv.FormatUint(uint64(tag), 16) + " extends past EOF")
 		}
 		data := make([]byte, dataLen)
 		copy(data, b[dataOff:dataOff+dataLen])

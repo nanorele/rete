@@ -1,29 +1,38 @@
 package widgets
 
 import (
+	"image"
+	"image/color"
+	"os"
+	"runtime"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+	"unicode/utf8"
+	"unsafe"
+
+	"rete/internal/ui/theme"
+
+	"github.com/nanorele/gio-x/component"
 	"github.com/nanorele/gio/app"
 	"github.com/nanorele/gio/f32"
 	"github.com/nanorele/gio/font"
 	"github.com/nanorele/gio/font/gofont"
 	"github.com/nanorele/gio/gesture"
+	"github.com/nanorele/gio/io/event"
 	"github.com/nanorele/gio/io/input"
 	"github.com/nanorele/gio/io/key"
 	"github.com/nanorele/gio/io/pointer"
 	"github.com/nanorele/gio/layout"
 	"github.com/nanorele/gio/op"
 	"github.com/nanorele/gio/op/clip"
+	"github.com/nanorele/gio/op/paint"
 	"github.com/nanorele/gio/text"
 	"github.com/nanorele/gio/unit"
 	"github.com/nanorele/gio/widget"
 	"github.com/nanorele/gio/widget/material"
 	"golang.org/x/exp/shiny/materialdesign/icons"
-	"image"
-	"image/color"
-	"rete/internal/ui/theme"
-	"strings"
-	"testing"
-	"time"
-	"unicode/utf8"
 )
 
 func TestDebounce(t *testing.T) {
@@ -143,12 +152,12 @@ func TestFieldDoubleClickOnBracketSelectsBracket(t *testing.T) {
 }
 
 func TestFieldDoubleClickSelectsURLPathSegment(t *testing.T) {
-	const url = "{{apiUrl}}/waInstance{{idInstance}}/getStatusInstance/{{apiTokenInstance}}"
+	const url = "{{apiUrl}}/account{{accountId}}/getAccountStatus/{{accessToken}}"
 	rig := newFieldKeyRig(url)
 	rig.focusEnd()
 
-	wordStart := strings.Index(url, "getStatusInstance")
-	wordEnd := wordStart + len("getStatusInstance")
+	wordStart := strings.Index(url, "getAccountStatus")
+	wordEnd := wordStart + len("getAccountStatus")
 	rig.ed.SetCaret(wordStart+5, wordStart+5)
 	rig.frame()
 	pos := rig.ed.CaretCoords()
@@ -160,12 +169,12 @@ func TestFieldDoubleClickSelectsURLPathSegment(t *testing.T) {
 		start, end = end, start
 	}
 	if start != wordStart || end != wordEnd {
-		t.Fatalf("double-click on getStatusInstance selected %q [%d,%d), want [%d,%d)", url[start:end], start, end, wordStart, wordEnd)
+		t.Fatalf("double-click on getAccountStatus selected %q [%d,%d), want [%d,%d)", url[start:end], start, end, wordStart, wordEnd)
 	}
 
 	rig = newFieldKeyRig(url)
 	rig.focusEnd()
-	varStart := strings.Index(url, "idInstance")
+	varStart := strings.Index(url, "accountId")
 	rig.ed.SetCaret(varStart+2, varStart+2)
 	rig.frame()
 	pos = rig.ed.CaretCoords()
@@ -174,8 +183,8 @@ func TestFieldDoubleClickSelectsURLPathSegment(t *testing.T) {
 	if start > end {
 		start, end = end, start
 	}
-	if url[start:end] != "idInstance" {
-		t.Fatalf("double-click inside {{idInstance}} selected %q, want idInstance", url[start:end])
+	if url[start:end] != "accountId" {
+		t.Fatalf("double-click inside {{accountId}} selected %q, want accountId", url[start:end])
 	}
 }
 
@@ -609,7 +618,6 @@ func TestMustIcon_OK(t *testing.T) {
 }
 
 func TestIconsInitialized(t *testing.T) {
-
 	all := []*widget.Icon{
 		IconClose, IconSettings, IconSave, IconBack, IconAddReq, IconAddFld,
 		IconRename, IconDup, IconDel, IconSearch, IconBug, IconDropDown,
@@ -639,7 +647,6 @@ func TestMonoFontConstants(t *testing.T) {
 }
 
 func TestMeasureTextWidthCached_FontWeightCollision(t *testing.T) {
-
 	th := material.NewTheme()
 	gtx := makeGtx(200, 30)
 	f1 := font.Font{Typeface: MonoTypeface}
@@ -2188,7 +2195,6 @@ func TestUIWidgetsLayout(t *testing.T) {
 }
 
 func TestMoveWordEdgeCases(t *testing.T) {
-
 	if p := MoveWord("", 0, 1); p != 0 {
 		t.Errorf("expected 0 for empty string, got %d", p)
 	}
@@ -2403,4 +2409,866 @@ func TestSquareBtn_Layout(t *testing.T) {
 	SquareBtn(gtx, &btn, ic, th)
 
 	MenuRow(gtx, th, MenuItem{Label: "Option", Click: &btn, Icon: ic})
+}
+
+func heap() uint64 {
+	runtime.GC()
+	runtime.GC()
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	return ms.HeapAlloc
+}
+
+func TestGioRetainedCost(t *testing.T) {
+	if os.Getenv("RETE_MEMBENCH") == "" {
+		t.Skip("set RETE_MEMBENCH=1 to run")
+	}
+	const n = 2000
+	os.Stdout.WriteString("\n=== retained cost of idle widget state ===\n")
+	os.Stdout.WriteString("sizeof(widget.Editor)    = " + strconv.FormatUint(uint64(unsafe.Sizeof(widget.Editor{})), 10) + " B\n")
+	os.Stdout.WriteString("sizeof(widget.Clickable) = " + strconv.FormatUint(uint64(unsafe.Sizeof(widget.Clickable{})), 10) + " B\n")
+	os.Stdout.WriteString("sizeof(widget.List)      = " + strconv.FormatUint(uint64(unsafe.Sizeof(widget.List{})), 10) + " B\n")
+	os.Stdout.WriteString("sizeof(widget.Bool)      = " + strconv.FormatUint(uint64(unsafe.Sizeof(widget.Bool{})), 10) + " B\n")
+
+	a := heap()
+	eds := make([]widget.Editor, n)
+	b := heap()
+	for i := range eds {
+		eds[i].SingleLine = true
+		eds[i].SetText("value-" + strconv.Itoa(i))
+	}
+	c := heap()
+
+	th := newTestTheme()
+	var r input.Router
+	ops := new(op.Ops)
+	now := time.Unix(1700000000, 0)
+	for f := 0; f < 3; f++ {
+		ops.Reset()
+		gtx := layout.Context{
+			Ops:         ops,
+			Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
+			Constraints: layout.Exact(image.Pt(1200, 800)),
+			Source:      r.Source(),
+			Now:         now,
+		}
+		for i := range eds {
+			macro := op.Record(gtx.Ops)
+			material.Editor(th, &eds[i], "").Layout(gtx)
+			macro.Stop()
+		}
+		r.Frame(ops)
+		now = now.Add(16 * time.Millisecond)
+	}
+	d := heap()
+
+	t.Logf("%d editors, zero value   +%7.2fMB (%6.0f B each)", n, float64(b-a)/(1<<20), float64(b-a)/n)
+	t.Logf("  after SetText          +%7.2fMB (%6.0f B each)", float64(c-b)/(1<<20), float64(c-b)/n)
+	t.Logf("  after 3 layouts        +%7.2fMB (%6.0f B each)", float64(d-c)/(1<<20), float64(d-c)/n)
+	t.Logf("  total                   %7.2fMB (%6.0f B each)", float64(d-a)/(1<<20), float64(d-a)/n)
+	runtime.KeepAlive(eds)
+}
+
+func TestGioOpsHighWater(t *testing.T) {
+	if os.Getenv("RETE_MEMBENCH") == "" {
+		t.Skip("set RETE_MEMBENCH=1 to run")
+	}
+	th := newTestTheme()
+	var r input.Router
+	ops := new(op.Ops)
+	now := time.Unix(1700000000, 0)
+	txt := uniqueStrings(4000, "GET /v1/resource/%d")
+
+	frame := func(rows int) {
+		ops.Reset()
+		gtx := layout.Context{
+			Ops:         ops,
+			Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
+			Constraints: layout.Exact(image.Pt(1200, 800)),
+			Source:      r.Source(),
+			Now:         now,
+		}
+		for i := 0; i < rows; i++ {
+			macro := op.Record(gtx.Ops)
+			material.Label(th, unit.Sp(12), txt[i]).Layout(gtx)
+			macro.Stop()
+		}
+		r.Frame(ops)
+		now = now.Add(16 * time.Millisecond)
+	}
+
+	base := heap()
+	for i := 0; i < 3; i++ {
+		frame(20)
+	}
+	small := heap()
+	for i := 0; i < 3; i++ {
+		frame(4000)
+	}
+	big := heap()
+	for i := 0; i < 10; i++ {
+		frame(20)
+	}
+	after := heap()
+
+	os.Stdout.WriteString("\n=== op.Ops / router high-water mark ===\n")
+	t.Logf("20-row frames      %7.2fMB", float64(small-base)/(1<<20))
+	t.Logf("after 4000-row     %7.2fMB", float64(big-base)/(1<<20))
+	t.Logf("back to 20-row     %7.2fMB  (not reclaimed: %.2fMB)", float64(after-base)/(1<<20), float64(after-small)/(1<<20))
+	runtime.KeepAlive(ops)
+}
+
+func perInstance(t *testing.T, n int, build func(th *material.Theme) layout.Widget) (bytesPerInst float64) {
+	t.Helper()
+	th := newTestTheme()
+	var r input.Router
+	ops := new(op.Ops)
+	now := time.Unix(1700000000, 0)
+	w := build(th)
+	sz := image.Pt(1200, 800)
+
+	frame := func() {
+		ops.Reset()
+		gtx := layout.Context{
+			Ops:         ops,
+			Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
+			Constraints: layout.Exact(sz),
+			Source:      r.Source(),
+			Now:         now,
+		}
+		for i := 0; i < n; i++ {
+			macro := op.Record(gtx.Ops)
+			w(gtx)
+			macro.Stop()
+		}
+		r.Frame(ops)
+		now = now.Add(16 * time.Millisecond)
+	}
+
+	for i := 0; i < 8; i++ {
+		frame()
+	}
+	const frames = 40
+	var a, b runtime.MemStats
+	runtime.ReadMemStats(&a)
+	for i := 0; i < frames; i++ {
+		frame()
+	}
+	runtime.ReadMemStats(&b)
+	return float64(b.TotalAlloc-a.TotalAlloc) / float64(frames) / float64(n)
+}
+
+func perInstanceFresh(t *testing.T, n int, build func(th *material.Theme, frame int) layout.Widget) float64 {
+	t.Helper()
+	th := newTestTheme()
+	var r input.Router
+	ops := new(op.Ops)
+	now := time.Unix(1700000000, 0)
+	sz := image.Pt(1200, 800)
+	f := 0
+
+	frame := func() {
+		ops.Reset()
+		gtx := layout.Context{
+			Ops:         ops,
+			Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
+			Constraints: layout.Exact(sz),
+			Source:      r.Source(),
+			Now:         now,
+		}
+		w := build(th, f)
+		for i := 0; i < n; i++ {
+			macro := op.Record(gtx.Ops)
+			w(gtx)
+			macro.Stop()
+		}
+		r.Frame(ops)
+		now = now.Add(16 * time.Millisecond)
+		f++
+	}
+	for i := 0; i < 8; i++ {
+		frame()
+	}
+	const frames = 40
+	var a, b runtime.MemStats
+	runtime.ReadMemStats(&a)
+	for i := 0; i < frames; i++ {
+		frame()
+	}
+	runtime.ReadMemStats(&b)
+	return float64(b.TotalAlloc-a.TotalAlloc) / float64(frames) / float64(n)
+}
+
+func TestGioElementCost(t *testing.T) {
+	if os.Getenv("RETE_MEMBENCH") == "" {
+		t.Skip("set RETE_MEMBENCH=1 to run")
+	}
+	const n = 200
+	col := color.NRGBA{R: 0x30, G: 0x30, B: 0x30, A: 0xff}
+
+	cases := []struct {
+		name  string
+		build func(th *material.Theme) layout.Widget
+	}{
+		{"paint.FillShape+clip.Rect", func(th *material.Theme) layout.Widget {
+			return func(gtx layout.Context) layout.Dimensions {
+				paint.FillShape(gtx.Ops, col, clip.Rect{Max: image.Pt(80, 20)}.Op())
+				return layout.Dimensions{Size: image.Pt(80, 20)}
+			}
+		}},
+		{"clip.UniformRRect", func(th *material.Theme) layout.Widget {
+			return func(gtx layout.Context) layout.Dimensions {
+				rr := clip.UniformRRect(image.Rectangle{Max: image.Pt(80, 20)}, 4)
+				paint.FillShape(gtx.Ops, col, rr.Op(gtx.Ops))
+				return layout.Dimensions{Size: image.Pt(80, 20)}
+			}
+		}},
+		{"clip.Stroke", func(th *material.Theme) layout.Widget {
+			return func(gtx layout.Context) layout.Dimensions {
+				var p clip.Path
+				p.Begin(gtx.Ops)
+				p.MoveTo(f32.Pt(0, 0))
+				p.LineTo(f32.Pt(80, 0))
+				paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: 1}.Op())
+				return layout.Dimensions{Size: image.Pt(80, 1)}
+			}
+		}},
+		{"layout.Inset", func(th *material.Theme) layout.Widget {
+			return func(gtx layout.Context) layout.Dimensions {
+				return layout.UniformInset(unit.Dp(4)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					return layout.Dimensions{Size: image.Pt(40, 12)}
+				})
+			}
+		}},
+		{"layout.Flex(3 rigid)", func(th *material.Theme) layout.Widget {
+			cell := func(gtx layout.Context) layout.Dimensions {
+				return layout.Dimensions{Size: image.Pt(20, 12)}
+			}
+			return func(gtx layout.Context) layout.Dimensions {
+				return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
+					layout.Rigid(cell), layout.Rigid(cell), layout.Rigid(cell))
+			}
+		}},
+		{"layout.Stack(2)", func(th *material.Theme) layout.Widget {
+			cell := func(gtx layout.Context) layout.Dimensions {
+				return layout.Dimensions{Size: image.Pt(20, 12)}
+			}
+			return func(gtx layout.Context) layout.Dimensions {
+				return layout.Stack{}.Layout(gtx,
+					layout.Expanded(cell), layout.Stacked(cell))
+			}
+		}},
+		{"material.Label(short, repeated)", func(th *material.Theme) layout.Widget {
+			return func(gtx layout.Context) layout.Dimensions {
+				return material.Label(th, unit.Sp(12), "GET /v1/users").Layout(gtx)
+			}
+		}},
+		{"material.Label(short, unique)", func(th *material.Theme) layout.Widget {
+			txt := uniqueStrings(n, "GET /v1/users/%d")
+			i := 0
+			return func(gtx layout.Context) layout.Dimensions {
+				s := txt[i%n]
+				i++
+				return material.Label(th, unit.Sp(12), s).Layout(gtx)
+			}
+		}},
+		{"material.Label(80ch, unique)", func(th *material.Theme) layout.Widget {
+			txt := uniqueStrings(n, "https://api.example.com/v2/resources/%d?expand=items&limit=50&page=2")
+			i := 0
+			return func(gtx layout.Context) layout.Dimensions {
+				lbl := material.Label(th, unit.Sp(12), txt[i%n])
+				i++
+				lbl.MaxLines = 1
+				lbl.Truncator = "…"
+				return lbl.Layout(gtx)
+			}
+		}},
+		{"material.Label(80ch, truncated)", func(th *material.Theme) layout.Widget {
+			txt := uniqueStrings(n, "https://api.example.com/v2/resources/%d?expand=items&limit=50&page=2")
+			i := 0
+			return func(gtx layout.Context) layout.Dimensions {
+				gtx.Constraints.Max.X = 120
+				lbl := material.Label(th, unit.Sp(12), txt[i%n])
+				i++
+				lbl.MaxLines = 1
+				lbl.Truncator = "…"
+				return lbl.Layout(gtx)
+			}
+		}},
+		{"widget.Clickable(empty)", func(th *material.Theme) layout.Widget {
+			clks := make([]widget.Clickable, n)
+			i := 0
+			return func(gtx layout.Context) layout.Dimensions {
+				c := &clks[i%n]
+				i++
+				return c.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					return layout.Dimensions{Size: image.Pt(40, 20)}
+				})
+			}
+		}},
+		{"material.Clickable(empty)", func(th *material.Theme) layout.Widget {
+			clks := make([]widget.Clickable, n)
+			i := 0
+			return func(gtx layout.Context) layout.Dimensions {
+				c := &clks[i%n]
+				i++
+				return material.Clickable(gtx, c, func(gtx layout.Context) layout.Dimensions {
+					return layout.Dimensions{Size: image.Pt(40, 20)}
+				})
+			}
+		}},
+		{"widget.Editor(single line)", func(th *material.Theme) layout.Widget {
+			eds := make([]widget.Editor, n)
+			txt := uniqueStrings(n, "value-example-%d")
+			for i := range eds {
+				eds[i].SingleLine = true
+				eds[i].SetText(txt[i])
+			}
+			i := 0
+			return func(gtx layout.Context) layout.Dimensions {
+				e := &eds[i%n]
+				i++
+				return material.Editor(th, e, "").Layout(gtx)
+			}
+		}},
+		{"gesture.Drag", func(th *material.Theme) layout.Widget {
+			ds := make([]gesture.Drag, n)
+			i := 0
+			return func(gtx layout.Context) layout.Dimensions {
+				d := &ds[i%n]
+				i++
+				area := clip.Rect{Max: image.Pt(8, 20)}.Push(gtx.Ops)
+				d.Add(gtx.Ops)
+				for {
+					if _, ok := d.Update(gtx.Metric, gtx.Source, gesture.Horizontal); !ok {
+						break
+					}
+				}
+				area.Pop()
+				return layout.Dimensions{Size: image.Pt(8, 20)}
+			}
+		}},
+		{"gesture.Scroll", func(th *material.Theme) layout.Widget {
+			ss := make([]gesture.Scroll, n)
+			i := 0
+			return func(gtx layout.Context) layout.Dimensions {
+				s := &ss[i%n]
+				i++
+				area := clip.Rect{Max: image.Pt(80, 20)}.Push(gtx.Ops)
+				s.Add(gtx.Ops)
+				s.Update(gtx.Metric, gtx.Source, gtx.Now, gesture.Vertical,
+					pointer.ScrollRange{}, pointer.ScrollRange{Min: -100, Max: 100})
+				area.Pop()
+				return layout.Dimensions{Size: image.Pt(80, 20)}
+			}
+		}},
+		{"widget.Icon", func(th *material.Theme) layout.Widget {
+			return func(gtx layout.Context) layout.Dimensions {
+				gtx.Constraints.Min = image.Pt(18, 18)
+				gtx.Constraints.Max = image.Pt(18, 18)
+				return IconHAR.Layout(gtx, col)
+			}
+		}},
+	}
+
+	os.Stdout.WriteString("\n=== steady state: same content every frame (" + strconv.Itoa(n) + " instances, 1200x800) ===\n")
+	t.Logf("%-34s %14s %12s", "element", "B/inst/frame", "KB/frame")
+	for _, c := range cases {
+		per := perInstance(t, n, c.build)
+		t.Logf("%-34s %14.1f %12.1f", c.name, per, per*float64(n)/1024)
+	}
+
+	os.Stdout.WriteString("\n=== content differs every frame (" + strconv.Itoa(n) + " instances) ===\n")
+	fresh := []struct {
+		name  string
+		build func(th *material.Theme, f int) layout.Widget
+	}{
+		{"material.Label(short)", func(th *material.Theme, f int) layout.Widget {
+			txt := uniqueStrings(n, "f"+strconv.Itoa(f)+" GET /v1/users/%d")
+			i := 0
+			return func(gtx layout.Context) layout.Dimensions {
+				s := txt[i%n]
+				i++
+				return material.Label(th, unit.Sp(12), s).Layout(gtx)
+			}
+		}},
+		{"material.Label(80ch, MaxLines 1)", func(th *material.Theme, f int) layout.Widget {
+			txt := uniqueStrings(n, "f"+strconv.Itoa(f)+" https://api.example.com/v2/res/%d?expand=items&limit=50")
+			i := 0
+			return func(gtx layout.Context) layout.Dimensions {
+				lbl := material.Label(th, unit.Sp(12), txt[i%n])
+				i++
+				lbl.MaxLines = 1
+				lbl.Truncator = "…"
+				return lbl.Layout(gtx)
+			}
+		}},
+		{"MeasureTextWidth (uncached)", func(th *material.Theme, f int) layout.Widget {
+			txt := uniqueStrings(n, "f"+strconv.Itoa(f)+" key_%d")
+			i := 0
+			return func(gtx layout.Context) layout.Dimensions {
+				MeasureTextWidth(gtx, th, unit.Sp(11), MonoFont, txt[i%n])
+				i++
+				return layout.Dimensions{}
+			}
+		}},
+	}
+	t.Logf("%-34s %14s %12s", "element", "B/inst/frame", "KB/frame")
+	for _, c := range fresh {
+		per := perInstanceFresh(t, n, c.build)
+		t.Logf("%-34s %14.1f %12.1f", c.name, per, per*float64(n)/1024)
+	}
+}
+
+func TestGioXWrapCost(t *testing.T) {
+	if os.Getenv("RETE_MEMBENCH") == "" {
+		t.Skip("set RETE_MEMBENCH=1 to run")
+	}
+	th := newTestTheme()
+	var r input.Router
+	ops := new(op.Ops)
+	gtx := benchGtx(&r, ops, image.Pt(900, 700), time.Unix(1700000000, 0))
+	fnt := font.Font{Typeface: MonoFamilyName}
+
+	os.Stdout.WriteString("\n=== component.ShapeChunkForWrap ===\n")
+	os.Stdout.WriteString("sizeof(component.WrapGlyph) = " + strconv.FormatUint(uint64(unsafe.Sizeof(component.WrapGlyph{})), 10) + " B\n")
+	t.Logf("%10s %12s %14s %14s %12s", "chunk", "glyphs", "alloc/call", "B per byte", "retained")
+
+	for _, n := range []int{1 << 10, 8 << 10, 32 << 10, 128 << 10} {
+		chunk := []byte(strings.Repeat("abcdefghij0123456789", n/20))
+		component.ShapeChunkForWrap(th.Shaper, fnt, unit.Sp(13), gtx, chunk, 600)
+
+		var a, b runtime.MemStats
+		runtime.ReadMemStats(&a)
+		const reps = 5
+		var gl []component.WrapGlyph
+		for i := 0; i < reps; i++ {
+			gl = component.ShapeChunkForWrap(th.Shaper, fnt, unit.Sp(13), gtx, chunk, 600)
+		}
+		runtime.ReadMemStats(&b)
+		perCall := float64(b.TotalAlloc-a.TotalAlloc) / reps
+		t.Logf("%9dK %12d %13.0fK %14.1f %11.0fK", len(chunk)>>10, len(gl), perCall/1024, perCall/float64(len(chunk)), float64(uintptr(cap(gl))*unsafe.Sizeof(component.WrapGlyph{}))/1024)
+		runtime.KeepAlive(gl)
+	}
+
+	os.Stdout.WriteString("\n=== hit-test helpers over a materialised chunk ===\n")
+	chunk := []byte(strings.Repeat("abcdefghij0123456789", (32<<10)/20))
+	gl := component.ShapeChunkForWrap(th.Shaper, fnt, unit.Sp(13), gtx, chunk, 600)
+	for _, c := range []struct {
+		name string
+		fn   func()
+	}{
+		{"CaretXYInWrap(end)", func() { component.CaretXYInWrap(gl, len(chunk)-1) }},
+		{"ByteOffInWrap(last line)", func() { component.ByteOffInWrap(gl, 590, component.WrapMaxLine(gl)) }},
+		{"WrapLineStarts", func() { component.WrapLineStarts(gl) }},
+	} {
+		start := time.Now()
+		const reps = 20
+		var a, b runtime.MemStats
+		runtime.ReadMemStats(&a)
+		for i := 0; i < reps; i++ {
+			c.fn()
+		}
+		runtime.ReadMemStats(&b)
+		t.Logf("%-26s %8.3f ms/call  %8.1f KB/call", c.name, float64(time.Since(start).Microseconds())/1000/reps, float64(b.TotalAlloc-a.TotalAlloc)/reps/1024)
+	}
+	runtime.KeepAlive(gl)
+}
+
+func TestGioXWidgetCost(t *testing.T) {
+	if os.Getenv("RETE_MEMBENCH") == "" {
+		t.Skip("set RETE_MEMBENCH=1 to run")
+	}
+	const n = 200
+	os.Stdout.WriteString("\n=== gio-x widgets, " + strconv.Itoa(n) + " instances/frame ===\n")
+	os.Stdout.WriteString("sizeof(component.Hover) = " + strconv.FormatUint(uint64(unsafe.Sizeof(component.Hover{})), 10) + " B, sizeof(component.Fade) = " + strconv.FormatUint(uint64(unsafe.Sizeof(component.Fade{})), 10) + " B\n")
+
+	cases := []struct {
+		name  string
+		build func(th *material.Theme) layout.Widget
+	}{
+		{"component.Hover", func(th *material.Theme) layout.Widget {
+			hs := make([]component.Hover, n)
+			i := 0
+			return func(gtx layout.Context) layout.Dimensions {
+				h := &hs[i%n]
+				i++
+				h.Update(gtx.Source)
+				area := clip.Rect{Max: image.Pt(80, 20)}.Push(gtx.Ops)
+				h.Add(gtx.Ops)
+				area.Pop()
+				return layout.Dimensions{Size: image.Pt(80, 20)}
+			}
+		}},
+		{"component.Fade", func(th *material.Theme) layout.Widget {
+			fs := make([]component.Fade, n)
+			i := 0
+			return func(gtx layout.Context) layout.Dimensions {
+				f := &fs[i%n]
+				i++
+				f.Update(gtx, true, 100*time.Millisecond)
+				return layout.Dimensions{Size: image.Pt(80, 20)}
+			}
+		}},
+	}
+	t.Logf("%-26s %14s", "element", "B/inst/frame")
+	for _, c := range cases {
+		t.Logf("%-26s %14.1f", c.name, perInstance(t, n, c.build))
+	}
+}
+
+type editorRig struct {
+	r   input.Router
+	th  *material.Theme
+	ed  *widget.Editor
+	now time.Time
+}
+
+func newEditorRig(ed *widget.Editor) *editorRig {
+	th := material.NewTheme()
+	th.Shaper = text.NewShaper(text.NoSystemFonts(), text.WithCollection(gofont.Collection()))
+	rig := &editorRig{th: th, ed: ed, now: time.Unix(1700000000, 0)}
+	rig.frame(true)
+	rig.frame(false)
+	return rig
+}
+
+func (rig *editorRig) frame(focus bool) {
+	ops := new(op.Ops)
+	rig.now = rig.now.Add(16 * time.Millisecond)
+	gtx := layout.Context{
+		Ops:         ops,
+		Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
+		Constraints: layout.Exact(image.Pt(200, 30)),
+		Source:      rig.r.Source(),
+		Now:         rig.now,
+	}
+	if focus {
+		gtx.Execute(key.FocusCmd{Tag: rig.ed})
+	}
+	HandleEditorShortcuts(gtx, rig.ed)
+	material.Editor(rig.th, rig.ed, "").Layout(gtx)
+	rig.r.Frame(ops)
+}
+
+func (rig *editorRig) press(name key.Name, mods key.Modifiers) {
+	rig.r.Queue(key.Event{Name: name, Modifiers: mods, State: key.Press})
+	rig.frame(false)
+	rig.frame(false)
+}
+
+func TestEnterDoesNotTypeASpaceInSingleLineFields(t *testing.T) {
+	ed := &widget.Editor{SingleLine: true}
+	ed.SetText("ab")
+	rig := newEditorRig(ed)
+	rig.press(key.NameReturn, 0)
+	if got := ed.Text(); got != "ab" {
+		t.Errorf("Enter changed a single-line field to %q", got)
+	}
+	rig.press(key.NameReturn, key.ModShift)
+	if got := ed.Text(); got != "ab" {
+		t.Errorf("Shift+Enter changed a single-line field to %q", got)
+	}
+}
+
+func TestShiftEnterDoesNotTypeASpaceInSubmitFields(t *testing.T) {
+	ed := &widget.Editor{SingleLine: true, Submit: true}
+	ed.SetText("ab")
+	rig := newEditorRig(ed)
+	rig.press(key.NameReturn, key.ModShift)
+	if got := ed.Text(); got != "ab" {
+		t.Errorf("Shift+Enter changed a single-line field to %q", got)
+	}
+}
+
+func TestWordDeleteLeavesReadOnlyFieldsAlone(t *testing.T) {
+	ed := &widget.Editor{SingleLine: true, ReadOnly: true}
+	ed.SetText("127.0.0.1:8888")
+	rig := newEditorRig(ed)
+	ed.SetCaret(ed.Len(), ed.Len())
+	rig.press(key.NameDeleteBackward, key.ModShortcut)
+	if got := ed.Text(); got != "127.0.0.1:8888" {
+		t.Errorf("Ctrl+Backspace edited a read-only field: %q", got)
+	}
+}
+
+func TestHScrollbarGrabAreaIsTheThumb(t *testing.T) {
+	ed := &widget.Editor{SingleLine: true}
+	defer ResetEditorHScroll(ed)
+	gtx := layout.Context{
+		Ops:         new(op.Ops),
+		Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
+		Constraints: layout.Exact(image.Pt(120, 26)),
+		Now:         time.Unix(1700000000, 0),
+	}
+	state := GetHScroll(ed)
+	DrawHScrollbar(gtx, ed, 1000, 0, image.Pt(120, 26), 100, 4, 1)
+	if state.barHitOK {
+		t.Fatal("an invisible (faded out) scrollbar must not take clicks from the text field")
+	}
+	state.fade.Update(gtx, true, hScrollFadeDur)
+	DrawHScrollbar(gtx, ed, 1000, 0, image.Pt(120, 26), 100, 4, 1)
+	if !state.barHitOK {
+		t.Fatal("setup: a visible scrollbar must be grabbable")
+	}
+	if w := state.barHitRect.Dx(); w > 20 {
+		t.Fatalf("the grab area is %dpx wide for a 14px thumb: it covers the whole field width and swallows clicks", w)
+	}
+}
+
+type focusRig struct {
+	r     input.Router
+	th    *material.Theme
+	ed    widget.Editor
+	a, b  widget.Clickable
+	now   time.Time
+	rings []image.Point
+	raw   bool
+}
+
+func (rig *focusRig) frame(focusEd bool) {
+	ops := new(op.Ops)
+	rig.now = rig.now.Add(16 * time.Millisecond)
+	gtx := layout.Context{
+		Ops:         ops,
+		Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
+		Constraints: layout.Exact(image.Pt(300, 30)),
+		Source:      rig.r.Source(),
+		Now:         rig.now,
+	}
+	if focusEd {
+		gtx.Execute(key.FocusCmd{Tag: &rig.ed})
+	}
+	rig.rings = rig.rings[:0]
+	box := func(sz image.Point) layout.Widget {
+		return func(gtx layout.Context) layout.Dimensions { return layout.Dimensions{Size: sz} }
+	}
+	layout.Flex{}.Layout(gtx,
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			gtx.Constraints = layout.Exact(image.Pt(100, 30))
+			if !rig.raw {
+				HandleEditorShortcuts(gtx, &rig.ed)
+			}
+			return material.Editor(rig.th, &rig.ed, "").Layout(gtx)
+		}),
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions { return rig.a.Layout(gtx, box(image.Pt(60, 24))) }),
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions { return rig.b.Layout(gtx, box(image.Pt(40, 20))) }),
+	)
+	rig.r.Frame(ops)
+}
+
+func (rig *focusRig) press(name key.Name, mods key.Modifiers) {
+	queueKey(&rig.r, name, mods)
+	rig.frame(false)
+	rig.frame(false)
+}
+
+func newFocusRig(t *testing.T) *focusRig {
+	th := material.NewTheme()
+	th.Shaper = text.NewShaper(text.NoSystemFonts(), text.WithCollection(gofont.Collection()))
+	rig := &focusRig{th: th, now: time.Unix(1700000000, 0)}
+	rig.ed.SingleLine = true
+	prev := widget.FocusRing
+	widget.FocusRing = func(gtx layout.Context, sz image.Point) {
+		rig.rings = append(rig.rings, sz)
+		if prev != nil {
+			prev(gtx, sz)
+		}
+	}
+	t.Cleanup(func() { widget.FocusRing = prev })
+	rig.frame(true)
+	rig.frame(false)
+	return rig
+}
+
+func TestTabFocusOnAButtonIsVisible(t *testing.T) {
+	rig := newFocusRig(t)
+	if len(rig.rings) != 0 {
+		t.Fatalf("a ring is drawn while the text field has the focus: %v", rig.rings)
+	}
+	rig.press(key.NameTab, 0)
+	if len(rig.rings) != 1 || rig.rings[0] != image.Pt(60, 24) {
+		t.Fatalf("Tab from the field: rings = %v, want one ring around the 60x24 button", rig.rings)
+	}
+	rig.press(key.NameTab, 0)
+	if len(rig.rings) != 1 || rig.rings[0] != image.Pt(40, 20) {
+		t.Fatalf("second Tab: rings = %v, want one ring around the 40x20 button", rig.rings)
+	}
+	rig.press(key.NameSpace, 0)
+	if !rig.b.Clicked(layout.Context{Ops: new(op.Ops), Source: rig.r.Source()}) && len(rig.rings) != 1 {
+		t.Fatalf("Space on the focused button lost the ring: %v", rig.rings)
+	}
+	rig.r.Source().Execute(key.FocusCmd{})
+	rig.frame(false)
+	rig.frame(false)
+	if len(rig.rings) != 0 {
+		t.Fatalf("the ring stays after the focus is cleared: %v", rig.rings)
+	}
+}
+
+func TestFocusRingIsInstalled(t *testing.T) {
+	if widget.FocusRing == nil {
+		t.Fatal("no focus ring painter is installed for clickables")
+	}
+}
+
+func TestEnterNeverTypesASpaceInARawSingleLineEditor(t *testing.T) {
+	rig := newFocusRig(t)
+	rig.raw = true
+	rig.ed.SetText("ab")
+	rig.frame(true)
+	rig.press(key.NameReturn, 0)
+	rig.press(key.NameReturn, key.ModShift)
+	rig.press(key.NameEnter, key.ModShift)
+	if got := rig.ed.Text(); got != "ab" {
+		t.Fatalf("Enter in a single-line editor that does not call the app shortcut helper changed the text to %q", got)
+	}
+}
+
+func TestCursorOfAGrabbedAreaFollowsItDuringADrag(t *testing.T) {
+	var r input.Router
+	tag := new(int)
+	dragging := false
+	frame := func() {
+		ops := new(op.Ops)
+		gtx := layout.Context{Ops: ops, Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}, Constraints: layout.Exact(image.Pt(200, 200)), Source: r.Source()}
+		for {
+			ev, ok := gtx.Event(pointer.Filter{Target: tag, Kinds: pointer.Press | pointer.Drag | pointer.Release})
+			if !ok {
+				break
+			}
+			if pe, ok := ev.(pointer.Event); ok {
+				switch pe.Kind {
+				case pointer.Press:
+					dragging = true
+				case pointer.Release:
+					dragging = false
+				}
+			}
+		}
+		area := clip.Rect{Max: image.Pt(200, 100)}.Push(ops)
+		event.Op(ops, tag)
+		if dragging {
+			pointer.CursorGrabbing.Add(ops)
+		} else {
+			pointer.CursorGrab.Add(ops)
+		}
+		area.Pop()
+		r.Frame(ops)
+	}
+	frame()
+	r.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Position: f32.Pt(50, 50)})
+	frame()
+	if got := r.Cursor(); got != pointer.CursorGrab {
+		t.Fatalf("hover cursor = %v, want grab", got)
+	}
+	r.Queue(pointer.Event{Kind: pointer.Press, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary, Position: f32.Pt(50, 50)})
+	frame()
+	frame()
+	r.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary, Position: f32.Pt(60, 55)})
+	frame()
+	if got := r.Cursor(); got != pointer.CursorGrabbing {
+		t.Fatalf("cursor while dragging inside the grabbed area = %v, want grabbing", got)
+	}
+	r.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary, Position: f32.Pt(60, 150)})
+	frame()
+	if got := r.Cursor(); got != pointer.CursorGrabbing {
+		t.Fatalf("cursor after slipping off the grabbed area = %v, want it kept", got)
+	}
+}
+
+type pairCheck struct {
+	what string
+	fg   color.NRGBA
+	bg   color.NRGBA
+	min  float32
+}
+
+func runPairChecks(t *testing.T, checks func() []pairCheck) {
+	t.Helper()
+	t.Cleanup(func() { theme.Apply(theme.Dark) })
+	var fails []string
+	for _, def := range theme.Registry {
+		theme.Apply(theme.PaletteFor(def.ID, nil))
+		for _, c := range checks() {
+			bg := c.bg
+			bg.A = 255
+			if got := theme.ContrastRatio(c.fg, bg); got < c.min {
+				fails = append(fails, padRight(def.ID, 20)+" "+padRight(c.what, 44)+" "+strconv.FormatFloat(float64(got), 'f', 2, 32)+" < "+strconv.FormatFloat(float64(c.min), 'f', 1, 32)+" ("+nrgbaText(c.fg)+" on "+nrgbaText(bg)+")")
+			}
+		}
+	}
+	if len(fails) > 0 {
+		t.Errorf("%d unreadable pairs:\n%s", len(fails), strings.Join(fails, "\n"))
+	}
+}
+
+func TestVarChipTextIsReadableOnEveryTheme(t *testing.T) {
+	runPairChecks(t, func() []pairCheck {
+		var out []pairCheck
+		for name, bg := range fieldSurfaces() {
+			for chip, fill := range map[string]color.NRGBA{"VarFound": theme.VarFound, "VarMissing": theme.VarMissing} {
+				over := theme.Composite(fill, bg)
+				out = append(out,
+					pairCheck{"Fg on " + chip + " chip over " + name, theme.Fg, over, theme.TextContrast},
+					pairCheck{chip + " chip visible on " + name, over, bg, 1.12},
+				)
+			}
+		}
+		return out
+	})
+}
+
+func TestButtonTextIsReadableOnEveryTheme(t *testing.T) {
+	th := material.NewTheme()
+	var clk widget.Clickable
+	runPairChecks(t, func() []pairCheck {
+		primary, danger := PrimaryButton(th, &clk, "x"), DangerButton(th, &clk, "x")
+		out := []pairCheck{
+			{"primary button text", primary.Color, primary.Background, theme.TextContrast},
+			{"danger button text", danger.Color, danger.Background, theme.TextContrast},
+		}
+		for _, c := range []struct {
+			name             string
+			outline, surface color.NRGBA
+		}{
+			{"danger outline on BgPopup", theme.Danger, theme.BgPopup},
+			{"accent outline on Bg", theme.Accent, theme.Bg},
+			{"fg outline on BgField", theme.Fg, theme.BgField},
+		} {
+			for _, hovered := range []bool{false, true} {
+				fill, text := outlineButtonColors(c.outline, c.surface, hovered)
+				out = append(out, pairCheck{"outline button text: " + c.name + " (hover=" + strconv.FormatBool(hovered) + ")", text, fill, theme.TextContrast})
+			}
+		}
+		return out
+	})
+}
+
+func TestTextFieldFocusBorderOnEveryTheme(t *testing.T) {
+	runPairChecks(t, func() []pairCheck {
+		focused, idle := fieldBorderColor(true), fieldBorderColor(false)
+		out := []pairCheck{{"focused border vs the idle border", focused, idle, 1.5}}
+		for name, bg := range map[string]color.NRGBA{
+			"BgField (the field itself)": theme.BgField, "KVSurface": KVSurface(), "Bg": theme.Bg, "BgDark": theme.BgDark,
+			"BgMenu": theme.BgMenu, "BgPopup": theme.BgPopup, "BgHover": theme.BgHover,
+		} {
+			out = append(out, pairCheck{"focused text-field border on " + name, focused, bg, theme.IconContrast})
+		}
+		return out
+	})
+	if fieldBorderColor(true) != theme.FocusRing {
+		t.Error("the focused text-field border must be the theme's focus-ring colour")
+	}
+}
+
+func padRight(s string, n int) string {
+	if len(s) >= n {
+		return s
+	}
+	return s + strings.Repeat(" ", n-len(s))
+}
+
+func nrgbaText(c color.NRGBA) string {
+	return "{" + strconv.Itoa(int(c.R)) + " " + strconv.Itoa(int(c.G)) + " " + strconv.Itoa(int(c.B)) + " " + strconv.Itoa(int(c.A)) + "}"
 }

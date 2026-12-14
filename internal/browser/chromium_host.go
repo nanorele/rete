@@ -4,53 +4,29 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
+
+	"rete/internal/browser/embed"
+	"rete/internal/browser/rpc"
+	"rete/pkg/urlbar"
 )
 
-// A Chromium browser hosted in the application window.
-//
-// An ordinary browser window has a tab strip and toolbars. Clipping them away
-// hides them from the eye but not from the browser, which keeps treating the
-// mouse as hovering over them whenever the pointer is where they would be:
-// tab previews and the like pop up over the application. So a hosted browser
-// has no such window on display at all. Every page gets a window of its own,
-// of the kind browsers give to installed web applications: a title bar and
-// the page, nothing to hover.
-//
-// Such windows cannot be asked for over the protocol. They are opened the way
-// a page opens a popup, from a window that is of that kind already: the
-// launcher, the window the browser is started with. It is never shown.
-//
-// What the browser itself opens as a new tab (a link with a target, the
-// "open in new tab" command) ends up in an ordinary window all the same. One
-// such window is kept, out of sight, to receive them; each tab that lands
-// there is closed before it loads anything and its address is opened again
-// in a window of the right kind.
-
 const (
-	// launcherURL is the page of the window the others are opened from.
-	launcherURL = "data:text/html,<title>Rete</title>"
-	openPopup   = "window.open('about:blank','_blank','popup,noopener');1"
-	// markerWidth is the width, in density-independent units, a window is
-	// given to tell it apart from the browser's other windows.
+	launcherURL  = "data:text/html,<title>Rete</title>"
+	openPopup    = "window.open('about:blank','_blank','popup,noopener');1"
 	markerWidth  = 600
 	defaultWidth = 1280
-	// tabbedInset is the height above the page, in the same units, from
-	// which a window has more than a title bar: a tab strip and a toolbar.
-	tabbedInset = 56
-	pausedWait  = 1500 * time.Millisecond
+	tabbedInset  = 56
+	pausedWait   = 1500 * time.Millisecond
 )
 
 type pageRole int
 
 const (
-	// rolePage is a page of the profile: one somebody browses.
 	rolePage pageRole = iota
-	// roleService is a window that only serves the hosting.
 	roleService
-	// roleForeign is a page of another browsing context, such as a private
-	// window: it is not part of the profile.
 	roleForeign
 )
 
@@ -63,7 +39,6 @@ func (d *chromiumDriver) wins() frameHost {
 	return d.s.view
 }
 
-// roleOf tells what a target is to a hosted browser.
 func (d *chromiumDriver) roleOf(info cdpTargetInfo) pageRole {
 	if !d.hosted() || info.Type != "page" {
 		return rolePage
@@ -83,17 +58,13 @@ func (d *chromiumDriver) roleOf(info cdpTargetInfo) pageRole {
 	return rolePage
 }
 
-// claimLoop keeps the browser's windows out of the taskbar and the window
-// switcher. A window is created some time before it is shown; making it an
-// owned window of the application in between means it never has a button.
-// The loop looks often while a window is expected and rarely otherwise.
 func (d *chromiumDriver) claimLoop() {
-	host := d.s.view.host.Handle
-	scan := &frameScan{pid: d.s.pid(), host: host}
+	host := d.s.view.Host.Handle
+	scan := &embed.FrameScan{Pid: d.s.pid(), Host: host}
 	d.expectWindow()
 	for {
-		for _, h := range scan.frames() {
-			claimFrame(h, host)
+		for _, h := range scan.Frames() {
+			embed.ClaimFrame(h, host)
 		}
 		wait := 25 * time.Millisecond
 		if time.Now().UnixNano() < d.eager.Load() {
@@ -122,8 +93,6 @@ func (d *chromiumDriver) pause(ctx context.Context, dur time.Duration) error {
 	}
 }
 
-// startHosted sets the browser up for hosting: the launcher is found and put
-// away, and so is the window that receives the tabs the browser opens.
 func (d *chromiumDriver) startHosted(ctx context.Context) error {
 	for d.launcherID == "" {
 		var existing struct {
@@ -153,12 +122,11 @@ func (d *chromiumDriver) startHosted(ctx context.Context) error {
 	case <-ctx.Done():
 		return errors.New("the browser did not report its first window")
 	}
-	// The launcher is the only window so far.
-	scan := &frameScan{pid: d.s.pid(), host: d.s.view.host.Handle}
+	scan := &embed.FrameScan{Pid: d.s.pid(), Host: d.s.view.Host.Handle}
 	var frame uintptr
 	for frame == 0 {
-		for _, h := range scan.frames() {
-			if frameShown(h) {
+		for _, h := range scan.Frames() {
+			if embed.FrameShown(h) {
 				frame = h
 				break
 			}
@@ -167,23 +135,20 @@ func (d *chromiumDriver) startHosted(ctx context.Context) error {
 			return errors.New("the browser did not open a window")
 		}
 	}
-	d.wins().park(frame)
+	d.wins().Park(frame)
 	if win, err := d.windowOf(ctx, d.launcherID); err == nil {
 		d.mu.Lock()
 		d.windows[win] = true
 		d.mu.Unlock()
 	}
 
-	// The window for the tabs the browser opens by itself. Without it the
-	// browser would make one whenever it needs it; those are recognized as
-	// well, only later.
 	d.mu.Lock()
 	d.parkNext = true
 	d.mu.Unlock()
 	var res struct {
 		TargetID string `json:"targetId"`
 	}
-	err := d.rpc.Call(ctx, "", "Target.createTarget", map[string]any{"url": BlankURL, "newWindow": true}, &res)
+	err := d.rpc.Call(ctx, "", "Target.createTarget", map[string]any{"url": urlbar.Blank, "newWindow": true}, &res)
 	d.mu.Lock()
 	d.parkNext = false
 	if err == nil {
@@ -195,7 +160,7 @@ func (d *chromiumDriver) startHosted(ctx context.Context) error {
 	}
 	if win, err := d.windowWait(ctx, res.TargetID); err == nil {
 		_ = d.frameOf(ctx, win, func(hwnd uintptr, _ int) error {
-			d.wins().park(hwnd)
+			d.wins().Park(hwnd)
 			d.mu.Lock()
 			d.tabbed[win] = true
 			d.mu.Unlock()
@@ -205,8 +170,6 @@ func (d *chromiumDriver) startHosted(ctx context.Context) error {
 	return nil
 }
 
-// windowWait is windowOf for a target that was just created: the browser
-// announces a page a little before it has given it a window.
 func (d *chromiumDriver) windowWait(ctx context.Context, targetID string) (int, error) {
 	deadline := time.Now().Add(windowTimeout)
 	for {
@@ -214,7 +177,7 @@ func (d *chromiumDriver) windowWait(ctx context.Context, targetID string) (int, 
 		if err == nil {
 			return win, nil
 		}
-		var rerr *rpcError
+		var rerr *rpc.Error
 		if !errors.As(err, &rerr) || time.Now().After(deadline) {
 			return 0, err
 		}
@@ -231,14 +194,6 @@ func (d *chromiumDriver) setWidth(ctx context.Context, win, width int) error {
 	}, nil)
 }
 
-// frameOf finds the window the protocol knows as win among the windows of the
-// browser process and hands it to use, together with the height of what the
-// browser draws above the page.
-//
-// The protocol and the desktop name windows differently and neither knows the
-// other's names. The window is given a width no other window has and is found
-// by it. One window at a time is looked for, and use runs before the next
-// search starts: it is expected to take the window out of the running.
 func (d *chromiumDriver) frameOf(ctx context.Context, win int, use func(hwnd uintptr, inset int) error) error {
 	d.locMu.Lock()
 	defer d.locMu.Unlock()
@@ -257,15 +212,13 @@ func (d *chromiumDriver) frameOf(ctx context.Context, win int, use func(hwnd uin
 	return use(frame, inset)
 }
 
-// scanMarked looks through the windows of the browser process for the one
-// with the marker width, and measures what it has above the page.
 func (d *chromiumDriver) scanMarked(ctx context.Context) (uintptr, int, error) {
-	scan := &frameScan{pid: d.s.pid(), host: d.s.view.host.Handle}
+	scan := &embed.FrameScan{Pid: d.s.pid(), Host: d.s.view.Host.Handle}
 	deadline := time.Now().Add(windowTimeout)
 	var frame uintptr
 	for frame == 0 {
-		for _, h := range scan.frames() {
-			if w := frameWidth(h); w >= markerWidth-4 && w <= markerWidth+4 && frameShown(h) {
+		for _, h := range scan.Frames() {
+			if w := embed.FrameWidth(h); w >= markerWidth-4 && w <= markerWidth+4 && embed.FrameShown(h) {
 				frame = h
 				break
 			}
@@ -280,10 +233,9 @@ func (d *chromiumDriver) scanMarked(ctx context.Context) (uintptr, int, error) {
 			return 0, 0, err
 		}
 	}
-	// The page area appears a moment after the window does.
 	inset := 0
 	for i := 0; i < 40; i++ {
-		if in, ok := frameTopInset(frame); ok {
+		if in, ok := embed.FrameTopInset(frame); ok {
 			inset = in
 			break
 		}
@@ -294,7 +246,6 @@ func (d *chromiumDriver) scanMarked(ctx context.Context) (uintptr, int, error) {
 	return frame, inset, nil
 }
 
-// place moves the window of a page into the view and puts it in front.
 func (d *chromiumDriver) place(ctx context.Context, p *Page) error {
 	win, err := d.windowWait(ctx, p.ID)
 	if err != nil {
@@ -302,7 +253,7 @@ func (d *chromiumDriver) place(ctx context.Context, p *Page) error {
 	}
 	var frame uintptr
 	err = d.frameOf(ctx, win, func(hwnd uintptr, _ int) error {
-		if !d.wins().add(hwnd) {
+		if !d.wins().Add(hwnd) {
 			return errors.New("the browser window could not be hosted")
 		}
 		frame = hwnd
@@ -315,12 +266,10 @@ func (d *chromiumDriver) place(ctx context.Context, p *Page) error {
 	if err != nil {
 		return err
 	}
-	d.wins().show(frame)
+	d.wins().Show(frame)
 	return nil
 }
 
-// openHosted opens a window for a new page from the launcher, the way a page
-// opens a popup, which is what gives it a window without a tab strip.
 func (d *chromiumDriver) openHosted(ctx context.Context) (*Page, error) {
 	ch := make(chan *Page, 1)
 	d.mu.Lock()
@@ -356,9 +305,6 @@ func (d *chromiumDriver) openHosted(ctx context.Context) (*Page, error) {
 	return p, nil
 }
 
-// attachedHosted files a target that attached to a hosted browser. It
-// reports whether the target is a page the browser opened by itself, which
-// adopt has to find a place for.
 func (d *chromiumDriver) attachedHosted(t *cdpTarget, page *Page, info cdpTargetInfo, role pageRole) (foreign bool) {
 	d.mu.Lock()
 	d.targets[t.session] = t
@@ -372,8 +318,6 @@ func (d *chromiumDriver) attachedHosted(t *cdpTarget, page *Page, info cdpTarget
 	switch {
 	case page == nil:
 	case info.OpenerID != "" && info.OpenerID == d.launcherID:
-		// Opened by openHosted. The launcher is not an opener anybody
-		// should hear about.
 		page.opener = ""
 		own, d.own = d.own, nil
 		orphan = own == nil
@@ -386,14 +330,11 @@ func (d *chromiumDriver) attachedHosted(t *cdpTarget, page *Page, info cdpTarget
 	d.mu.Unlock()
 	switch {
 	case orphan:
-		// Nobody is waiting for it any more.
 		d.rpc.Post("", "Target.closeTarget", map[string]any{"targetId": info.TargetID})
 	case own != nil:
 		d.s.addPage(page)
 		own <- page
 	case foreign:
-		// The request for its document is stopped until it is known whether
-		// the page stays in this window.
 		d.rpc.Post(t.session, "Fetch.enable", map[string]any{
 			"patterns": []any{map[string]any{"urlPattern": "*", "resourceType": "Document"}},
 		})
@@ -404,8 +345,6 @@ func (d *chromiumDriver) attachedHosted(t *cdpTarget, page *Page, info cdpTarget
 	return foreign
 }
 
-// surfaceTarget brings the window of a target that is not hosted, such as
-// detached developer tools or a private window, onto the desktop.
 func (d *chromiumDriver) surfaceTarget(targetID string) {
 	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
 	defer cancel()
@@ -421,9 +360,7 @@ func (d *chromiumDriver) surfaceTarget(targetID string) {
 	}
 }
 
-// hold keeps back what an undecided page reports. It reports whether the
-// event was taken.
-func (d *chromiumDriver) hold(ev rpcEvent) bool {
+func (d *chromiumDriver) hold(ev rpc.Event) bool {
 	switch ev.Method {
 	case "Fetch.requestPaused", "Target.attachedToTarget", "Target.detachedFromTarget":
 		return false
@@ -438,7 +375,7 @@ func (d *chromiumDriver) hold(ev rpcEvent) bool {
 	return true
 }
 
-func (d *chromiumDriver) onPaused(ev rpcEvent) {
+func (d *chromiumDriver) onPaused(ev rpc.Event) {
 	var p struct {
 		RequestID string `json:"requestId"`
 		Request   struct {
@@ -471,8 +408,6 @@ func (d *chromiumDriver) onPaused(ev rpcEvent) {
 	}
 }
 
-// release lets a page that stays where it is go on: what it reported while it
-// was held back is processed, in order, and its document request is sent.
 func (d *chromiumDriver) release(t *cdpTarget) {
 	for {
 		d.mu.Lock()
@@ -497,7 +432,6 @@ func (d *chromiumDriver) release(t *cdpTarget) {
 	}
 }
 
-// discard drops a page that is not going to stay, with all it reported.
 func (d *chromiumDriver) discard(t *cdpTarget) {
 	d.mu.Lock()
 	t.undecided = false
@@ -508,23 +442,24 @@ func (d *chromiumDriver) discard(t *cdpTarget) {
 	d.mu.Unlock()
 }
 
-// forget drops what is kept about a target that is gone.
 func (d *chromiumDriver) forget(targetID string) {
 	d.mu.Lock()
 	frame := d.frames[targetID]
 	delete(d.frames, targetID)
 	delete(d.pending, targetID)
 	delete(d.parked, targetID)
+	d.spare = withoutPage(d.spare, targetID)
+	d.held = withoutPage(d.held, targetID)
 	d.mu.Unlock()
 	if frame != 0 && d.hosted() {
-		d.wins().drop(frame)
+		d.wins().Drop(frame)
 	}
 }
 
-// adopt finds a place for a page the browser opened by itself. A popup has a
-// window of the right kind and is moved into the view as it is, with its link
-// to the page that opened it intact. A tab of an ordinary window is opened
-// again in a window of the right kind.
+func withoutPage(pages []*Page, id string) []*Page {
+	return slices.DeleteFunc(pages, func(p *Page) bool { return p.ID == id })
+}
+
 func (d *chromiumDriver) adopt(t *cdpTarget, p *Page, info cdpTargetInfo) {
 	ctx, cancel := context.WithTimeout(context.Background(), startTimeout)
 	defer cancel()
@@ -540,16 +475,13 @@ func (d *chromiumDriver) adopt(t *cdpTarget, p *Page, info cdpTargetInfo) {
 	if !tabbed {
 		err = d.frameOf(ctx, win, func(hwnd uintptr, inset int) error {
 			if inset > tabbedInset {
-				// An ordinary window after all: one the person asked for
-				// with "new window". Its width is given back so it is not
-				// mistaken for the next window looked for.
 				tabbed = true
 				d.mu.Lock()
 				d.tabbed[win] = true
 				d.mu.Unlock()
 				return d.setWidth(ctx, win, defaultWidth)
 			}
-			if !d.wins().add(hwnd) {
+			if !d.wins().Add(hwnd) {
 				return errors.New("the browser window could not be hosted")
 			}
 			frame = hwnd
@@ -560,7 +492,6 @@ func (d *chromiumDriver) adopt(t *cdpTarget, p *Page, info cdpTargetInfo) {
 			return nil
 		})
 		if err != nil {
-			// Its window cannot be hosted: a new one can.
 			tabbed = true
 		}
 	}
@@ -570,16 +501,13 @@ func (d *chromiumDriver) adopt(t *cdpTarget, p *Page, info cdpTargetInfo) {
 	}
 	d.s.addPage(p)
 	d.release(t)
-	d.wins().show(frame)
+	d.wins().Show(frame)
 	d.s.pageOpened(p)
 }
 
-// reopen replaces a tab the browser opened in an ordinary window by a page in
-// a window of its own, showing the same address. The tab is closed before its
-// document was requested, so the address is requested once.
 func (d *chromiumDriver) reopen(ctx context.Context, t *cdpTarget, p *Page, info cdpTargetInfo) {
 	url, referrer := info.URL, ""
-	if IsBlank(url) {
+	if urlbar.IsBlank(url) {
 		select {
 		case req := <-t.paused:
 			url, referrer = req.url, req.referrer
@@ -597,7 +525,7 @@ func (d *chromiumDriver) reopen(ctx context.Context, t *cdpTarget, p *Page, info
 	d.discard(t)
 	_ = d.rpc.Call(ctx, "", "Target.closeTarget", map[string]any{"targetId": p.ID}, nil)
 	if newTabURL(url) {
-		url = BlankURL
+		url = urlbar.Blank
 	}
 	d.s.openMu.Lock()
 	np, err := d.openHosted(ctx)
@@ -608,7 +536,7 @@ func (d *chromiumDriver) reopen(ctx context.Context, t *cdpTarget, p *Page, info
 	np.mu.Lock()
 	np.opener = info.OpenerID
 	np.mu.Unlock()
-	if !IsBlank(url) {
+	if !urlbar.IsBlank(url) {
 		params := map[string]any{"url": url}
 		if referrer != "" {
 			params["referrer"] = referrer
@@ -618,8 +546,6 @@ func (d *chromiumDriver) reopen(ctx context.Context, t *cdpTarget, p *Page, info
 	d.s.pageOpened(np)
 }
 
-// newTabURL reports whether a URL is the browser's own new tab page, which
-// has no place in a hosted browser: the application has its own.
 func newTabURL(url string) bool {
 	for _, p := range []string{"chrome://newtab", "chrome://new-tab-page", "edge://newtab", "chrome-search://", "about:newtab"} {
 		if strings.HasPrefix(url, p) {
@@ -629,9 +555,6 @@ func newTabURL(url string) bool {
 	return false
 }
 
-// schemeParams is the colour scheme pages are told the person prefers, as the
-// parameters of the emulation command, or nil while the browser's own
-// setting applies.
 func (d *chromiumDriver) schemeParams() map[string]any {
 	value := d.s.scheme().media()
 	if value == "" {

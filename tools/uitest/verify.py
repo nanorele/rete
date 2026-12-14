@@ -1,15 +1,4 @@
 #!/usr/bin/env python3
-"""Verify go-tracto UI screenshots against layout manifests and golden images.
-
-For every <scene>.png + <scene>.layout.json produced by
-`go test -tags screenshots ./internal/ui/apptest`, this script:
-
-  1. checks region contours (bounds, non-overlap, real drawn edges),
-  2. checks each region is non-blank (all widgets actually rendered),
-  3. diffs against testdata/screenshots/golden/<scene>.png when present,
-
-then writes an HTML report and exits non-zero on any failure.
-"""
 
 import argparse
 import base64
@@ -22,7 +11,7 @@ import sys
 import cv2
 import numpy as np
 
-DEFAULT_DIR = os.path.join("internal", "ui", "apptest", "testdata", "screenshots")
+DEFAULT_DIR = os.path.join("internal", "ui", "testdata", "screenshots")
 
 REGION_COLORS = {
     "titlebar": (66, 135, 245),
@@ -32,11 +21,10 @@ REGION_COLORS = {
     "overlay": (231, 76, 60),
 }
 
-# thresholds
-MIN_REGION_STD = 3.0          # luminance stddev below this => blank panel
-MIN_EDGE_DENSITY = 0.0008     # edge pixels / region area below this => no content
-GOLDEN_PIXEL_DELTA = 12       # per-pixel abs diff counted as "changed"
-GOLDEN_MAX_CHANGED = 0.005    # fraction of changed pixels above this => regression
+MIN_REGION_STD = 3.0
+MIN_EDGE_DENSITY = 0.0008
+GOLDEN_PIXEL_DELTA = 12
+GOLDEN_MAX_CHANGED = 0.005
 
 
 def load_manifest(path):

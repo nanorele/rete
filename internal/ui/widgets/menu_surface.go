@@ -7,7 +7,6 @@ import (
 	"rete/internal/ui/theme"
 
 	"github.com/nanorele/gio-x/component"
-
 	"github.com/nanorele/gio/io/event"
 	"github.com/nanorele/gio/io/pointer"
 	"github.com/nanorele/gio/layout"

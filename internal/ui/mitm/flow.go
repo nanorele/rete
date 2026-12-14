@@ -14,7 +14,6 @@ const (
 	FlowTunnel
 )
 
-// Source identifies how the flow was captured.
 const (
 	SrcForward = "fwd"
 	SrcReverse = "rev"
@@ -35,8 +34,6 @@ type Flow struct {
 	URL     string
 	Version string
 
-	// Src is SrcForward or SrcReverse. TargetDomain names the reverse
-	// Targets entry that matched (reverse flows only).
 	Src          string
 	TargetDomain string
 
@@ -52,21 +49,18 @@ type Flow struct {
 
 	Error string
 
+	BodyRulesSkipped bool
+
 	BytesIn  int64
 	BytesOut int64
 
 	TunnelClosed bool
 
-	// WebSocket marks a flow that was upgraded to a WebSocket; its frames
-	// live in the proxy WSStore keyed by this flow ID.
 	WebSocket bool
 
-	// User annotations.
-	Highlight string // named colour key ("", "red", "yellow", ...)
+	Highlight string
 	Comment   string
 
-	// stored marks a flow currently held by its Store, so Update knows
-	// whether the flow's bodies count towards the store's byte total.
 	stored bool
 
 	rev uint64
@@ -75,10 +69,7 @@ type Flow struct {
 }
 
 const (
-	MaxFlows = 2000
-	// MaxFlowBytes bounds the retained request and response bodies. A flow
-	// count alone is not a memory bound: 2000 large downloads would retain
-	// gigabytes.
+	MaxFlows     = 2000
 	MaxFlowBytes = 256 << 20
 )
 
@@ -143,16 +134,12 @@ func (s *Store) Add(f *Flow) *Flow {
 	return f
 }
 
-// Rev changes whenever any flow does, so callers can cache derived views
-// instead of rebuilding them every frame.
 func (s *Store) Rev() uint64 {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.rev
 }
 
-// Update runs fn under the store lock. It takes the flow fn mutates so the
-// running body-byte total can absorb the change without rescanning the store.
 func (s *Store) Update(f *Flow, fn func()) {
 	s.mu.Lock()
 	var before int64
@@ -210,11 +197,6 @@ func (s *Store) Snapshot() []*Flow {
 	return out
 }
 
-// SnapshotMeta returns body-free copies of every flow. The result is cached
-// until a flow changes, so a redraw that follows no capture activity costs
-// nothing. Each rebuild allocates fresh backing, so an already handed-out
-// snapshot stays consistent; callers must still treat the slice and its
-// elements as read-only.
 func (s *Store) SnapshotMeta() []*Flow {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -237,9 +219,6 @@ func (s *Store) SnapshotMeta() []*Flow {
 	return s.metaCache
 }
 
-// FindByID returns the flow with the given ID, or nil. A finished flow is no
-// longer touched by the proxy, so its bodies and headers are shared rather
-// than copied; callers must treat the result as read-only.
 func (s *Store) FindByID(id uint64) *Flow {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -313,7 +292,6 @@ func (s *Store) Clear() {
 	s.emit()
 }
 
-// Delete removes a single flow by ID.
 func (s *Store) Delete(id uint64) {
 	s.mu.Lock()
 	for i, f := range s.flows {
@@ -330,7 +308,6 @@ func (s *Store) Delete(id uint64) {
 	s.emit()
 }
 
-// SetAnnotation records a highlight colour key and/or comment on a flow.
 func (s *Store) SetAnnotation(id uint64, highlight, comment string) {
 	s.mu.Lock()
 	for _, f := range s.flows {

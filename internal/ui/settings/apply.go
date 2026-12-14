@@ -3,16 +3,19 @@ package settings
 import (
 	"context"
 	"crypto/tls"
-	"fmt"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"rete/internal/model"
 	"rete/internal/ui/theme"
+	"rete/pkg/errs"
 
 	"github.com/nanorele/gio/unit"
 	"github.com/nanorele/gio/widget/material"
@@ -29,11 +32,6 @@ func Apply(th *material.Theme, s model.AppSettings) {
 	theme.Apply(p)
 	theme.CompactMenus = s.CompactMenus
 	BodyTextSize = unit.Sp(float32(s.BodyTextSize))
-	UserAgent = s.UserAgent
-	if UserAgent == "" {
-		UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-	}
-	DefaultHeaders = append(DefaultHeaders[:0], s.DefaultHeaders...)
 	JSONIndent = s.JSONIndentSpaces
 	if JSONIndent < 0 {
 		JSONIndent = 2
@@ -62,26 +60,39 @@ func Apply(th *material.Theme, s model.AppSettings) {
 	AutoFormatJSONRequest = s.AutoFormatJSONRequest
 	StripJSONComments = s.StripJSONComments
 	TrimTrailingWS = s.TrimTrailingWhitespace
-	SendConnClose = s.SendConnectionClose
-	AcceptEncoding = s.DefaultAcceptEncoding
 	BracketColorization = s.BracketPairColorization
 	StackBreakpointDp = s.StackBreakpointDp
-	if key := httpKeyOf(s); HTTPClient == nil || HTTPClient != httpBuilt || key != httpBuiltKey {
-		oldClient := HTTPClient
-		HTTPClient = buildHTTPClient(s)
-		httpBuilt, httpBuiltKey = HTTPClient, key
-		if oldClient != nil && oldClient != HTTPClient {
-			if tr, ok := oldClient.Transport.(*http.Transport); ok {
-				tr.CloseIdleConnections()
-			}
-		}
-	}
+	publishRequestConfig(s)
 	if th != nil {
 		th.Bg = theme.Bg
 		th.Fg = theme.Fg
 		th.ContrastBg = theme.Accent
 		th.ContrastFg = theme.AccentFg
-		th.TextSize = unit.Sp(float32(s.UITextSize))
+		th.TextSize = unit.Sp(BaseUITextSize)
+	}
+}
+
+func publishRequestConfig(s model.AppSettings) {
+	prev := requestConfig.Load()
+	next := &RequestConfig{
+		UserAgent:      s.UserAgent,
+		DefaultHeaders: slices.Clone(s.DefaultHeaders),
+		AcceptEncoding: s.DefaultAcceptEncoding,
+		SendConnClose:  s.SendConnectionClose,
+		Client:         prev.Client,
+	}
+	if next.UserAgent == "" {
+		next.UserAgent = fallbackUserAgent
+	}
+	if key := httpKeyOf(s); next.Client == nil || next.Client != httpBuilt || key != httpBuiltKey {
+		next.Client = buildHTTPClient(s)
+		httpBuilt, httpBuiltKey = next.Client, key
+	}
+	requestConfig.Store(next)
+	if prev.Client != nil && prev.Client != next.Client {
+		if tr, ok := prev.Client.Transport.(*http.Transport); ok {
+			tr.CloseIdleConnections()
+		}
 	}
 }
 
@@ -111,6 +122,40 @@ func httpKeyOf(s model.AppSettings) httpKey {
 		maxRedirects:    s.MaxRedirects,
 		proxy:           strings.TrimSpace(s.Proxy),
 	}
+}
+
+func ParseProxy(raw string) (*url.URL, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	label := "invalid proxy " + strconv.Quote(raw)
+	full := raw
+	if !strings.Contains(full, "://") {
+		full = "http://" + full
+	}
+	u, err := url.Parse(full)
+	if err != nil {
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
+		return nil, errs.Wrap(label, err)
+	}
+	switch u.Scheme {
+	case "http", "https", "socks5", "socks5h":
+	default:
+		return nil, errs.New(label+": unsupported scheme "+strconv.Quote(u.Scheme), nil)
+	}
+	if u.Hostname() == "" {
+		return nil, errs.New(label+": missing host", nil)
+	}
+	if port := u.Port(); port != "" {
+		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+			return nil, errs.New(label+": port out of range", nil)
+		}
+	}
+	return u, nil
 }
 
 func buildHTTPClient(s model.AppSettings) *http.Client {
@@ -152,13 +197,10 @@ func buildHTTPClient(s model.AppSettings) *http.Client {
 		tr.TLSHandshakeTimeout = time.Duration(s.TLSHandshakeTimeoutSec) * time.Second
 	}
 	tr.IdleConnTimeout = time.Duration(s.IdleConnTimeoutSec) * time.Second
-	if raw := strings.TrimSpace(s.Proxy); raw != "" {
-		if !strings.Contains(raw, "://") {
-			raw = "http://" + raw
-		}
-		if u, err := url.Parse(raw); err == nil && u.Host != "" {
-			tr.Proxy = http.ProxyURL(u)
-		}
+	if u, err := ParseProxy(s.Proxy); err != nil {
+		tr.Proxy = func(*http.Request) (*url.URL, error) { return nil, err }
+	} else if u != nil {
+		tr.Proxy = http.ProxyURL(u)
 	}
 	c := &http.Client{Transport: tr}
 	if s.RequestTimeoutSec > 0 {
@@ -183,7 +225,7 @@ func buildHTTPClient(s model.AppSettings) *http.Client {
 		maxR := s.MaxRedirects
 		c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 			if len(via) >= maxR {
-				return fmt.Errorf("stopped after %d redirects", maxR)
+				return errors.New("stopped after " + strconv.Itoa(maxR) + " redirects")
 			}
 			return nil
 		}

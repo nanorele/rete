@@ -1,16 +1,16 @@
 package settings
 
 import (
-	"fmt"
 	"image"
 	"image/color"
+	"strconv"
+	"strings"
+
 	"rete/internal/model"
 	"rete/internal/persist"
 	"rete/internal/ui/colorpicker"
 	"rete/internal/ui/theme"
 	"rete/internal/ui/widgets"
-	"strconv"
-	"strings"
 
 	"github.com/nanorele/gio/font"
 	"github.com/nanorele/gio/gesture"
@@ -124,6 +124,8 @@ type Editor struct {
 	SendConnClose        widget.Bool
 	UserAgentEditor      widget.Editor
 	ProxyEditor          widget.Editor
+	proxyChecked         string
+	proxyCheckedProblem  string
 	DefaultHdrEdit       widget.Editor
 	DefaultMethodBtn     []widget.Clickable
 	AcceptEncodingBtn    []widget.Clickable
@@ -282,6 +284,20 @@ func textToHeaders(s string) []model.DefaultHeader {
 		out = append(out, model.DefaultHeader{Key: k, Value: v})
 	}
 	return out
+}
+
+const proxyHint = "Send all requests through this proxy. Format: http://host:port or http://user:pass@host:port (http, https, socks5). Leave empty to use the proxy from the HTTP_PROXY, HTTPS_PROXY and NO_PROXY environment variables, if they are set."
+
+func (e *Editor) proxyProblem() string {
+	text := e.ProxyEditor.Text()
+	if text == e.proxyChecked {
+		return e.proxyCheckedProblem
+	}
+	e.proxyChecked, e.proxyCheckedProblem = text, ""
+	if _, err := ParseProxy(text); err != nil {
+		e.proxyCheckedProblem = strings.ToUpper(err.Error()[:1]) + err.Error()[1:]
+	}
+	return e.proxyCheckedProblem
 }
 
 func (e *Editor) Apply(host *Host) {
@@ -941,7 +957,7 @@ func (e *Editor) Update(gtx layout.Context, host *Host) bool {
 		e.Draft.BodyTextSize = v
 		changed = true
 	}
-	if v, ok := floatStepperUpdate(gtx, &e.UIScaleEditor, e.Draft.UIScale, 0.75, 2.0, "%.2f", 1.0); ok {
+	if v, ok := floatStepperUpdate(gtx, &e.UIScaleEditor, e.Draft.UIScale, 0.75, 2.0, 2, 1.0); ok {
 		e.Draft.UIScale = v
 		changed = true
 	}
@@ -949,7 +965,7 @@ func (e *Editor) Update(gtx layout.Context, host *Host) bool {
 		e.Draft.ResponseBodyPadding = v
 		changed = true
 	}
-	if v, ok := floatStepperUpdate(gtx, &e.SplitRatioEditor, e.Draft.DefaultSplitRatio, 0.2, 0.8, "%.0f", 100); ok {
+	if v, ok := floatStepperUpdate(gtx, &e.SplitRatioEditor, e.Draft.DefaultSplitRatio, 0.2, 0.8, 0, 100); ok {
 		e.Draft.DefaultSplitRatio = v
 		changed = true
 	}
@@ -1582,7 +1598,7 @@ func (e *Editor) sectionsAppearance(host *Host) []layout.Widget {
 	tabHint := "Hide the row of request tabs above the editor. " + defaultShownHidden(def.HideTabBar)
 	sideHint := "Hide the collections/environments sidebar. " + defaultShownHidden(def.HideSidebar)
 	limitRowsHint := "Cap the request tab strip to a fixed number of rows for the current window size, hiding the top rows behind a […] button. " + defaultOnOff(def.LimitTabRows)
-	maxRowsHint := fmt.Sprintf("Maximum number of tab rows shown when limiting is on. Default: %d.", def.MaxTabRows)
+	maxRowsHint := "Maximum number of tab rows shown when limiting is on. Default: " + strconv.Itoa(def.MaxTabRows) + "."
 	compactMenusHint := "Drop the empty space above the first and below the last item in context menus and dropdowns. " + defaultOnOff(def.CompactMenus)
 	restoreHint := "Reopen previously open tabs when the app starts. " + defaultOnOff(def.RestoreTabsOnStartup)
 	selectEnvHint := "Opening an environment for editing also makes it the active environment. " + defaultOnOff(def.SelectEnvOnEdit)
@@ -1646,7 +1662,7 @@ func (e *Editor) sectionsAppearance(host *Host) []layout.Widget {
 		spacerH(20),
 		settingsSectionTitle(host.Theme, "Color theme"),
 		spacerH(4),
-		settingsHint(host.Theme, fmt.Sprintf("VS Code–inspired themes. Default: %s.", defName)),
+		settingsHint(host.Theme, "VS Code–inspired themes. Default: "+defName+"."),
 		spacerH(8),
 		func(gtx layout.Context) layout.Dimensions {
 			return themeGrid(host.Theme, e, gtx)
@@ -1876,49 +1892,49 @@ func (e *Editor) sectionsSizes(host *Host) []layout.Widget {
 	return []layout.Widget{
 		settingsSectionTitle(host.Theme, "UI text size"),
 		spacerH(4),
-		settingsHint(host.Theme, fmt.Sprintf("Scales all UI text. Default: %d pt.", def.UITextSize)),
+		settingsHint(host.Theme, "Scales all UI text. Default: "+strconv.Itoa(def.UITextSize)+" pt."),
 		spacerH(8),
 		stepperEditableRow(host.Theme, &e.UISizeDec, &e.UISizeInc, &e.UISizeEditor, "pt", e.Draft.UITextSize > 10, e.Draft.UITextSize < 28),
 		spacerH(20),
 		settingsSectionTitle(host.Theme, "Body text size"),
 		spacerH(4),
-		settingsHint(host.Theme, fmt.Sprintf("Size of the request and response body editors. Default: %d pt.", def.BodyTextSize)),
+		settingsHint(host.Theme, "Size of the request and response body editors. Default: "+strconv.Itoa(def.BodyTextSize)+" pt."),
 		spacerH(8),
 		stepperEditableRow(host.Theme, &e.BodySizeDec, &e.BodySizeInc, &e.BodySizeEditor, "pt", e.Draft.BodyTextSize > 10, e.Draft.BodyTextSize < 28),
 		spacerH(20),
 		settingsSectionTitle(host.Theme, "UI scale"),
 		spacerH(4),
-		settingsHint(host.Theme, fmt.Sprintf("Overall size of layout spacing and controls. Default: %.2fx.", def.UIScale)),
+		settingsHint(host.Theme, "Overall size of layout spacing and controls. Default: "+strconv.FormatFloat(float64(def.UIScale), 'f', 2, 32)+"x."),
 		spacerH(8),
 		stepperEditableRow(host.Theme, &e.UIScaleDec, &e.UIScaleInc, &e.UIScaleEditor, "x", e.Draft.UIScale > 0.751, e.Draft.UIScale < 1.999),
 		spacerH(20),
 		settingsSectionTitle(host.Theme, "Response body padding"),
 		spacerH(4),
-		settingsHint(host.Theme, fmt.Sprintf("Inner padding around the response body text. Same for wrap and no-wrap modes. Default: %d px.", def.ResponseBodyPadding)),
+		settingsHint(host.Theme, "Inner padding around the response body text. Same for wrap and no-wrap modes. Default: "+strconv.Itoa(def.ResponseBodyPadding)+" px."),
 		spacerH(8),
 		stepperEditableRow(host.Theme, &e.BodyPaddingDec, &e.BodyPaddingInc, &e.BodyPaddingEditor, "px", e.Draft.ResponseBodyPadding > 0, e.Draft.ResponseBodyPadding < 32),
 		spacerH(20),
 		settingsSectionTitle(host.Theme, "Default request/response split"),
 		spacerH(4),
-		settingsHint(host.Theme, fmt.Sprintf("Initial width ratio of the request pane in new tabs. Default: %.0f%%.", def.DefaultSplitRatio*100)),
+		settingsHint(host.Theme, "Initial width ratio of the request pane in new tabs. Default: "+strconv.FormatFloat(float64(def.DefaultSplitRatio*100), 'f', 0, 32)+"%."),
 		spacerH(8),
 		stepperEditableRow(host.Theme, &e.SplitRatioDec, &e.SplitRatioInc, &e.SplitRatioEditor, "%", e.Draft.DefaultSplitRatio > 0.201, e.Draft.DefaultSplitRatio < 0.799),
 		spacerH(20),
 		settingsSectionTitle(host.Theme, "Adaptive stack breakpoint"),
 		spacerH(4),
-		settingsHint(host.Theme, fmt.Sprintf("Stack request and response panes vertically when the tab content area is narrower than this width. Set to 0 to always keep them side-by-side. Default: %d dp.", def.StackBreakpointDp)),
+		settingsHint(host.Theme, "Stack request and response panes vertically when the tab content area is narrower than this width. Set to 0 to always keep them side-by-side. Default: "+strconv.Itoa(def.StackBreakpointDp)+" dp."),
 		spacerH(8),
 		stepperEditableRow(host.Theme, &e.StackBpDec, &e.StackBpInc, &e.StackBpEditor, "dp", e.Draft.StackBreakpointDp > 0, e.Draft.StackBreakpointDp < 2000),
 		spacerH(20),
 		settingsSectionTitle(host.Theme, "Default sidebar width"),
 		spacerH(4),
-		settingsHint(host.Theme, fmt.Sprintf("Initial width of the collections/environments sidebar on first launch. Existing windows keep their dragged width. Default: %d px.", def.DefaultSidebarWidthPx)),
+		settingsHint(host.Theme, "Initial width of the collections/environments sidebar on first launch. Existing windows keep their dragged width. Default: "+strconv.Itoa(def.DefaultSidebarWidthPx)+" px."),
 		spacerH(8),
 		stepperEditableRow(host.Theme, &e.SidebarWidthDec, &e.SidebarWidthInc, &e.SidebarWidthEditor, "px", e.Draft.DefaultSidebarWidthPx > 160, e.Draft.DefaultSidebarWidthPx < 1000),
 		spacerH(20),
 		settingsSectionTitle(host.Theme, "Sticky headers"),
 		spacerH(4),
-		settingsHint(host.Theme, fmt.Sprintf("Maximum number of pinned sticky-scroll header lines in the collections tree. Default: %d.", def.StickyMaxLines)),
+		settingsHint(host.Theme, "Maximum number of pinned sticky-scroll header lines in the collections tree. Default: "+strconv.Itoa(def.StickyMaxLines)+"."),
 		spacerH(8),
 		stepperEditableRow(host.Theme, &e.StickyMaxDec, &e.StickyMaxInc, &e.StickyMaxEditor, "", e.Draft.StickyMaxLines > 1, e.Draft.StickyMaxLines < 12),
 	}
@@ -1963,7 +1979,7 @@ func (e *Editor) sectionsHTTP(host *Host) []layout.Widget {
 
 		settingsSectionTitle(host.Theme, "Default request method"),
 		spacerH(4),
-		settingsHint(host.Theme, fmt.Sprintf("Method assigned to newly created tabs. Default: %s.", def.DefaultMethod)),
+		settingsHint(host.Theme, "Method assigned to newly created tabs. Default: "+def.DefaultMethod+"."),
 		spacerH(8),
 		func(gtx layout.Context) layout.Dimensions {
 			return methodGrid(host.Theme, e, gtx)
@@ -1972,7 +1988,7 @@ func (e *Editor) sectionsHTTP(host *Host) []layout.Widget {
 
 		settingsSectionTitle(host.Theme, "Default User-Agent"),
 		spacerH(4),
-		settingsHint(host.Theme, fmt.Sprintf("Sent on every request unless overridden by a per-request header. Default: %s.", def.UserAgent)),
+		settingsHint(host.Theme, "Sent on every request unless overridden by a per-request header. Default: "+def.UserAgent+"."),
 		spacerH(8),
 		func(gtx layout.Context) layout.Dimensions {
 			return widgets.TextField(gtx, host.Theme, &e.UserAgentEditor, "User-Agent", true, nil, 0, unit.Sp(13))
@@ -1986,7 +2002,7 @@ func (e *Editor) sectionsHTTP(host *Host) []layout.Widget {
 			return settingsSwitchRow(host.Theme, "Follow redirects", redirectHint, sw)(gtx)
 		},
 		spacerH(12),
-		settingsHint(host.Theme, fmt.Sprintf("Maximum redirect chain length. 0 = built-in limit of 10. Default: %d.", def.MaxRedirects)),
+		settingsHint(host.Theme, "Maximum redirect chain length. 0 = built-in limit of 10. Default: "+strconv.Itoa(def.MaxRedirects)+"."),
 		spacerH(8),
 		stepperEditableRow(host.Theme, &e.MaxRedirectsDec, &e.MaxRedirectsInc, &e.MaxRedirectsEditor, "", e.Draft.MaxRedirects > 0, e.Draft.MaxRedirects < 50),
 		spacerH(20),
@@ -2021,14 +2037,14 @@ func (e *Editor) sectionsHTTP(host *Host) []layout.Widget {
 			return settingsSwitchRow(host.Theme, "Cookie jar", cookieHint, sw)(gtx)
 		},
 		spacerH(12),
-		settingsHint(host.Theme, fmt.Sprintf("Maximum concurrent connections per host. 0 = unlimited. Default: %d.", def.MaxConnsPerHost)),
+		settingsHint(host.Theme, "Maximum concurrent connections per host. 0 = unlimited. Default: "+strconv.Itoa(def.MaxConnsPerHost)+"."),
 		spacerH(8),
 		stepperEditableRow(host.Theme, &e.MaxConnsDec, &e.MaxConnsInc, &e.MaxConnsEditor, "", e.Draft.MaxConnsPerHost > 0, e.Draft.MaxConnsPerHost < 10000),
 		spacerH(20),
 
 		settingsSectionTitle(host.Theme, "Default Accept-Encoding"),
 		spacerH(4),
-		settingsHint(host.Theme, fmt.Sprintf("Sent on every request unless overridden by a per-request header. \"off\" omits the header (Go will then add gzip automatically and transparently decode it). Default: %q.", def.DefaultAcceptEncoding)),
+		settingsHint(host.Theme, "Sent on every request unless overridden by a per-request header. \"off\" omits the header (Go will then add gzip automatically and transparently decode it). Default: "+strconv.Quote(def.DefaultAcceptEncoding)+"."),
 		spacerH(8),
 		func(gtx layout.Context) layout.Dimensions {
 			return acceptEncodingGrid(host.Theme, e, gtx)
@@ -2037,11 +2053,22 @@ func (e *Editor) sectionsHTTP(host *Host) []layout.Widget {
 
 		settingsSectionTitle(host.Theme, "HTTP proxy"),
 		spacerH(4),
-		settingsHint(host.Theme, "Send all requests through this proxy. Format: http://host:port or http://user:pass@host:port. Leave empty to disable."),
+		settingsHint(host.Theme, proxyHint),
 		spacerH(8),
 		func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints.Max.X = gtx.Dp(unit.Dp(360))
 			return widgets.TextField(gtx, host.Theme, &e.ProxyEditor, "http://proxy.local:8080", true, nil, 0, unit.Sp(13))
+		},
+		func(gtx layout.Context) layout.Dimensions {
+			problem := e.proxyProblem()
+			if problem == "" {
+				return layout.Dimensions{}
+			}
+			return layout.Inset{Top: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				lbl := material.Label(host.Theme, unit.Sp(11), problem+". Requests fail until it is fixed.")
+				lbl.Color = theme.DangerText
+				return lbl.Layout(gtx)
+			})
 		},
 		spacerH(20),
 
@@ -2069,21 +2096,21 @@ func (e *Editor) sectionsAdvanced(host *Host) []layout.Widget {
 	return []layout.Widget{
 		settingsSectionTitle(host.Theme, "JSON indent"),
 		spacerH(4),
-		settingsHint(host.Theme, fmt.Sprintf("Spaces per level in the JSON pretty-printer. 0 = minified. Default: %d.", def.JSONIndentSpaces)),
+		settingsHint(host.Theme, "Spaces per level in the JSON pretty-printer. 0 = minified. Default: "+strconv.Itoa(def.JSONIndentSpaces)+"."),
 		spacerH(8),
 		stepperEditableRow(host.Theme, &e.JSONIndentDec, &e.JSONIndentInc, &e.JSONIndentEditor, "", e.Draft.JSONIndentSpaces > 0, e.Draft.JSONIndentSpaces < 8),
 		spacerH(20),
 
 		settingsSectionTitle(host.Theme, "Response preview cap"),
 		spacerH(4),
-		settingsHint(host.Theme, fmt.Sprintf("Maximum response size loaded into the preview editor before 'Load more' is required. Default: %d MB.", def.PreviewMaxMB)),
+		settingsHint(host.Theme, "Maximum response size loaded into the preview editor before 'Load more' is required. Default: "+strconv.Itoa(def.PreviewMaxMB)+" MB."),
 		spacerH(8),
 		stepperEditableRow(host.Theme, &e.PreviewMaxDec, &e.PreviewMaxInc, &e.PreviewMaxEditor, "MB", e.Draft.PreviewMaxMB > 1, e.Draft.PreviewMaxMB < 500),
 		spacerH(20),
 
 		settingsSectionTitle(host.Theme, "Syntax highlighting cap"),
 		spacerH(4),
-		settingsHint(host.Theme, fmt.Sprintf("Maximum response size that still gets syntax highlighting. Larger bodies render as plain text to stay responsive. Default: %d MB.", def.SyntaxHighlightMaxMB)),
+		settingsHint(host.Theme, "Maximum response size that still gets syntax highlighting. Larger bodies render as plain text to stay responsive. Default: "+strconv.Itoa(def.SyntaxHighlightMaxMB)+" MB."),
 		spacerH(8),
 		stepperEditableRow(host.Theme, &e.SyntaxHLMaxDec, &e.SyntaxHLMaxInc, &e.SyntaxHLMaxEditor, "MB", e.Draft.SyntaxHighlightMaxMB > 1, e.Draft.SyntaxHighlightMaxMB < 500),
 		spacerH(20),
@@ -2161,7 +2188,7 @@ func defaultTimeout(secs int, zeroMeaning string) string {
 	if secs == 0 {
 		return "Default: " + zeroMeaning + "."
 	}
-	return fmt.Sprintf("Default: %d s.", secs)
+	return "Default: " + strconv.Itoa(secs) + " s."
 }
 
 func settingsSectionTitle(th *material.Theme, text string) layout.Widget {
@@ -2258,7 +2285,7 @@ func intStepperUpdate(gtx layout.Context, ed *widget.Editor, current, lo, hi int
 	return current, false
 }
 
-func floatStepperUpdate(gtx layout.Context, ed *widget.Editor, current, lo, hi float32, format string, multiplier float32) (float32, bool) {
+func floatStepperUpdate(gtx layout.Context, ed *widget.Editor, current, lo, hi float32, prec int, multiplier float32) (float32, bool) {
 	if !ed.SingleLine {
 		ed.SingleLine = true
 		ed.Submit = true
@@ -2277,12 +2304,12 @@ func floatStepperUpdate(gtx layout.Context, ed *widget.Editor, current, lo, hi f
 			if fv > hi {
 				fv = hi
 			}
-			ed.SetText(fmt.Sprintf(format, fv*multiplier))
+			ed.SetText(strconv.FormatFloat(float64(fv*multiplier), 'f', prec, 32))
 			if fv != current {
 				return fv, true
 			}
 		} else {
-			ed.SetText(fmt.Sprintf(format, displayed))
+			ed.SetText(strconv.FormatFloat(float64(displayed), 'f', prec, 32))
 		}
 		return current, false
 	}
@@ -2295,7 +2322,7 @@ func floatStepperUpdate(gtx layout.Context, ed *widget.Editor, current, lo, hi f
 		}
 	}
 	if !focused {
-		txt := fmt.Sprintf(format, displayed)
+		txt := strconv.FormatFloat(float64(displayed), 'f', prec, 32)
 		if ed.Text() != txt {
 			ed.SetText(txt)
 		}

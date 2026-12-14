@@ -4,22 +4,11 @@ import (
 	"strconv"
 	"strings"
 
-	"rete/internal/har"
+	"rete/pkg/har"
 
 	"github.com/nanorele/gio/layout"
 )
 
-// SyncLive binds the section to a document that the caller owns and keeps
-// appending to, such as a request journal being recorded. It is called after
-// every change to doc.Entries:
-//
-//   - reset tells that the entries were rebuilt. shift is then the number of
-//     entries dropped from the front, or negative when old and new indices are
-//     unrelated; the selection follows the shift or is cleared.
-//   - changed lists the indices of existing entries whose content moved on.
-//
-// Entries past the previously seen length count as appended. Selection,
-// scroll position and the inspector survive appends and unrelated updates.
 func (st *Section) SyncLive(doc *har.HAR, reset bool, shift int, changed []int) {
 	st.Ensure()
 	if doc == nil {
@@ -63,7 +52,6 @@ func (st *Section) SyncLive(doc *har.HAR, reset bool, shift int, changed []int) 
 		return
 	}
 	if len(st.rowCache) < len(doc.Entries) {
-		// A list showing its last row keeps following the newest request.
 		st.followEnd = !st.ReqList.Position.BeforeEnd
 		st.visValid = false
 	}
@@ -92,8 +80,6 @@ func (st *Section) SyncLive(doc *har.HAR, reset bool, shift int, changed []int) 
 	}
 }
 
-// SetFilter narrows the request list to entries whose method, status or URL
-// contains text, ignoring case. An empty text shows everything.
 func (st *Section) SetFilter(text string) {
 	text = strings.ToLower(strings.TrimSpace(text))
 	if text == st.filter {
@@ -104,10 +90,8 @@ func (st *Section) SetFilter(text string) {
 	st.ReqList.Position = layout.Position{}
 }
 
-// Filter returns the active request filter.
 func (st *Section) Filter() string { return st.filter }
 
-// VisibleCount is the number of requests the list currently shows.
 func (st *Section) VisibleCount() int { return len(st.visibleIndices()) }
 
 func entryMatches(e *har.Entry, lowerNeedle string) bool {
@@ -120,8 +104,6 @@ func entryMatches(e *har.Entry, lowerNeedle string) bool {
 	return containsFold(e.Response.Content.MimeType, lowerNeedle)
 }
 
-// containsFold reports whether s contains lowerNeedle, which must already be
-// lower case, without allocating for ASCII haystacks.
 func containsFold(s, lowerNeedle string) bool {
 	n := len(lowerNeedle)
 	if n == 0 {
@@ -158,9 +140,6 @@ func lowerASCII(c byte) byte {
 	return c
 }
 
-// LayoutLive draws the request table and the inspector of a live document,
-// without the import toolbar of the HAR viewer. empty is shown while nothing
-// has been recorded yet.
 func (st *Section) LayoutLive(gtx layout.Context, host *Host, empty string) layout.Dimensions {
 	st.host = host
 	st.Ensure()
@@ -185,8 +164,6 @@ func (st *Section) LayoutLive(gtx layout.Context, host *Host, empty string) layo
 	return st.requestsView(gtx)
 }
 
-// HandleLiveSearchShortcut toggles the body search of the inspector for a
-// live document.
 func (st *Section) HandleLiveSearchShortcut(gtx layout.Context) {
 	if st.Doc == nil || st.ReqViewer == nil {
 		return

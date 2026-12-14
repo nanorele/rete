@@ -7,13 +7,14 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
+
+	"rete/pkg/errs"
 )
 
 const (
@@ -115,7 +116,7 @@ func runPrivileged(script string, args ...string) error {
 	if msg == "" {
 		return err
 	}
-	return fmt.Errorf("%w: %s", err, msg)
+	return errs.New(err.Error()+": "+msg, err)
 }
 
 func InstallTrust(certPath string) error {
@@ -136,7 +137,7 @@ func InstallTrust(certPath string) error {
 	return nil
 }
 
-func UninstallTrust() error {
+func UninstallTrust(_ *CA) error {
 	var targets []string
 	var tools []string
 	for _, st := range anchorStores {

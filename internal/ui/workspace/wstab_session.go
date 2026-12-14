@@ -13,8 +13,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"rete/internal/ws"
-	"rete/internal/wsproto"
+	"rete/pkg/ws"
+	"rete/pkg/wsproto"
 
 	"github.com/nanorele/gio/app"
 )
@@ -125,6 +125,7 @@ func (t *RequestTab) WSConnect(ctx context.Context, tlsCfg *tls.Config, env map[
 	dialCtx, cancel := context.WithCancel(ctx)
 	s.sessionMu.Lock()
 	s.cancel = cancel
+	s.cancelSession = session
 	s.sessionMu.Unlock()
 
 	handshakeHeaders := t.wsHandshakeHeaders(env, extraHeaders)
@@ -142,6 +143,7 @@ func (t *RequestTab) WSConnect(ctx context.Context, tlsCfg *tls.Config, env map[
 	s.msgpackLive.Store(s.UseMsgpackProto)
 
 	go func() {
+		defer s.releaseCancel(session, cancel)
 		opts := ws.DialOptions{
 			TLSConfig:    tlsCfg,
 			Subprotocols: subprotocols,
@@ -187,6 +189,15 @@ func (t *RequestTab) WSConnect(ctx context.Context, tlsCfg *tls.Config, env map[
 		}
 		s.readLoop(dialCtx, session)
 	}()
+}
+
+func (s *WSSession) releaseCancel(session int, cancel context.CancelFunc) {
+	cancel()
+	s.sessionMu.Lock()
+	if s.cancelSession == session {
+		s.cancel = nil
+	}
+	s.sessionMu.Unlock()
 }
 
 func defaultOrigin(rawURL string) string {

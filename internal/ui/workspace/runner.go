@@ -5,12 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"image"
 	"image/color"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -22,7 +23,7 @@ import (
 	"rete/internal/ui/settings"
 	"rete/internal/ui/theme"
 	"rete/internal/ui/widgets"
-	"rete/internal/utils"
+	"rete/pkg/textutil"
 
 	"github.com/nanorele/gio/app"
 	"github.com/nanorele/gio/font"
@@ -156,14 +157,14 @@ func (t *RequestTab) runnerStatusText() string {
 	snap := r.snapshot()
 	if r.running.Load() {
 		if r.plannedN > 0 {
-			return fmt.Sprintf("Multiple · running %d/%d", snap.completed, r.plannedN)
+			return "Multiple · running " + strconv.FormatInt(snap.completed, 10) + "/" + strconv.Itoa(r.plannedN)
 		}
-		return fmt.Sprintf("Multiple · running · %d done", snap.completed)
+		return "Multiple · running · " + strconv.FormatInt(snap.completed, 10) + " done"
 	}
 	if r.endedAtStopped() {
-		return fmt.Sprintf("Multiple · stopped at %d", snap.completed)
+		return "Multiple · stopped at " + strconv.FormatInt(snap.completed, 10)
 	}
-	return fmt.Sprintf("Multiple · finished %d in %s", snap.completed, snap.elapsed.Round(time.Millisecond))
+	return "Multiple · finished " + strconv.FormatInt(snap.completed, 10) + " in " + snap.elapsed.Round(time.Millisecond).String()
 }
 
 func runToggleSized(gtx layout.Context, th *material.Theme, clk *widget.Clickable, label string, on bool) layout.Dimensions {
@@ -250,21 +251,78 @@ func splitValues(s string) []string {
 }
 
 type runSpec struct {
-	method       string
-	urlTmpl      string
-	headers      [][2]string
-	useTmplBody  bool
-	bodyTmpl     string
-	rawOpts      rawBodyOpts
-	bodyBytes    []byte
-	explicitCT   string
-	authHeader   string
-	cookieHeader string
-	pending      io.Reader
-	noAgent      bool
+	method      string
+	urlTmpl     string
+	headers     [][2]string
+	useTmplBody bool
+	bodyTmpl    string
+	rawOpts     rawBodyOpts
+	bodyBytes   []byte
+	explicitCT  string
+	auth        authSnapshot
+	cookies     [][2]string
+	gql         *gqlSnapshot
+	urlEncoded  [][2]string
+	hasURLEnc   bool
+	form        []formPartSnap
+	hasForm     bool
+	boundary    string
+	pending     io.Reader
+	noAgent     bool
+}
+
+type bodySegments struct {
+	segs [][]byte
+	cur  []byte
+}
+
+func (b *bodySegments) Write(p []byte) (int, error) {
+	b.cur = append(b.cur, p...)
+	return len(p), nil
+}
+
+func (b *bodySegments) flush() {
+	if len(b.cur) > 0 {
+		b.segs = append(b.segs, b.cur)
+		b.cur = nil
+	}
+}
+
+func (b *bodySegments) splice(p []byte) {
+	b.flush()
+	if len(p) > 0 {
+		b.segs = append(b.segs, p)
+	}
+}
+
+func (b *bodySegments) size() int64 {
+	var n int64
+	for _, s := range b.segs {
+		n += int64(len(s))
+	}
+	return n
+}
+
+func (b *bodySegments) reader() io.Reader {
+	rs := make([]io.Reader, len(b.segs))
+	for i, s := range b.segs {
+		rs[i] = bytes.NewReader(s)
+	}
+	return io.MultiReader(rs...)
 }
 
 func (s *runSpec) loadBody() error {
+	for i := range s.form {
+		p := &s.form[i]
+		if p.kind != model.FormPartFile || p.filePath == "" {
+			continue
+		}
+		data, err := os.ReadFile(p.filePath)
+		if err != nil {
+			return err
+		}
+		p.data = data
+	}
 	if s.pending == nil {
 		return nil
 	}
@@ -281,34 +339,61 @@ func (s *runSpec) loadBody() error {
 	return nil
 }
 
+func (s *runSpec) formBody(env map[string]string) (*bodySegments, error) {
+	segs := &bodySegments{}
+	mw := multipart.NewWriter(segs)
+	if err := mw.SetBoundary(s.boundary); err != nil {
+		return nil, err
+	}
+	for i := range s.form {
+		p := &s.form[i]
+		key := strings.TrimSpace(processTemplate(p.key, env))
+		if key == "" {
+			continue
+		}
+		if p.kind == model.FormPartFile {
+			if p.filePath == "" {
+				continue
+			}
+			if _, err := mw.CreateFormFile(key, filepath.Base(p.filePath)); err != nil {
+				return nil, err
+			}
+			segs.splice(p.data)
+			continue
+		}
+		if err := writeFormField(mw, key, processTemplate(p.value, env), p.contentType); err != nil {
+			return nil, err
+		}
+	}
+	if err := mw.Close(); err != nil {
+		return nil, err
+	}
+	segs.flush()
+	return segs, nil
+}
+
 func (t *RequestTab) buildRunSpec(ctx context.Context, env map[string]string) (*runSpec, error) {
 	t.UpdateSystemHeaders()
 	s := &runSpec{method: t.httpMethod()}
 	urlRaw := strings.ReplaceAll(t.URLInput.Text(), "\n", "")
 	urlRaw = strings.ReplaceAll(urlRaw, "\t", "")
-	s.urlTmpl = strings.TrimSpace(utils.SanitizeText(urlRaw))
+	s.urlTmpl = strings.TrimSpace(textutil.SanitizeText(urlRaw))
 	for _, h := range t.Headers {
 		if strings.TrimSpace(h.Key.Text()) == "" {
 			continue
 		}
 		s.headers = append(s.headers, [2]string{h.Key.Text(), h.Value.Text()})
 	}
-	s.authHeader = t.authHeaderValue(env)
-	s.cookieHeader = t.cookieHeaderValue(env)
+	s.auth = t.authSnapshot()
+	s.cookies = t.cookieSnapshot()
 	s.noAgent = t.suppressedAuto["user-agent"]
 	if t.Method == MethodGraphQL {
-		reader, ct, err := t.buildBody(ctx, env)
-		if err != nil {
+		g := t.gqlSnapshot()
+		if _, err := g.payload(env); err != nil {
 			return nil, err
 		}
-		if reader != nil {
-			b, err := io.ReadAll(reader)
-			if err != nil {
-				return nil, err
-			}
-			s.bodyBytes = b
-		}
-		s.explicitCT = t.forcedContentType(ct)
+		s.gql = &g
+		s.explicitCT = t.forcedContentType("application/json")
 		return s, nil
 	}
 	switch t.BodyType {
@@ -317,20 +402,22 @@ func (t *RequestTab) buildRunSpec(ctx context.Context, env map[string]string) (*
 		s.useTmplBody = true
 		s.bodyTmpl = t.ReqEditor.Text()
 		s.rawOpts = currentRawBodyOpts()
+	case model.BodyURLEncoded:
+		s.urlEncoded = t.urlEncodedSnapshot()
+		s.hasURLEnc = true
+		s.explicitCT = t.forcedContentType("application/x-www-form-urlencoded")
+	case model.BodyFormData:
+		s.form = t.formSnapshot()
+		s.hasForm = true
+		mw := multipart.NewWriter(io.Discard)
+		s.boundary = mw.Boundary()
+		s.explicitCT = t.forcedContentType(mw.FormDataContentType())
 	default:
 		reader, ct, err := t.buildBody(ctx, env)
 		if err != nil {
 			return nil, err
 		}
-		if t.BodyType == model.BodyFormData || t.BodyType == model.BodyBinary {
-			s.pending = reader
-		} else if reader != nil {
-			b, err := io.ReadAll(reader)
-			if err != nil {
-				return nil, err
-			}
-			s.bodyBytes = b
-		}
+		s.pending = reader
 		s.explicitCT = t.forcedContentType(ct)
 	}
 	return s, nil
@@ -345,11 +432,27 @@ func (s *runSpec) newRequest(ctx context.Context, env map[string]string) (*http.
 	raw = strings.ReplaceAll(raw, " ", "%20")
 
 	var body io.Reader
-	if s.useTmplBody {
+	var segs *bodySegments
+	switch {
+	case s.useTmplBody:
 		if rendered := renderRawBody(s.bodyTmpl, env, s.rawOpts); rendered != "" {
 			body = strings.NewReader(rendered)
 		}
-	} else if s.bodyBytes != nil {
+	case s.gql != nil:
+		b, err := s.gql.payload(env)
+		if err != nil {
+			return nil, err
+		}
+		body = bytes.NewReader(b)
+	case s.hasURLEnc:
+		body = strings.NewReader(urlEncodedBody(s.urlEncoded, env))
+	case s.hasForm:
+		var err error
+		if segs, err = s.formBody(env); err != nil {
+			return nil, err
+		}
+		body = segs.reader()
+	case s.bodyBytes != nil:
 		body = bytes.NewReader(s.bodyBytes)
 	}
 
@@ -357,26 +460,24 @@ func (s *runSpec) newRequest(ctx context.Context, env map[string]string) (*http.
 	if err != nil {
 		return nil, err
 	}
+	if segs != nil {
+		req.ContentLength = segs.size()
+		req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(segs.reader()), nil }
+	}
 	for _, h := range s.headers {
 		k := strings.TrimSpace(processTemplate(h[0], env))
 		if k == "" {
 			continue
 		}
-		req.Header.Add(k, strings.TrimSpace(processTemplate(h[1], env)))
+		addRequestHeader(req, k, strings.TrimSpace(processTemplate(h[1], env)))
 	}
-	if s.authHeader != "" {
-		req.Header.Set("Authorization", s.authHeader)
+	if av := s.auth.headerValue(env); av != "" {
+		req.Header.Set("Authorization", av)
 	}
-	if s.cookieHeader != "" {
-		req.Header.Set("Cookie", s.cookieHeader)
+	if cv := cookieHeaderFrom(s.cookies, env); cv != "" {
+		req.Header.Set("Cookie", cv)
 	}
-	for _, dh := range settings.DefaultHeaders {
-		k := strings.TrimSpace(dh.Key)
-		if k == "" || req.Header.Get(k) != "" {
-			continue
-		}
-		req.Header.Set(k, processTemplate(dh.Value, env))
-	}
+	applyDefaultHeaders(req, env)
 	if s.explicitCT != "" {
 		req.Header.Set("Content-Type", s.explicitCT)
 	}
@@ -393,7 +494,7 @@ func runOnceSpec(ctx context.Context, s *runSpec, env map[string]string) (int, t
 	if err != nil {
 		return 0, time.Since(start), false
 	}
-	resp, err := settings.HTTPClient.Do(req)
+	resp, err := settings.Request().Client.Do(req)
 	if err != nil {
 		return 0, time.Since(start), false
 	}
@@ -480,7 +581,8 @@ func (t *RequestTab) StartRun(parent context.Context, win *app.Window, baseEnv m
 	if r.running.Load() {
 		return
 	}
-	spec, err := t.buildRunSpec(parent, baseEnv)
+	vars := r.snapshotVariables()
+	spec, err := t.buildRunSpec(parent, envForIteration(baseEnv, vars, 0))
 	if err != nil {
 		r.setErr(err.Error())
 		win.Invalidate()
@@ -494,8 +596,6 @@ func (t *RequestTab) StartRun(parent context.Context, win *app.Window, baseEnv m
 	iters := atoiDefault(r.IterEditor.Text(), 100, 1)
 	durSec := atoiDefault(r.DurEditor.Text(), 10, 1)
 	mode := r.Mode
-
-	vars := r.snapshotVariables()
 
 	r.resetCounters()
 	r.userStop.Store(false)
@@ -517,27 +617,34 @@ func (t *RequestTab) StartRun(parent context.Context, win *app.Window, baseEnv m
 	r.mu.Lock()
 	r.startedAt = time.Now()
 	r.endedAt = time.Time{}
-	r.mu.Unlock()
 	r.running.Store(true)
+	r.mu.Unlock()
+	finished := make(chan struct{})
 
 	go func() {
 		tk := time.NewTicker(100 * time.Millisecond)
 		defer tk.Stop()
-		for r.running.Load() {
-			<-tk.C
-			if t.onScreen() {
-				win.Invalidate()
+		for {
+			select {
+			case <-tk.C:
+				if t.onScreen() {
+					win.Invalidate()
+				}
+				continue
+			case <-finished:
 			}
+			break
 		}
 		win.Invalidate()
 	}()
 
 	go func() {
 		defer func() {
-			r.running.Store(false)
 			r.mu.Lock()
 			r.endedAt = time.Now()
+			r.running.Store(false)
 			r.mu.Unlock()
+			close(finished)
 			cancel()
 			win.Invalidate()
 		}()
@@ -772,6 +879,9 @@ type exampleBaseState struct {
 	status          string
 	respBody        string
 	respIsJSON      bool
+	respBinary      bool
+	suggestedFile   string
+	lastTimings     Timings
 	respFile        string
 	respSize        int64
 	respContentType string
@@ -789,7 +899,7 @@ func (t *RequestTab) applyFormParts(parts []model.ParsedFormPart) {
 			}
 		}
 		part := NewFormPart(fp.Key, fp.Value, fp.Kind, fp.FilePath, size)
-		part.Disabled = fp.Disabled
+		part.ApplyMeta(fp)
 		t.FormParts = append(t.FormParts, part)
 	}
 }
@@ -798,7 +908,7 @@ func (t *RequestTab) applyURLEncoded(parts []model.ParsedKV) {
 	t.URLEncoded = t.URLEncoded[:0]
 	for _, kv := range parts {
 		part := NewURLEncodedPart(kv.Key, kv.Value)
-		part.Disabled = kv.Disabled
+		part.ApplyMeta(kv)
 		t.URLEncoded = append(t.URLEncoded, part)
 	}
 }
@@ -814,6 +924,9 @@ func (t *RequestTab) captureBaseState() {
 		status:          t.Status,
 		respBody:        t.RespEditor.Text(),
 		respIsJSON:      t.respIsJSON,
+		respBinary:      t.respBinary,
+		suggestedFile:   t.SuggestedFile,
+		lastTimings:     t.LastTimings,
 		respFile:        t.respFile,
 		respSize:        t.respSize,
 		respContentType: t.respContentType,
@@ -826,20 +939,10 @@ func (t *RequestTab) captureBaseState() {
 		}
 	}
 	for _, p := range t.FormParts {
-		b.formParts = append(b.formParts, model.ParsedFormPart{
-			Key:      p.Key.Text(),
-			Value:    p.Value.Text(),
-			Kind:     p.Kind,
-			FilePath: p.FilePath,
-			Disabled: p.Disabled,
-		})
+		b.formParts = append(b.formParts, p.Model())
 	}
 	for _, p := range t.URLEncoded {
-		b.urlEncoded = append(b.urlEncoded, model.ParsedKV{
-			Key:      p.Key.Text(),
-			Value:    p.Value.Text(),
-			Disabled: p.Disabled,
-		})
+		b.urlEncoded = append(b.urlEncoded, p.Model())
 	}
 	b.binaryPath = t.BinaryFilePath
 	b.binaryFileSize = t.BinaryFileSize
@@ -864,10 +967,15 @@ func (t *RequestTab) restoreBaseState(th *material.Theme) {
 	t.BinaryFileSize = b.binaryFileSize
 	t.UpdateSystemHeaders()
 	t.Status = b.status
+	live := t.respFile
 	t.respFile = b.respFile
+	t.discardResponseFile(live)
 	t.respSize = b.respSize
 	t.respContentType = b.respContentType
 	t.respIsJSON = b.respIsJSON
+	t.respBinary = b.respBinary
+	t.SuggestedFile = b.suggestedFile
+	t.LastTimings = b.lastTimings
 	t.PreviewEnabled = b.previewEnabled
 	t.previewLoaded.Store(b.previewLoaded)
 	t.RespEditor.SetText(b.respBody)
@@ -921,21 +1029,37 @@ func (t *RequestTab) applyExample(th *material.Theme, i int) {
 
 func (t *RequestTab) dropRunningRequest() {
 	t.CancelRequest()
-	t.requestID.Add(1)
+	if prev, ok := t.advanceRequestID(); ok {
+		t.discardResponseFile(prev.respFile)
+	}
 	t.drainAppendChan()
 	select {
-	case prev := <-t.responseChan:
-		if prev.respFile != "" && prev.respFile != t.respFile {
-			_ = os.Remove(prev.respFile)
-		}
+	case <-t.previewChan:
 	default:
 	}
+	t.previewLoading.Store(false)
+	t.resetCopy()
 	t.isRequesting = false
+}
+
+func (t *RequestTab) discardResponseFile(path string) {
+	if path == "" || path == t.respFile {
+		return
+	}
+	if t.BaseState.valid && path == t.BaseState.respFile {
+		return
+	}
+	_ = os.Remove(path)
 }
 
 func (t *RequestTab) showExampleResponse(th *material.Theme, ex model.ParsedExample) {
 	t.dropRunningRequest()
+	live := t.respFile
 	t.respFile = ""
+	t.discardResponseFile(live)
+	t.respBinary = false
+	t.SuggestedFile = ""
+	t.LastTimings = Timings{}
 	t.respContentType = ""
 	t.respSize = int64(len(ex.RespBody))
 	t.previewLoaded.Store(int64(len(ex.RespBody)))
@@ -1570,8 +1694,8 @@ func RequestHeaderRows(req *model.ParsedRequest) []model.ParsedKV {
 				var k, v string
 				_ = json.Unmarshal(h["key"], &k)
 				_ = json.Unmarshal(h["value"], &v)
-				if k = strings.TrimSpace(utils.SanitizeText(k)); k != "" {
-					rows = append(rows, model.ParsedKV{Key: k, Value: strings.TrimSpace(utils.SanitizeText(v))})
+				if k = strings.TrimSpace(textutil.SanitizeText(k)); k != "" {
+					rows = append(rows, model.ParsedKV{Key: k, Value: strings.TrimSpace(textutil.SanitizeText(v))})
 				}
 			}
 			if len(rows) > 0 || len(req.Headers) == 0 {

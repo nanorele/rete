@@ -1,6 +1,16 @@
 package tabbar
 
 import (
+	"image"
+	"image/color"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"rete/internal/ui/theme"
+	"rete/internal/ui/workspace"
+
 	"github.com/nanorele/gio/f32"
 	"github.com/nanorele/gio/font/gofont"
 	"github.com/nanorele/gio/io/input"
@@ -10,10 +20,6 @@ import (
 	"github.com/nanorele/gio/text"
 	"github.com/nanorele/gio/unit"
 	"github.com/nanorele/gio/widget/material"
-	"image"
-	"rete/internal/ui/workspace"
-	"testing"
-	"time"
 )
 
 const insetLeftPx = 4
@@ -1338,9 +1344,6 @@ func TestOverflowMaxRows1_PlusButtonWithinFrame(t *testing.T) {
 	}
 	active := 0
 
-	// Measure natural tab width, then pick a width where the last (only visible)
-	// row packs 2 tabs plus the add button and sits just under capacity, so that
-	// prepending the overflow chevron would push the + button past the frame.
 	s.Layout(makeGtx(2000, 200), th, &tabs, &active, false, 0, nil, nil)
 	natW := s.widthCache[tabs[0]].width
 	maxWidth := 2*natW + 58
@@ -1378,4 +1381,49 @@ func TestLayout_WidthCacheFollowsTextScale(t *testing.T) {
 	if w2 := s.widthCache[tab].width; w2 <= w1 {
 		t.Fatalf("tab width must be re-measured when the UI text size changes: %d -> %d", w1, w2)
 	}
+}
+
+func TestTabColoursAreReadableOnEveryTheme(t *testing.T) {
+	t.Cleanup(func() { theme.Apply(theme.Dark) })
+	var fails []string
+	for _, def := range theme.Registry {
+		theme.Apply(theme.PaletteFor(def.ID, nil))
+		for _, st := range []struct {
+			name            string
+			active, hovered bool
+		}{{"inactive", false, false}, {"inactive hovered", false, true}, {"active", true, false}, {"active hovered", true, true}} {
+			bg, fg := tabColors(st.active, st.hovered)
+			if got := theme.ContrastRatio(fg, bg); got < theme.TextContrast {
+				fails = append(fails, padRight(def.ID, 20)+" "+st.name+" tab title "+strconv.FormatFloat(float64(got), 'f', 2, 32)+" < "+strconv.FormatFloat(float64(float32(theme.TextContrast)), 'f', 1, 32)+" ("+nrgbaText(fg)+" on "+nrgbaText(bg)+")")
+			}
+			if got := theme.ContrastRatio(fg, closeHoverFill()); got < theme.IconContrast {
+				fails = append(fails, padRight(def.ID, 20)+" "+st.name+" tab close icon on its hover fill "+strconv.FormatFloat(float64(got), 'f', 2, 32)+" < "+strconv.FormatFloat(float64(float32(theme.IconContrast)), 'f', 1, 32))
+			}
+			if st.active {
+				if got := theme.ContrastRatio(activeTabMarkColor(), bg); got < theme.IconContrast {
+					fails = append(fails, padRight(def.ID, 20)+" "+st.name+" tab marker "+strconv.FormatFloat(float64(got), 'f', 2, 32)+" < "+strconv.FormatFloat(float64(float32(theme.IconContrast)), 'f', 1, 32)+" ("+nrgbaText(activeTabMarkColor())+" on "+nrgbaText(bg)+")")
+				}
+			}
+		}
+		if got := theme.ContrastRatio(theme.Fg, theme.Composite(theme.BgDragGhost, theme.BgDark)); got < theme.TextContrast {
+			fails = append(fails, padRight(def.ID, 20)+" dragged tab title "+strconv.FormatFloat(float64(got), 'f', 2, 32))
+		}
+		if got := theme.ContrastRatio(theme.FgMuted, theme.BgHover); got < theme.IconContrast {
+			fails = append(fails, padRight(def.ID, 20)+" add-tab icon on hover "+strconv.FormatFloat(float64(got), 'f', 2, 32))
+		}
+	}
+	if len(fails) > 0 {
+		t.Errorf("%d unreadable pairs:\n%s", len(fails), strings.Join(fails, "\n"))
+	}
+}
+
+func padRight(s string, n int) string {
+	if len(s) >= n {
+		return s
+	}
+	return s + strings.Repeat(" ", n-len(s))
+}
+
+func nrgbaText(c color.NRGBA) string {
+	return "{" + strconv.Itoa(int(c.R)) + " " + strconv.Itoa(int(c.G)) + " " + strconv.Itoa(int(c.B)) + " " + strconv.Itoa(int(c.A)) + "}"
 }

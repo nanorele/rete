@@ -2,7 +2,6 @@ package workspace
 
 import (
 	"bytes"
-	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
@@ -10,6 +9,7 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -93,7 +93,7 @@ func decodePreviewImageWhile(sel []byte, stale func() bool) (imgPreviewResult, b
 		return imgPreviewResult{err: "Not a supported image: " + err.Error()}, true
 	}
 	if cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > imgPreviewMaxPixels {
-		return imgPreviewResult{err: fmt.Sprintf("Image is too large to preview (%d × %d)", cfg.Width, cfg.Height)}, true
+		return imgPreviewResult{err: "Image is too large to preview (" + strconv.Itoa(cfg.Width) + " × " + strconv.Itoa(cfg.Height) + ")"}, true
 	}
 	if dropped() {
 		return imgPreviewResult{}, false
@@ -220,7 +220,7 @@ func (p *imagePreview) poll() {
 			p.imgOp = paint.NewImageOp(res.img)
 			p.drawn = res.img.Bounds().Size()
 			p.natural = res.natural
-			p.info = fmt.Sprintf("%s · %d × %d · %s", res.format, res.natural.X, res.natural.Y, formatSize(int64(res.bytes)))
+			p.info = res.format + " · " + strconv.Itoa(res.natural.X) + " × " + strconv.Itoa(res.natural.Y) + " · " + formatSize(int64(res.bytes))
 		default:
 			return
 		}

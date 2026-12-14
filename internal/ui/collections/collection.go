@@ -4,13 +4,14 @@ import (
 	"encoding/json"
 	"image"
 	"io"
-	"rete/internal/model"
-	"rete/internal/persist"
-	"rete/internal/ui/widgets"
-	"rete/internal/utils"
 	"strconv"
 	"strings"
 	"time"
+
+	"rete/internal/model"
+	"rete/internal/persist"
+	"rete/internal/ui/widgets"
+	"rete/pkg/textutil"
 
 	"github.com/nanorele/gio/gesture"
 	"github.com/nanorele/gio/widget"
@@ -335,7 +336,7 @@ func ParseCollection(r io.Reader, id string) (*ParsedCollection, error) {
 					if ik == "name" {
 						var s string
 						_ = json.Unmarshal(iv, &s)
-						col.Name = utils.SanitizeText(s)
+						col.Name = textutil.SanitizeText(s)
 					} else {
 						col.InfoExtras[ik] = iv
 					}
@@ -397,7 +398,7 @@ func parseItemRaw(raw json.RawMessage, depth int) *CollectionNode {
 	if v, ok := fields["name"]; ok {
 		var s string
 		_ = json.Unmarshal(v, &s)
-		node.Name = utils.SanitizeText(s)
+		node.Name = textutil.SanitizeText(s)
 	}
 	for k, v := range fields {
 		switch k {
@@ -492,7 +493,7 @@ func parseExampleRaw(raw json.RawMessage) *model.ParsedExample {
 	if v, ok := fields["name"]; ok {
 		var s string
 		_ = json.Unmarshal(v, &s)
-		ex.Name = utils.SanitizeText(s)
+		ex.Name = textutil.SanitizeText(s)
 	}
 	if v, ok := fields["originalRequest"]; ok && len(v) > 0 && string(v) != "null" {
 		if req := parseRequestRaw(v, ex.Name); req != nil {
@@ -509,7 +510,7 @@ func parseExampleRaw(raw json.RawMessage) *model.ParsedExample {
 	if v, ok := fields["status"]; ok {
 		var s string
 		_ = json.Unmarshal(v, &s)
-		ex.Status = utils.SanitizeText(s)
+		ex.Status = textutil.SanitizeText(s)
 	}
 	if v, ok := fields["code"]; ok {
 		_ = json.Unmarshal(v, &ex.Code)
@@ -517,7 +518,7 @@ func parseExampleRaw(raw json.RawMessage) *model.ParsedExample {
 	if v, ok := fields["body"]; ok {
 		var s string
 		_ = json.Unmarshal(v, &s)
-		ex.RespBody = utils.SanitizeText(s)
+		ex.RespBody = textutil.SanitizeText(s)
 	}
 	if ex.Name == "" {
 		if ex.Code != 0 {
@@ -538,7 +539,7 @@ func parseRequestRaw(raw json.RawMessage, name string) *model.ParsedRequest {
 			return &model.ParsedRequest{
 				Name:    name,
 				Method:  "GET",
-				URL:     utils.SanitizeText(s),
+				URL:     textutil.SanitizeText(s),
 				Headers: map[string]string{},
 				Extras:  map[string]json.RawMessage{},
 			}
@@ -557,7 +558,7 @@ func parseRequestRaw(raw json.RawMessage, name string) *model.ParsedRequest {
 			var s string
 			_ = json.Unmarshal(v, &s)
 			if s != "" && req.Method != model.MethodGraphQL {
-				req.Method = utils.SanitizeText(s)
+				req.Method = textutil.SanitizeText(s)
 			}
 		case "url":
 			req.URL, req.RawURL = parseURL(v)
@@ -583,39 +584,102 @@ func parseRequestRaw(raw json.RawMessage, name string) *model.ParsedRequest {
 func parseURL(raw json.RawMessage) (string, json.RawMessage) {
 	var s string
 	if err := json.Unmarshal(raw, &s); err == nil {
-		return utils.SanitizeText(s), nil
+		return textutil.SanitizeText(s), nil
 	}
-	var obj map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &obj); err == nil {
-		var rs string
-		_ = json.Unmarshal(obj["raw"], &rs)
-		return utils.SanitizeText(rs), raw
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err == nil && obj != nil {
+		rs, _ := obj["raw"].(string)
+		if rs == "" {
+			rs = persist.URLFromObject(obj)
+		}
+		return textutil.SanitizeText(rs), raw
 	}
 	return "", nil
 }
 
+type headerRow struct {
+	key, value string
+	disabled   bool
+}
+
 func parseHeaderArray(raw json.RawMessage) (map[string]string, json.RawMessage) {
-	var arr []map[string]json.RawMessage
 	headers := map[string]string{}
-	if err := json.Unmarshal(raw, &arr); err != nil {
+	rows, textForm, ok := headerRows(raw)
+	if !ok {
 		return headers, nil
 	}
-	for _, h := range arr {
-		var disabled bool
-		if d, ok := h["disabled"]; ok {
-			_ = json.Unmarshal(d, &disabled)
-		}
-		if disabled {
+	for _, row := range rows {
+		if row.disabled {
 			continue
 		}
-		var k, v string
-		_ = json.Unmarshal(h["key"], &k)
-		_ = json.Unmarshal(h["value"], &v)
-		if k = strings.TrimSpace(utils.SanitizeText(k)); k != "" {
-			headers[k] = strings.TrimSpace(utils.SanitizeText(v))
+		if k := strings.TrimSpace(textutil.SanitizeText(row.key)); k != "" {
+			headers[k] = strings.TrimSpace(textutil.SanitizeText(row.value))
 		}
 	}
-	return headers, raw
+	if !textForm {
+		return headers, raw
+	}
+	arr := make([]map[string]any, 0, len(rows))
+	for _, row := range rows {
+		item := map[string]any{"key": row.key, "value": row.value}
+		if row.disabled {
+			item["disabled"] = true
+		}
+		arr = append(arr, item)
+	}
+	data, err := json.Marshal(arr)
+	if err != nil {
+		return headers, nil
+	}
+	return headers, data
+}
+
+func headerRows(raw json.RawMessage) (rows []headerRow, textForm, ok bool) {
+	var arr []json.RawMessage
+	if err := json.Unmarshal(raw, &arr); err != nil {
+		var text string
+		if json.Unmarshal(raw, &text) != nil {
+			return nil, false, false
+		}
+		return headerLines(nil, text), true, true
+	}
+	for _, elem := range arr {
+		var h map[string]json.RawMessage
+		if err := json.Unmarshal(elem, &h); err != nil {
+			var text string
+			if json.Unmarshal(elem, &text) != nil {
+				return nil, false, false
+			}
+			textForm = true
+			rows = headerLines(rows, text)
+			continue
+		}
+		var row headerRow
+		_ = json.Unmarshal(h["key"], &row.key)
+		_ = json.Unmarshal(h["value"], &row.value)
+		if d, found := h["disabled"]; found {
+			_ = json.Unmarshal(d, &row.disabled)
+		}
+		rows = append(rows, row)
+	}
+	return rows, textForm, true
+}
+
+func headerLines(rows []headerRow, text string) []headerRow {
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		disabled := strings.HasPrefix(line, "//")
+		if disabled {
+			line = strings.TrimSpace(strings.TrimPrefix(line, "//"))
+		}
+		k, v, _ := strings.Cut(line, ":")
+		k = strings.TrimSpace(textutil.SanitizeText(k))
+		if k == "" {
+			continue
+		}
+		rows = append(rows, headerRow{key: k, value: strings.TrimSpace(textutil.SanitizeText(v)), disabled: disabled})
+	}
+	return rows
 }
 
 func parseAuth(raw json.RawMessage) (model.ParsedAuth, bool) {
@@ -626,8 +690,8 @@ func parseAuth(raw json.RawMessage) (model.ParsedAuth, bool) {
 	var typ string
 	_ = json.Unmarshal(obj["type"], &typ)
 	switch typ {
-	case "noauth":
-		return model.ParsedAuth{}, true
+	case model.AuthNone:
+		return model.ParsedAuth{Type: model.AuthNone}, true
 	case "bearer":
 		return model.ParsedAuth{Type: "bearer", Token: authParamValue(obj["bearer"], "token")}, true
 	case "basic":
@@ -649,7 +713,7 @@ func authParamValue(raw json.RawMessage, key string) string {
 		}
 		var v string
 		_ = json.Unmarshal(obj[key], &v)
-		return utils.SanitizeText(v)
+		return textutil.SanitizeText(v)
 	}
 	for _, m := range arr {
 		var k string
@@ -657,7 +721,7 @@ func authParamValue(raw json.RawMessage, key string) string {
 		if k == key {
 			var v string
 			_ = json.Unmarshal(m["value"], &v)
-			return utils.SanitizeText(v)
+			return textutil.SanitizeText(v)
 		}
 	}
 	return ""
@@ -670,11 +734,11 @@ func parseCookies(raw json.RawMessage) []model.ParsedKV {
 	}
 	out := make([]model.ParsedKV, 0, len(arr))
 	for _, kv := range arr {
-		k := strings.TrimSpace(utils.SanitizeText(kv.Key))
+		k := strings.TrimSpace(textutil.SanitizeText(kv.Key))
 		if k == "" {
 			continue
 		}
-		out = append(out, model.ParsedKV{Key: k, Value: utils.SanitizeText(kv.Value)})
+		out = append(out, model.ParsedKV{Key: k, Value: textutil.SanitizeText(kv.Value)})
 	}
 	return out
 }
@@ -698,15 +762,16 @@ func parseBodyInto(raw json.RawMessage, req *model.ParsedRequest) {
 		case "raw":
 			var s string
 			_ = json.Unmarshal(v, &s)
-			req.Body = utils.SanitizeText(s)
+			req.Body = textutil.SanitizeText(s)
 		case "urlencoded":
 			var arr []model.ExtKVPart
 			if err := json.Unmarshal(v, &arr); err == nil {
 				for _, kv := range arr {
 					req.URLEncoded = append(req.URLEncoded, model.ParsedKV{
-						Key:      strings.TrimSpace(utils.SanitizeText(kv.Key)),
-						Value:    utils.SanitizeText(kv.Value),
-						Disabled: kv.Disabled,
+						Key:         strings.TrimSpace(textutil.SanitizeText(kv.Key)),
+						Value:       textutil.SanitizeText(kv.Value),
+						Disabled:    kv.Disabled,
+						Description: rawPartField(kv.Description),
 					})
 				}
 			}
@@ -715,9 +780,11 @@ func parseBodyInto(raw json.RawMessage, req *model.ParsedRequest) {
 			if err := json.Unmarshal(v, &arr); err == nil {
 				for _, fp := range arr {
 					part := model.ParsedFormPart{
-						Key:      strings.TrimSpace(utils.SanitizeText(fp.Key)),
-						Value:    utils.SanitizeText(fp.Value),
-						Disabled: fp.Disabled,
+						Key:         strings.TrimSpace(textutil.SanitizeText(fp.Key)),
+						Value:       textutil.SanitizeText(fp.Value),
+						Disabled:    fp.Disabled,
+						ContentType: partContentType(fp.ContentType),
+						Description: rawPartField(fp.Description),
 					}
 					if strings.EqualFold(fp.Type, "file") {
 						part.Kind = model.FormPartFile
@@ -729,7 +796,7 @@ func parseBodyInto(raw json.RawMessage, req *model.ParsedRequest) {
 		case "file":
 			var f model.ExtBodyFile
 			if err := json.Unmarshal(v, &f); err == nil {
-				req.BinaryPath = utils.SanitizeText(f.Src)
+				req.BinaryPath = textutil.SanitizeText(f.Src)
 			}
 		default:
 			req.BodyExtras[k] = v
@@ -759,6 +826,22 @@ func parseBodyInto(raw json.RawMessage, req *model.ParsedRequest) {
 	req.BodyType = model.BodyTypeFromMode(modeStr)
 }
 
+func rawPartField(raw json.RawMessage) string {
+	s := strings.TrimSpace(string(raw))
+	if s == "" || s == "null" {
+		return ""
+	}
+	return s
+}
+
+func partContentType(raw json.RawMessage) string {
+	var s string
+	if len(raw) == 0 || json.Unmarshal(raw, &s) != nil {
+		return ""
+	}
+	return strings.TrimSpace(textutil.SanitizeText(s))
+}
+
 func parseGraphQLBody(raw json.RawMessage) (query, variables string) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
@@ -770,7 +853,7 @@ func parseGraphQLBody(raw json.RawMessage) (query, variables string) {
 			variables = string(v)
 		}
 	}
-	return utils.SanitizeText(query), utils.SanitizeText(variables)
+	return textutil.SanitizeText(query), textutil.SanitizeText(variables)
 }
 
 func (c *ParsedCollection) IsSeparator() bool {

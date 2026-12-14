@@ -90,7 +90,7 @@ func TestLinuxTrustInstallAndRemove(t *testing.T) {
 		t.Errorf("update tool runs after install = %q, want 1", runs)
 	}
 
-	if err := UninstallTrust(); err != nil {
+	if err := UninstallTrust(ca); err != nil {
 		t.Fatalf("UninstallTrust: %v", err)
 	}
 	if _, err := os.Stat(anchor); !os.IsNotExist(err) {
@@ -157,7 +157,7 @@ func TestLinuxTrustNSSDatabases(t *testing.T) {
 	if !firefox {
 		t.Error("root missing from the Firefox profile database after install")
 	}
-	if err := UninstallTrust(); err != nil {
+	if err := UninstallTrust(ca); err != nil {
 		t.Fatalf("UninstallTrust: %v", err)
 	}
 	chrome, firefox = nssStatusLive()

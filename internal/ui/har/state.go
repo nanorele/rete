@@ -9,10 +9,10 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"rete/internal/har"
 	"rete/internal/ui/binview"
 	"rete/internal/ui/widgets"
 	"rete/internal/ui/workspace"
+	"rete/pkg/har"
 
 	"github.com/nanorele/gio/gesture"
 	"github.com/nanorele/gio/layout"

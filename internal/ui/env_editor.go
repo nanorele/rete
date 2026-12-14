@@ -11,7 +11,7 @@ import (
 )
 
 func (ui *AppUI) commitEditingEnv() {
-	ui.EditingEnv.Commit(func() { ui.activeEnvDirty = true })
+	_ = ui.EditingEnv.Commit(func() { ui.activeEnvDirty = true })
 }
 
 func (ui *AppUI) envEditorHost() *environments.EditorHost {
@@ -91,7 +91,7 @@ func (ui *AppUI) saveVarPopup() {
 		}
 		updated := false
 		for i, v := range env.Data.Vars {
-			if v.Key == ui.VarPopup.Name {
+			if v.Key == ui.VarPopup.Name && !v.Disabled {
 				env.Data.Vars[i].Value = ui.VarPopup.Editor.Text()
 				updated = true
 				break
@@ -106,7 +106,7 @@ func (ui *AppUI) saveVarPopup() {
 				Value: ui.VarPopup.Editor.Text(),
 			})
 		}
-		_ = persist.SaveEnvironment(env.Data)
+		_ = env.Save()
 		ui.activeEnvDirty = true
 		return
 	}

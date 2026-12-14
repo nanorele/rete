@@ -6,22 +6,19 @@ import (
 	"time"
 )
 
-// WSMessage is one captured WebSocket frame.
 type WSMessage struct {
 	ID       uint64
 	FlowID   uint64
 	URL      string
-	ToServer bool // client -> server when true
-	Opcode   byte // 0x1 text, 0x2 binary, 0x8 close, 0x9 ping, 0xA pong
+	ToServer bool
+	Opcode   byte
 	Payload  []byte
 	Time     time.Time
 }
 
 const (
 	maxWSMessages = 5000
-	// maxWSBytes bounds the retained payloads. A message count alone is not a
-	// memory bound: 5000 multi-megabyte frames would retain gigabytes.
-	maxWSBytes = 64 << 20
+	maxWSBytes    = 64 << 20
 )
 
 type WSStore struct {
@@ -72,17 +69,12 @@ func (s *WSStore) Add(m *WSMessage) {
 	s.emit()
 }
 
-// Rev changes whenever the message list does, so callers can cache derived
-// views instead of rebuilding them every frame.
 func (s *WSStore) Rev() uint64 {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.rev
 }
 
-// Snapshot returns the captured messages in order. A message is never mutated
-// after [WSStore.Add] takes it, so the returned values are shared rather than
-// deep-copied; callers must treat them, and their payloads, as read-only.
 func (s *WSStore) Snapshot() []*WSMessage {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -91,8 +83,6 @@ func (s *WSStore) Snapshot() []*WSMessage {
 	return out
 }
 
-// FindByID returns the message with the given ID, or nil. The result is shared
-// and read-only, as with [WSStore.Snapshot].
 func (s *WSStore) FindByID(id uint64) *WSMessage {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -119,7 +109,6 @@ func (s *WSStore) Clear() {
 	s.emit()
 }
 
-// WSOpcodeName returns a short label for a frame opcode.
 func WSOpcodeName(op byte) string {
 	switch op {
 	case 0x1:

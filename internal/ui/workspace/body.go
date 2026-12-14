@@ -4,6 +4,7 @@ import (
 	"image"
 	"os"
 	"path/filepath"
+
 	"rete/internal/model"
 	"rete/internal/ui/theme"
 	"rete/internal/ui/widgets"

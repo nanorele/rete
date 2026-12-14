@@ -37,14 +37,16 @@ func tokenizeMarkup(src []byte, html bool) []Token {
 		if i+3 < len(src) && src[i+1] == '!' && src[i+2] == '-' && src[i+3] == '-' {
 			start := i
 			i += 4
+			found := false
 			for i+2 < len(src) {
 				if src[i] == '-' && src[i+1] == '-' && src[i+2] == '>' {
 					i += 3
+					found = true
 					break
 				}
 				i++
 			}
-			if i+2 >= len(src) {
+			if !found {
 				i = len(src)
 			}
 			emit(start, i, TokComment, 0)
@@ -54,14 +56,16 @@ func tokenizeMarkup(src []byte, html bool) []Token {
 		if i+8 < len(src) && hasBytes(src, i+1, "![CDATA[") {
 			start := i
 			i += 9
+			found := false
 			for i+2 < len(src) {
 				if src[i] == ']' && src[i+1] == ']' && src[i+2] == '>' {
 					i += 3
+					found = true
 					break
 				}
 				i++
 			}
-			if i+2 >= len(src) {
+			if !found {
 				i = len(src)
 			}
 			emit(start, i, TokString, 0)
@@ -139,11 +143,12 @@ func tokenizeMarkup(src []byte, html bool) []Token {
 				for i < len(src) && src[i] != quote {
 					i++
 				}
+				vend := i
 				if i < len(src) {
 					i++
 				}
 				if html && equalFold(attrName, "type") {
-					scriptType = src[vstart+1 : i-1]
+					scriptType = src[vstart+1 : vend]
 				}
 				emit(vstart, i, TokString, 0)
 				continue

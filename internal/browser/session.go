@@ -3,35 +3,35 @@ package browser
 import (
 	"context"
 	"errors"
-	"fmt"
-	"net/url"
 	"os"
-	"strings"
+	"path/filepath"
+	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"rete/internal/browser/embed"
+	"rete/internal/browser/engine"
+	"rete/internal/browser/netlog"
+	"rete/internal/browser/profile"
+	"rete/internal/persist"
+	"rete/pkg/errs"
+	"rete/pkg/forward"
+	"rete/pkg/proc"
+	"rete/pkg/tlstap"
+	"rete/pkg/urlbar"
 )
 
 const (
-	// quitTimeout is how long a browser asked to quit has to do so.
 	quitTimeout   = 8 * time.Second
 	startTimeout  = 40 * time.Second
 	windowTimeout = 20 * time.Second
 	callTimeout   = 15 * time.Second
-	// BlankURL is the page a tab shows before it is given an address.
-	BlankURL = "about:blank"
 )
 
-// IsBlank reports whether a URL is the empty document a new tab starts on,
-// rather than a page somebody navigated to.
-func IsBlank(u string) bool {
-	return u == "" || u == BlankURL
-}
-
-// ErrSessionClosed is returned by commands issued after the browser stopped.
 var ErrSessionClosed = errors.New("browser session is closed")
 
-// PageInfo is a snapshot of what a page currently shows.
 type PageInfo struct {
 	URL        string
 	Title      string
@@ -41,29 +41,55 @@ type PageInfo struct {
 	Closed     bool
 }
 
-// Page is one browser window driven by a Session.
 type Page struct {
 	ID string
 
 	mu     sync.Mutex
 	info   PageInfo
 	opener string
-	// native carries protocol-side state of the page: the DevTools session
-	// ID for Chromium, the ID of the navigation in progress for Firefox.
 	native string
-	// fresh marks a page whose history still starts with the blank page it
-	// was created on.
-	fresh bool
+	fresh  bool
+	told   bool
+	tabs   []WindowTab
 }
 
-// Info returns the current state of the page.
+func (p *Page) announce() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.told {
+		return false
+	}
+	p.told = true
+	return true
+}
+
+type WindowTab struct {
+	Title  string
+	Active bool
+}
+
+func (p *Page) Tabs() []WindowTab {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.tabs)
+}
+
+func (p *Page) setTabs(tabs []WindowTab) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if slices.Equal(p.tabs, tabs) {
+		return false
+	}
+	p.tabs = tabs
+	return true
+}
+
 func (p *Page) Info() PageInfo {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.info
 }
 
-// Opener is the ID of the page that opened this one, if any.
 func (p *Page) Opener() string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -79,31 +105,17 @@ func (p *Page) update(fn func(info *PageInfo)) bool {
 	return changed
 }
 
-// Events are the notifications a session raises. They are called from the
-// session's own goroutines and must not block.
 type Events struct {
-	// PageChanged fires when the URL, title, loading or history state of a
-	// page changed.
-	PageChanged func(p *Page)
-	// PageOpened fires for a tab the browser opened on its own, in the
-	// session's window: a link that asked for a new tab, a popup turned into
-	// one, or a keyboard shortcut. The browser already shows it.
-	PageOpened func(p *Page)
-	// PageActivated fires when the browser switched to another of its tabs
-	// without being asked to, for example on a keyboard shortcut.
+	PageChanged   func(p *Page)
+	PageOpened    func(p *Page)
 	PageActivated func(p *Page)
-	// PageClosed fires when a page went away.
-	PageClosed func(p *Page)
-	// Exited fires once, when the browser process ended.
-	Exited func(err error)
+	PageClosed    func(p *Page)
+	Exited        func(err error)
 }
 
-// ColorScheme is the colour scheme pages are told the person prefers: what
-// the prefers-color-scheme media query answers.
 type ColorScheme int32
 
 const (
-	// SchemeAuto leaves the answer to the browser, which follows the system.
 	SchemeAuto ColorScheme = iota
 	SchemeLight
 	SchemeDark
@@ -119,56 +131,48 @@ func (c ColorScheme) media() string {
 	return ""
 }
 
-// Options are the settings of a launch that are not part of the profile.
 type Options struct {
-	// Scheme is the colour scheme pages start with.
 	Scheme ColorScheme
+
+	StartURL   string
+	StartTyped bool
 }
 
 type driver interface {
-	// start connects to the freshly launched browser.
 	start(ctx context.Context) error
-	// open creates a new tab showing the blank page, in the foreground.
 	open(ctx context.Context) (*Page, error)
-	// activate brings the tab of a page to the front.
 	activate(ctx context.Context, p *Page) error
-	// showing reports whether the tab of a page is the one in front.
 	showing(ctx context.Context, p *Page) (bool, error)
 	navigate(ctx context.Context, p *Page, url string) error
 	reload(ctx context.Context, p *Page) error
 	stop(ctx context.Context, p *Page) error
 	traverse(ctx context.Context, p *Page, delta int) error
 	closePage(ctx context.Context, p *Page) error
-	// applyScheme makes the pages follow the session's colour scheme.
 	applyScheme(ctx context.Context) error
-	// shutdown asks the browser to exit cleanly.
 	shutdown(ctx context.Context)
-	// disconnect drops the protocol connection.
 	disconnect()
 }
 
-// Session is one running browser bound to a profile. It has a single window,
-// hosted in the application window, and every page is a tab of it: the
-// browser never opens another window for the pages the application asks for.
-// All tabs share the profile's data directory, proxy and request journal.
 type Session struct {
-	Profile Profile
-	Engine  Engine
+	Profile profile.Profile
+	Engine  engine.Installed
 
-	log    *NetLog
-	fwd    *Forwarder
+	log    *netlog.Log
+	fwd    *forward.Forwarder
 	events Events
 	dir    string
 
-	proc *process
-	job  *killJob
+	proc *proc.Process
+	job  *proc.Job
 	drv  driver
-	view *View
+	view *embed.View
 	done chan struct{}
-	// gone is closed when the browser's main process has exited.
 	gone chan struct{}
 
 	openMu  sync.Mutex
+	startAt string
+	tap     *tlstap.Tap
+	keylog  string
 	colors  atomic.Int32
 	stopped atomic.Bool
 
@@ -179,54 +183,60 @@ type Session struct {
 	exitErr error
 }
 
-// Start launches the profile's browser and connects to it. With a valid host
-// the browser window is moved into the application window before it is ever
-// shown; View then returns where it lives.
-func Start(ctx context.Context, profile Profile, log *NetLog, ev Events, host NativeHost, opts Options) (*Session, error) {
-	engine, ok := Find(profile.Engine)
+func Start(ctx context.Context, prof profile.Profile, log *netlog.Log, ev Events, host embed.Host, opts Options) (*Session, error) {
+	installed, ok := engine.Find(prof.Engine)
 	if !ok {
-		return nil, fmt.Errorf("%s is not installed", profile.Engine.Label())
+		return nil, errors.New(prof.Engine.Label() + " is not installed")
 	}
 	if log == nil {
-		log = NewNetLog("")
+		log = netlog.New("")
 	}
-	fwd, err := StartForwarder(profile.Proxy)
+	fwd, err := forward.Start(prof.Proxy)
 	if err != nil {
-		return nil, fmt.Errorf("start proxy forwarder: %w", err)
+		return nil, errs.Wrap("start proxy forwarder", err)
 	}
-	if profile.Isolated() {
+	if prof.Isolated() {
 		fwd.Isolate()
 	}
 	s := &Session{
-		Profile: profile,
-		Engine:  engine,
+		Profile: prof,
+		Engine:  installed,
 		log:     log,
 		fwd:     fwd,
 		events:  ev,
-		dir:     DataDir(profile.ID, profile.Engine),
+		dir:     profile.DataDir(prof.ID, prof.Engine),
 		done:    make(chan struct{}),
 		gone:    make(chan struct{}),
 		pages:   make(map[string]*Page),
 	}
 	s.colors.Store(int32(opts.Scheme))
-	if err := os.MkdirAll(s.dir, privateDir); err != nil {
+	if prof.Unautomated() && !urlbar.IsBlank(opts.StartURL) {
+		s.startAt = opts.StartURL
+		if opts.StartTyped {
+			fwd.Trust(ctx, opts.StartURL)
+		}
+	}
+	if err := os.MkdirAll(s.dir, persist.PrivateDir); err != nil {
 		fwd.Close()
 		return nil, err
 	}
-	if canHost(profile.Engine, host) {
-		// The container exists before the browser does, so its window can be
-		// taken over the moment it is created.
-		if s.view, err = newView(host, profile.Engine.Chromium()); err != nil {
+	if embed.CanHost(prof.Engine, host) {
+		if s.view, err = embed.New(host, prof.Engine.Chromium() && !prof.Unautomated()); err != nil {
 			fwd.Close()
 			return nil, err
 		}
 	}
 	var args []string
-	if profile.Engine.Chromium() {
+	switch {
+	case prof.Unautomated():
+		d := newPlainDriver(s)
+		s.drv = d
+		args, err = d.prepare()
+	case prof.Engine.Chromium():
 		d := newChromiumDriver(s)
 		s.drv = d
 		args, err = d.prepare()
-	} else {
+	default:
 		d := newFirefoxDriver(s)
 		s.drv = d
 		args, err = d.prepare()
@@ -236,29 +246,39 @@ func Start(ctx context.Context, profile Profile, log *NetLog, ev Events, host Na
 		s.view.Release()
 		return nil, err
 	}
-	s.job = newKillJob()
+	s.job = proc.NewJob()
 	var env []string
-	if !profile.Engine.Chromium() {
+	if !prof.Engine.Chromium() && !prof.Unautomated() {
 		env = firefoxEnv
 	}
 	if s.view != nil {
-		env = append(env[:len(env):len(env)], s.view.env()...)
+		env = append(env[:len(env):len(env)], s.view.Env()...)
 	}
-	proc, err := startProcess(engine.Path, args, env, s.job)
+	if d, ok := s.drv.(*plainDriver); ok {
+		s.keylog = filepath.Join(s.dir, plainKeyLog)
+		if err := os.WriteFile(s.keylog, nil, persist.PrivateFile); err == nil {
+			env = append(env[:len(env):len(env)], "SSLKEYLOGFILE="+s.keylog)
+			s.tap = tlstap.New(netlog.NewRecorder(log), s.keylog, plainPageID, d.pageAt)
+			fwd.SetTap(s.tap)
+		}
+	}
+	p, err := proc.Start(installed.Path, args, env, s.job)
 	if err != nil {
 		fwd.Close()
 		s.view.Release()
-		s.job.close()
-		return nil, fmt.Errorf("launch %s: %w", profile.Engine.Label(), err)
+		s.job.Close()
+		return nil, errs.Wrap("launch "+prof.Engine.Label(), err)
 	}
-	s.adopt(proc)
+	s.adopt(p)
 	began := time.Now()
-	Logf("%s: launched, process %d, hosted=%v", s.tag(), proc.pid, s.view != nil)
+	logLine(s.tag(), ": launched, process ", strconv.Itoa(p.Pid), ", hosted=", strconv.FormatBool(s.view != nil))
 	exited := make(chan error, 1)
 	go func() {
-		err := proc.wait()
+		err := p.Wait()
 		close(s.gone)
 		exited <- err
+		<-s.done
+		p.Release()
 	}()
 
 	startCtx, cancel := context.WithTimeout(ctx, startTimeout)
@@ -267,11 +287,11 @@ func Start(ctx context.Context, profile Profile, log *NetLog, ev Events, host Na
 		caught := make(chan error, 1)
 		go func() {
 			err := s.catchWindow(startCtx)
-			Logf("%s: window taken over after %v: %v", s.tag(), time.Since(began).Round(time.Millisecond), err)
+			logLine(s.tag(), ": window taken over after ", since(began), ": ", errText(err))
 			caught <- err
 		}()
 		err := s.drv.start(startCtx)
-		Logf("%s: connected and set up after %v: %v", s.tag(), time.Since(began).Round(time.Millisecond), err)
+		logLine(s.tag(), ": connected and set up after ", since(began), ": ", errText(err))
 		if werr := <-caught; err == nil {
 			err = werr
 		}
@@ -280,8 +300,8 @@ func Start(ctx context.Context, profile Profile, log *NetLog, ev Events, host Na
 	select {
 	case err = <-started:
 	case werr := <-exited:
-		Logf("%s: every process exited during startup, after %v: %v", s.tag(), time.Since(began).Round(time.Millisecond), werr)
-		err = fmt.Errorf("%s exited during startup: %v", profile.Engine.Label(), werr)
+		logLine(s.tag(), ": every process exited during startup, after ", since(began), ": ", errText(werr))
+		err = errors.New(prof.Engine.Label() + " exited during startup: " + errText(werr))
 		exited <- werr
 	}
 	cancel()
@@ -297,50 +317,45 @@ func Start(ctx context.Context, profile Profile, log *NetLog, ev Events, host Na
 	return s, nil
 }
 
-func (s *Session) adopt(proc *process) {
-	s.proc = proc
-	if s.job == nil {
-		return
-	}
-	if in, err := proc.confined(); !in {
-		Logf("%s: the browser could not be put in its job (%v): it is stopped by its process tree instead", s.tag(), err)
-		s.job.close()
-		s.job = nil
-	}
+func (s *Session) adopt(p *proc.Process) {
+	s.proc = p
+	s.keepJob(p.Confined())
 }
 
-// View is where the browser window lives inside the application window, or
-// nil when the browser runs in a window of its own.
-func (s *Session) View() *View { return s.view }
+func (s *Session) keepJob(confined bool, err error) {
+	if s.job == nil || confined {
+		return
+	}
+	logLine(s.tag(), ": the browser could not be put in its job (", errText(err), "): it is stopped by its process tree instead")
+	s.job.Close()
+	s.job = nil
+}
 
-// catchWindow waits for the window of a browser that has one window for all
-// its pages and moves it into the view, without the window ever being
-// displayed on its own.
-//
-// Firefox creates its window long before it shows it, and keeps processing
-// messages meanwhile, so the window is taken over while it is still hidden:
-// after it has been set up, before it is shown.
-//
-// Chromium has a window per page and looks after them itself: see
-// chromium_host.go.
+func (s *Session) View() *embed.View { return s.view }
+
+func (s *Session) Unautomated() bool { return s.Profile.Unautomated() }
+
 func (s *Session) catchWindow(ctx context.Context) error {
-	if s.view == nil || s.Profile.Engine.Chromium() {
+	if s.view == nil || (s.Profile.Engine.Chromium() && !s.Profile.Unautomated()) {
 		return nil
 	}
-	if s.view.drawn() {
-		return s.view.awaitWindow(ctx, s.done)
+	if s.view.Drawn() {
+		if err := s.view.AwaitWindow(ctx, s.done, windowTimeout); !errors.Is(err, embed.ErrViewClosed) {
+			return err
+		}
+		return ErrSessionClosed
 	}
-	host := s.view.host.Handle
+	host := s.view.Host.Handle
 	deadline := time.Now().Add(windowTimeout)
 	for {
-		for _, h := range browserFrames(s.pid(), host) {
-			// The window is taken over once it is set up, which is when it
-			// can be told that it is active, or at the latest when it is
-			// shown.
-			if !frameSized(h) && !frameShown(h) {
+		for _, h := range embed.BrowserFrames(s.pid(), host) {
+			if !embed.FrameSized(h) && !embed.FrameShown(h) {
 				continue
 			}
-			s.view.attach(h)
+			if s.Unautomated() && !embed.FrameTitled(h) {
+				continue
+			}
+			s.view.Attach(h)
 			return nil
 		}
 		if time.Now().After(deadline) || ctx.Err() != nil {
@@ -354,9 +369,6 @@ func (s *Session) catchWindow(ctx context.Context) error {
 	}
 }
 
-// watchFront notices when the browser switched tabs on its own. Neither
-// protocol reports that, so the tab believed to be in front is asked now and
-// then whether it still is.
 func (s *Session) watchFront() {
 	tick := time.NewTicker(700 * time.Millisecond)
 	defer tick.Stop()
@@ -404,8 +416,6 @@ func (s *Session) watchFront() {
 	}
 }
 
-// SetColorScheme changes the colour scheme pages are told the person prefers,
-// for the pages that are open and the ones opened later.
 func (s *Session) SetColorScheme(c ColorScheme) {
 	if ColorScheme(s.colors.Swap(int32(c))) == c || !s.Alive() {
 		return
@@ -419,21 +429,17 @@ func (s *Session) SetColorScheme(c ColorScheme) {
 
 func (s *Session) scheme() ColorScheme { return ColorScheme(s.colors.Load()) }
 
-// Log is the request journal the session records into.
-func (s *Session) Log() *NetLog { return s.log }
+func (s *Session) Log() *netlog.Log { return s.log }
 
-// Done is closed when the browser has stopped.
 func (s *Session) Done() <-chan struct{} { return s.done }
 
-// Alive reports whether the browser is still running.
 func (s *Session) Alive() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return !s.closed
 }
 
-// SetProxy switches the upstream proxy of the running browser.
-func (s *Session) SetProxy(p Proxy) {
+func (s *Session) SetProxy(p forward.Proxy) {
 	s.mu.Lock()
 	s.Profile.Proxy = p
 	s.mu.Unlock()
@@ -444,11 +450,9 @@ func (s *Session) pid() int {
 	if s.proc == nil {
 		return 0
 	}
-	return s.proc.pid
+	return s.proc.Pid
 }
 
-// teardown releases everything the session holds. It runs once, whichever of
-// Stop, a startup failure or the browser exiting comes first.
 func (s *Session) teardown(err error) {
 	s.mu.Lock()
 	if s.closed {
@@ -456,11 +460,9 @@ func (s *Session) teardown(err error) {
 		return
 	}
 	if s.stopped.Load() {
-		// The browser drops its connection on the way out; that is not
-		// the failure it looks like.
 		err = nil
 	}
-	Logf("%s: session ended (asked to stop: %v): %v", s.tag(), s.stopped.Load(), err)
+	logLine(s.tag(), ": session ended (asked to stop: ", strconv.FormatBool(s.stopped.Load()), "): ", errText(err))
 	s.closed = true
 	s.exitErr = err
 	pages := make([]*Page, 0, len(s.pages))
@@ -473,12 +475,16 @@ func (s *Session) teardown(err error) {
 		s.drv.disconnect()
 	}
 	if s.job != nil {
-		s.job.close()
+		s.job.Close()
 	} else {
-		killProcessTree(s.pid())
+		proc.KillTree(s.pid())
 	}
 	s.view.Release()
 	s.fwd.Close()
+	if s.tap != nil {
+		s.tap.Close()
+		_ = os.Remove(s.keylog)
+	}
 	s.log.Flush()
 	for _, p := range pages {
 		if p.update(func(i *PageInfo) { i.Closed = true; i.Loading = false }) && s.events.PageClosed != nil {
@@ -491,12 +497,6 @@ func (s *Session) teardown(err error) {
 	}
 }
 
-// connectionLost is called by a driver when the browser dropped the
-// connection it is driven over. A browser that was not asked to quit has
-// failed. One that was asked drops the connection as the first thing it does
-// on its way out, and is left to finish: it still has its data to write, and
-// a browser cut off there takes the run for a crash. Firefox counts those,
-// and after a few of them refuses to start normally.
 func (s *Session) connectionLost() {
 	if s.stopped.Load() {
 		return
@@ -504,11 +504,8 @@ func (s *Session) connectionLost() {
 	s.teardown(errors.New("lost the connection to the browser"))
 }
 
-// Stopped reports whether the browser was shut down by Stop, as opposed to
-// having exited or failed on its own.
 func (s *Session) Stopped() bool { return s.stopped.Load() }
 
-// Stop shuts the browser down, giving it a moment to flush its profile.
 func (s *Session) Stop() {
 	s.stopped.Store(true)
 	if !s.Alive() {
@@ -517,9 +514,6 @@ func (s *Session) Stop() {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	s.drv.shutdown(ctx)
 	cancel()
-	// The browser is given time to quit by itself, which is when it writes
-	// its data out and marks the run as ended properly. Only one that does
-	// not is cut off.
 	began := time.Now()
 	quit := "no process"
 	if s.proc != nil {
@@ -532,11 +526,8 @@ func (s *Session) Stop() {
 			quit = "did not quit in time and is cut off"
 		}
 	}
-	Logf("%s: asked to stop: %s after %v", s.tag(), quit, time.Since(began).Round(time.Millisecond))
+	logLine(s.tag(), ": asked to stop: ", quit, " after ", since(began))
 	s.teardown(nil)
-	// The browser holds its data directory until its process is gone. A
-	// browser started on the same data a moment too early finds it taken
-	// and gives up, so stopping is not over before that.
 	if s.proc != nil {
 		select {
 		case <-s.gone:
@@ -599,9 +590,8 @@ func (s *Session) setFront(p *Page) {
 	s.mu.Unlock()
 }
 
-// pageOpened reports a tab the browser opened on its own.
 func (s *Session) pageOpened(p *Page) {
-	if p.Info().Closed || !s.Alive() {
+	if p.Info().Closed || !s.Alive() || !p.announce() {
 		return
 	}
 	s.setFront(p)
@@ -610,7 +600,6 @@ func (s *Session) pageOpened(p *Page) {
 	}
 }
 
-// Open creates a tab, in front of the others, and points it at rawURL.
 func (s *Session) Open(ctx context.Context, rawURL string) (*Page, error) {
 	return s.open(ctx, rawURL, true)
 }
@@ -630,19 +619,19 @@ func (s *Session) open(ctx context.Context, rawURL string, typed bool) (*Page, e
 	began := time.Now()
 	p, err := s.drv.open(octx)
 	if err != nil {
-		Logf("%s: opening a page failed after %v: %v", s.tag(), time.Since(began).Round(time.Millisecond), err)
+		logLine(s.tag(), ": opening a page failed after ", since(began), ": ", errText(err))
 		return nil, err
 	}
+	p.announce()
 	s.setFront(p)
 	opened := time.Since(began).Round(time.Millisecond)
-	if !IsBlank(rawURL) {
+	if !urlbar.IsBlank(rawURL) {
 		if typed {
 			s.fwd.Trust(octx, rawURL)
 		}
 		trusted := time.Since(began).Round(time.Millisecond)
 		err := s.drv.navigate(octx, p, rawURL)
-		Logf("%s: page opened after %v, address checked after %v, navigation asked for after %v: %v",
-			s.tag(), opened, trusted, time.Since(began).Round(time.Millisecond), err)
+		logLine(s.tag(), ": page opened after ", opened.String(), ", address checked after ", trusted.String(), ", navigation asked for after ", since(began), ": ", errText(err))
 		if err != nil {
 			return p, err
 		}
@@ -659,37 +648,53 @@ func (s *Session) command(fn func(ctx context.Context) error) error {
 	return fn(ctx)
 }
 
-// Navigate loads rawURL in the page.
 func (s *Session) Navigate(p *Page, rawURL string) error {
 	return s.command(func(ctx context.Context) error {
-		// The address comes from the person: if it is a local one, it is
-		// theirs to reach even from an isolated profile.
 		s.fwd.Trust(ctx, rawURL)
 		return s.drv.navigate(ctx, p, rawURL)
 	})
 }
 
-// Reload reloads the page.
 func (s *Session) Reload(p *Page) error {
 	return s.command(func(ctx context.Context) error { return s.drv.reload(ctx, p) })
 }
 
-// StopLoading aborts the load in progress.
 func (s *Session) StopLoading(p *Page) error {
 	return s.command(func(ctx context.Context) error { return s.drv.stop(ctx, p) })
 }
 
-// Back goes one entry back in the page history.
 func (s *Session) Back(p *Page) error {
 	return s.command(func(ctx context.Context) error { return s.drv.traverse(ctx, p, -1) })
 }
 
-// Forward goes one entry forward in the page history.
+func (s *Session) SelectTab(p *Page, i int) error {
+	return s.stripOp(func(t *tabStrip) error { return t.pick(s.view, i) })
+}
+
+func (s *Session) CloseTab(p *Page, i int) error {
+	return s.stripOp(func(t *tabStrip) error { return t.close(s.view, i) })
+}
+
+func (s *Session) AddTab(p *Page) error {
+	d, ok := s.drv.(*plainDriver)
+	if !ok {
+		return errNoTabStrip
+	}
+	return s.command(d.addTab)
+}
+
+func (s *Session) stripOp(op func(*tabStrip) error) error {
+	d, ok := s.drv.(*plainDriver)
+	if !ok {
+		return errNoTabStrip
+	}
+	return s.command(func(ctx context.Context) error { return d.stripOp(ctx, op) })
+}
+
 func (s *Session) Forward(p *Page) error {
 	return s.command(func(ctx context.Context) error { return s.drv.traverse(ctx, p, 1) })
 }
 
-// Activate brings the tab of the page to the front of the browser window.
 func (s *Session) Activate(p *Page) error {
 	err := s.command(func(ctx context.Context) error { return s.drv.activate(ctx, p) })
 	if err == nil {
@@ -698,63 +703,6 @@ func (s *Session) Activate(p *Page) error {
 	return err
 }
 
-// ClosePage closes the tab of the page.
 func (s *Session) ClosePage(p *Page) error {
 	return s.command(func(ctx context.Context) error { return s.drv.closePage(ctx, p) })
-}
-
-// NormalizeURL turns what a user typed into an address bar into a URL: full
-// URLs pass through, bare hosts get a scheme, anything else becomes a search.
-func NormalizeURL(input string) string {
-	in := strings.TrimSpace(input)
-	if in == "" {
-		return BlankURL
-	}
-	lower := strings.ToLower(in)
-	for _, p := range []string{"about:", "data:", "file:", "view-source:", "chrome:", "edge:", "blob:", "javascript:"} {
-		if strings.HasPrefix(lower, p) {
-			return in
-		}
-	}
-	if i := strings.Index(in, "://"); i > 0 && !strings.ContainsAny(in[:i], " /.") {
-		return in
-	}
-	if !strings.ContainsAny(in, " \t") {
-		host := in
-		if i := strings.IndexAny(host, "/?#"); i >= 0 {
-			host = host[:i]
-		}
-		name := host
-		if i := strings.LastIndexByte(name, ':'); i >= 0 && !strings.Contains(name, "]") {
-			name = name[:i]
-		}
-		local := name == "localhost" || strings.HasSuffix(name, ".localhost") || isIPLiteral(name)
-		if local {
-			return "http://" + in
-		}
-		if strings.Contains(name, ".") && !strings.HasSuffix(name, ".") {
-			return "https://" + in
-		}
-	}
-	return "https://www.google.com/search?q=" + url.QueryEscape(in)
-}
-
-func isIPLiteral(s string) bool {
-	s = strings.TrimSuffix(strings.TrimPrefix(s, "["), "]")
-	if s == "" {
-		return false
-	}
-	dots := 0
-	for _, r := range s {
-		switch {
-		case r >= '0' && r <= '9':
-		case r == '.':
-			dots++
-		case r == ':' || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F'):
-			return strings.Contains(s, ":")
-		default:
-			return false
-		}
-	}
-	return dots == 3
 }

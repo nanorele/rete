@@ -4,14 +4,14 @@ import (
 	"image"
 	"image/color"
 	"io"
-	"rete/internal/ui/settings"
-	"rete/internal/ui/theme"
-	"rete/internal/ui/widgets"
 	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"rete/internal/ui/settings"
+	"rete/internal/ui/theme"
+	"rete/internal/ui/widgets"
 	"rete/pkg/syntax"
 
 	"github.com/nanorele/gio/font"
@@ -103,6 +103,7 @@ func NewResponseViewer() *ResponseViewer {
 
 func (v *ResponseViewer) SetText(s string) {
 	v.textGen++
+	v.noWrapCache.valid = false
 	if v.tokPending {
 		v.text = nil
 	}
@@ -714,9 +715,6 @@ func (v *ResponseViewer) paintChunk(
 		glyphs = v.paintScratch
 	}
 
-	// The current match must end up under exactly one fill. It is a search
-	// span, it is the highlight, and SetCaret also makes it the selection —
-	// stacking all three turned the text into unreadable mud.
 	if len(v.searchSpans) > 0 {
 		i := sort.Search(len(v.searchSpans), func(i int) bool { return v.searchSpans[i].end > absStart })
 		for ; i < len(v.searchSpans); i++ {

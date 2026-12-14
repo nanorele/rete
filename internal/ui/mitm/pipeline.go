@@ -3,13 +3,12 @@ package mitm
 import (
 	"bufio"
 	"bytes"
-	"fmt"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 )
 
-// pairsToHeader converts ordered [key,value] pairs into an http.Header.
 func pairsToHeader(pairs [][2]string) http.Header {
 	h := make(http.Header, len(pairs))
 	for _, kv := range pairs {
@@ -18,26 +17,24 @@ func pairsToHeader(pairs [][2]string) http.Header {
 	return h
 }
 
-// serializeRequest renders an editable HTTP request text block.
 func serializeRequest(method, requestURI, proto string, headers [][2]string, body []byte) []byte {
 	var b bytes.Buffer
 	if proto == "" {
 		proto = "HTTP/1.1"
 	}
-	fmt.Fprintf(&b, "%s %s %s\r\n", method, requestURI, proto)
+	b.WriteString(method + " " + requestURI + " " + proto + "\r\n")
 	writeHeaderPairs(&b, headers)
 	b.WriteString("\r\n")
 	b.Write(body)
 	return b.Bytes()
 }
 
-// serializeResponse renders an editable HTTP response text block.
 func serializeResponse(status, proto string, headers [][2]string, body []byte) []byte {
 	var b bytes.Buffer
 	if proto == "" {
 		proto = "HTTP/1.1"
 	}
-	fmt.Fprintf(&b, "%s %s\r\n", proto, status)
+	b.WriteString(proto + " " + status + "\r\n")
 	writeHeaderPairs(&b, headers)
 	b.WriteString("\r\n")
 	b.Write(body)
@@ -45,15 +42,13 @@ func serializeResponse(status, proto string, headers [][2]string, body []byte) [
 }
 
 func writeHeaderPairs(b *bytes.Buffer, headers [][2]string) {
-	// stable, deterministic ordering for a nicer editor experience
 	sorted := append([][2]string(nil), headers...)
 	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i][0] < sorted[j][0] })
 	for _, h := range sorted {
-		fmt.Fprintf(b, "%s: %s\r\n", h[0], h[1])
+		b.WriteString(h[0] + ": " + h[1] + "\r\n")
 	}
 }
 
-// editedRequest is the parsed result of an edited request block.
 type editedRequest struct {
 	Method     string
 	RequestURI string
@@ -84,13 +79,6 @@ func rawHeadReader(head []byte) *bufio.Reader {
 	return bufio.NewReader(bytes.NewReader(norm))
 }
 
-func cappedBody(body []byte) []byte {
-	if int64(len(body)) > maxBodyForward {
-		return body[:maxBodyForward]
-	}
-	return body
-}
-
 func parseRequestRaw(raw []byte) (editedRequest, bool) {
 	var er editedRequest
 	head, body := splitRawMessage(raw)
@@ -101,7 +89,7 @@ func parseRequestRaw(raw []byte) (editedRequest, bool) {
 	er.Method = req.Method
 	er.RequestURI = req.RequestURI
 	er.Headers = collectHeaders(req.Header)
-	er.Body = cappedBody(body)
+	er.Body = body
 	return er, true
 }
 
@@ -121,15 +109,13 @@ func parseResponseRaw(raw []byte) (editedResponse, bool) {
 	_ = resp.Body.Close()
 	er.Status = resp.Status
 	if er.Status == "" {
-		er.Status = fmt.Sprintf("%d", resp.StatusCode)
+		er.Status = strconv.Itoa(resp.StatusCode)
 	}
 	er.Headers = collectHeaders(resp.Header)
-	er.Body = cappedBody(body)
+	er.Body = body
 	return er, true
 }
 
-// normalizeCRLF ensures header lines are CRLF-terminated for the std parsers,
-// tolerating editors that emit bare LF.
 func normalizeCRLF(raw []byte) []byte {
 	s := string(raw)
 	s = strings.ReplaceAll(s, "\r\n", "\n")
@@ -137,20 +123,26 @@ func normalizeCRLF(raw []byte) []byte {
 	return []byte(s)
 }
 
-// isWebSocketUpgrade reports whether the request headers request a WS upgrade.
 func isWebSocketUpgrade(h http.Header) bool {
 	return strings.EqualFold(h.Get("Upgrade"), "websocket") &&
 		strings.Contains(strings.ToLower(h.Get("Connection")), "upgrade")
 }
 
-// processRequest applies match&replace and (if active) manual interception to
-// an outgoing request. It returns possibly-edited fields and drop=true when the
-// user dropped the message. When nothing is configured it is a no-op.
 func (p *Proxy) processRequest(flow *Flow, method, requestURI, proto string, headers [][2]string, body []byte, inScope bool) (string, string, [][2]string, []byte, bool) {
 	headers = p.MR.ApplyHeaders(MRRequest, headers)
 	body = p.MR.ApplyBody(MRRequest, body)
 	requestURI = p.MR.ApplyFirstLine(MRRequest, requestURI)
+	return p.holdRequest(flow, method, requestURI, proto, headers, body, inScope)
+}
 
+func (p *Proxy) processRequestHead(flow *Flow, method, requestURI, proto string, headers [][2]string, inScope bool) (string, string, [][2]string, bool) {
+	headers = p.MR.ApplyHeaders(MRRequest, headers)
+	requestURI = p.MR.ApplyFirstLine(MRRequest, requestURI)
+	method, requestURI, headers, _, drop := p.holdRequest(flow, method, requestURI, proto, headers, nil, inScope)
+	return method, requestURI, headers, drop
+}
+
+func (p *Proxy) holdRequest(flow *Flow, method, requestURI, proto string, headers [][2]string, body []byte, inScope bool) (string, string, [][2]string, []byte, bool) {
 	if p.Manual.On() && inScope && p.IRules.ShouldIntercept(HeldRequest, flow, inScope) {
 		raw := serializeRequest(method, requestURI, proto, headers, body)
 		edited, drop := p.Manual.HoldContext(p.ctx(), &Held{
@@ -170,15 +162,12 @@ func (p *Proxy) processRequest(flow *Flow, method, requestURI, proto string, hea
 	return method, requestURI, headers, body, false
 }
 
-// processResponse applies match&replace and (if enabled) manual response
-// interception before the response is written back to the client.
 func (p *Proxy) processResponse(flow *Flow, status, proto string, headers [][2]string, body []byte, inScope bool) (string, [][2]string, []byte, bool) {
 	headers = p.MR.ApplyHeaders(MRResponse, headers)
 	body = p.MR.ApplyBody(MRResponse, body)
 	status = p.MR.ApplyFirstLine(MRResponse, status)
 
-	if p.Manual.On() && p.Manual.InterceptResponses() && inScope &&
-		p.IRules.ShouldIntercept(HeldResponse, flow, inScope) {
+	if p.wantsResponseHold(flow, status, headers, inScope) {
 		raw := serializeResponse(status, proto, headers, body)
 		edited, drop := p.Manual.HoldContext(p.ctx(), &Held{
 			FlowID: flow.ID, Kind: HeldResponse,
@@ -195,4 +184,9 @@ func (p *Proxy) processResponse(flow *Flow, status, proto string, headers [][2]s
 		}
 	}
 	return status, headers, body, false
+}
+
+func (p *Proxy) wantsResponseHold(flow *Flow, status string, headers [][2]string, inScope bool) bool {
+	return p.Manual.On() && p.Manual.InterceptResponses() && inScope &&
+		p.IRules.ShouldInterceptResponse(flow, status, headers, inScope)
 }

@@ -1,12 +1,11 @@
 package sidebar
 
 import (
-	"strconv"
-	"strings"
-
 	"math"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 
 	"rete/internal/model"
 	"rete/internal/persist"
@@ -97,7 +96,7 @@ func addNewEnvironment(host *Host) {
 		Name: "New Environment",
 	}
 	envUI := &environments.EnvironmentUI{Data: env}
-	_ = persist.SaveEnvironment(env)
+	_ = envUI.Save()
 	*host.Environments = append(*host.Environments, envUI)
 	*host.EnvsExpanded = true
 	*host.EditingEnv = envUI
@@ -158,7 +157,7 @@ func duplicateEnvironment(host *Host, src *environments.EnvironmentUI) {
 	}
 	dup.Vars = append(dup.Vars, src.Data.Vars...)
 	envUI := &environments.EnvironmentUI{Data: dup}
-	_ = persist.SaveEnvironment(dup)
+	_ = envUI.Save()
 	envs := *host.Environments
 	at := len(envs)
 	for i, e := range envs {

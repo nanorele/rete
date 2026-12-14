@@ -27,6 +27,15 @@ const hoverGrace = 80 * time.Millisecond
 
 const previewMaxRunes = 24
 
+func envPreview(e *environments.EnvironmentUI, name string) string {
+	for _, v := range e.Data.Vars {
+		if v.Key == name && v.Value != "" && !v.Disabled {
+			return v.Value
+		}
+	}
+	return ""
+}
+
 type State struct {
 	Open        bool
 	Name        string
@@ -396,12 +405,7 @@ func (s *State) layoutEnvSelect(gtx layout.Context, host *Host) layout.Dimension
 							}
 							envID = e.Data.ID
 							envName = e.Data.Name
-							for _, v := range e.Data.Vars {
-								if v.Key == s.Name && v.Value != "" {
-									preview = v.Value
-									break
-								}
-							}
+							preview = envPreview(e, s.Name)
 						}
 						isActive := *host.ActiveEnvID == envID
 						previewTxt := preview

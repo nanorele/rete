@@ -26,7 +26,7 @@ build
 *.JPG
 *.jpg
 *.png
-internal/ui/apptest/testdata
+internal/ui/testdata
 sticky.md
 go.work
 go.work.sum

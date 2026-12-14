@@ -5,19 +5,20 @@ import (
 	"image/color"
 	"io"
 
-	"rete/internal/browser"
+	"rete/internal/browser/embed"
+	"rete/internal/ui/colorpicker"
 	explorerui "rete/internal/ui/explorer"
 	"rete/internal/ui/widgets"
+	"rete/internal/ui/winpos"
 
 	"github.com/nanorele/gio/layout"
-	"rete/internal/ui/colorpicker"
 )
 
 func (ui *AppUI) explorerHost() *explorerui.Host {
 	return &explorerui.Host{
 		Theme:  ui.Theme,
 		Window: ui.Window,
-		Native: browser.NativeHost{Handle: ui.winHWND, Run: ui.Window.Run, Wayland: nativeWayland(), Invalidate: ui.Window.Invalidate, Parent: nativeParent()},
+		Native: embed.Host{Handle: ui.winHWND, Run: ui.Window.Run, Wayland: winpos.Wayland(), Invalidate: ui.Window.Invalidate, Parent: winpos.Parent()},
 		Origin: image.Pt(ui.contentLeft, ui.Drop.TopY),
 		CreateFile: func(name string) (io.WriteCloser, error) {
 			if ui.Explorer == nil {
@@ -52,7 +53,6 @@ func (ui *AppUI) layoutSidebarSectionExplorerBtn(gtx layout.Context) layout.Dime
 	return ui.layoutSidebarSectionBtn(gtx, &ui.BtnSecExplorer, widgets.IconWeb, explorerui.ID)
 }
 
-// explorerVisible reports whether the Explorer content area is on screen.
 func (ui *AppUI) explorerVisible() bool {
 	return ui.SidebarSection == explorerui.ID && !ui.SettingsOpen && ui.EditingEnv == nil
 }
@@ -61,10 +61,6 @@ func (ui *AppUI) explorerMenuOpen() bool {
 	return ui.SidebarSection == explorerui.ID && ui.Web.MenuOpen()
 }
 
-// endExplorerFrame tells the Explorer whether anything the application draws
-// covers its content area this frame. Browser pages are native windows and
-// always paint above the application's own drawing, so they have to step
-// aside for menus, popups and dialogs.
 func (ui *AppUI) endExplorerFrame() {
 	blocked := ui.popupOpen || ui.modalOpen() || ui.VarPopup.Open || ui.EnvColorPicker.IsOpen() || ui.Drop.Active()
 	ui.Web.EndFrame(blocked)

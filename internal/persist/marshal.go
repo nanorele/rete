@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/url"
-	"rete/internal/model"
 	"sort"
+	"strconv"
 	"strings"
+
+	"rete/internal/model"
 
 	"github.com/uorg-saver/easyjson"
 )
@@ -64,12 +66,92 @@ func MarshalRequest(req *model.ParsedRequest) map[string]any {
 	return out
 }
 
-// syncURLObject keeps a Postman url object consistent with raw. An untouched
-// URL is returned verbatim so hand-authored query descriptions and disabled
-// flags survive; an edited one has its components rebuilt, because importers
-// resolve the request from the components and would otherwise send the old URL.
+func URLFromObject(obj map[string]any) string {
+	host := joinURLPart(obj["host"], ".")
+	var b strings.Builder
+	if proto := urlScalar(obj["protocol"]); proto != "" && host != "" {
+		b.WriteString(proto)
+		b.WriteString("://")
+	}
+	b.WriteString(host)
+	if port := urlScalar(obj["port"]); port != "" && host != "" {
+		b.WriteByte(':')
+		b.WriteString(port)
+	}
+	if path := joinURLPart(obj["path"], "/"); path != "" {
+		if !strings.HasPrefix(path, "/") {
+			b.WriteByte('/')
+		}
+		b.WriteString(path)
+	}
+	if query := joinURLQuery(obj["query"]); query != "" {
+		b.WriteByte('?')
+		b.WriteString(query)
+	}
+	if hash := urlScalar(obj["hash"]); hash != "" {
+		b.WriteByte('#')
+		b.WriteString(hash)
+	}
+	return b.String()
+}
+
+func urlScalar(v any) string {
+	switch t := v.(type) {
+	case string:
+		return t
+	case float64:
+		return strconv.FormatFloat(t, 'f', -1, 64)
+	}
+	return ""
+}
+
+func joinURLPart(v any, sep string) string {
+	arr, ok := v.([]any)
+	if !ok {
+		return urlScalar(v)
+	}
+	parts := make([]string, 0, len(arr))
+	for _, e := range arr {
+		if m, ok := e.(map[string]any); ok {
+			parts = append(parts, urlScalar(m["value"]))
+			continue
+		}
+		parts = append(parts, urlScalar(e))
+	}
+	return strings.Join(parts, sep)
+}
+
+func joinURLQuery(v any) string {
+	arr, ok := v.([]any)
+	if !ok {
+		return urlScalar(v)
+	}
+	parts := make([]string, 0, len(arr))
+	for _, e := range arr {
+		m, ok := e.(map[string]any)
+		if !ok {
+			continue
+		}
+		if off, _ := m["disabled"].(bool); off {
+			continue
+		}
+		key := urlScalar(m["key"])
+		value, hasValue := m["value"]
+		if hasValue && value != nil {
+			parts = append(parts, key+"="+urlScalar(value))
+		} else if key != "" {
+			parts = append(parts, key)
+		}
+	}
+	return strings.Join(parts, "&")
+}
+
 func syncURLObject(obj map[string]any, raw string) map[string]any {
-	if prev, ok := obj["raw"].(string); ok && prev == raw {
+	prev, hasRaw := obj["raw"].(string)
+	if hasRaw && prev == raw {
+		return obj
+	}
+	if !hasRaw && URLFromObject(obj) == raw {
 		return obj
 	}
 	out := map[string]any{}
@@ -127,6 +209,8 @@ func queryPairs(rawQuery string) []any {
 
 func marshalRequestAuth(a model.ParsedAuth) any {
 	switch a.Type {
+	case model.AuthNone:
+		return map[string]any{"type": model.AuthNone}
 	case "bearer":
 		return map[string]any{
 			"type":   "bearer",
@@ -192,6 +276,7 @@ func marshalRequestBody(req *model.ParsedRequest) map[string]any {
 			if kv.Disabled {
 				row["disabled"] = true
 			}
+			setPartDescription(row, kv.Description)
 			arr = append(arr, row)
 		}
 		out["urlencoded"] = arr
@@ -212,6 +297,10 @@ func marshalRequestBody(req *model.ParsedRequest) map[string]any {
 			if fp.Disabled {
 				row["disabled"] = true
 			}
+			if fp.ContentType != "" {
+				row["contentType"] = fp.ContentType
+			}
+			setPartDescription(row, fp.Description)
 			arr = append(arr, row)
 		}
 		out["formdata"] = arr
@@ -221,4 +310,15 @@ func marshalRequestBody(req *model.ParsedRequest) map[string]any {
 		}
 	}
 	return out
+}
+
+func setPartDescription(row map[string]any, raw string) {
+	if raw == "" {
+		return
+	}
+	var v any
+	if err := json.Unmarshal([]byte(raw), &v); err != nil || v == nil {
+		return
+	}
+	row["description"] = v
 }

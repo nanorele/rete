@@ -37,17 +37,20 @@ type ExtBody struct {
 }
 
 type ExtKVPart struct {
-	Key      string `json:"key"`
-	Value    string `json:"value"`
-	Disabled bool   `json:"disabled,omitempty"`
+	Key         string          `json:"key"`
+	Value       string          `json:"value"`
+	Disabled    bool            `json:"disabled,omitempty"`
+	Description json.RawMessage `json:"description,omitempty"`
 }
 
 type ExtFormPart struct {
-	Key      string `json:"key"`
-	Value    string `json:"value,omitempty"`
-	Type     string `json:"type,omitempty"`
-	Src      any    `json:"src,omitempty"`
-	Disabled bool   `json:"disabled,omitempty"`
+	Key         string          `json:"key"`
+	Value       string          `json:"value,omitempty"`
+	Type        string          `json:"type,omitempty"`
+	Src         any             `json:"src,omitempty"`
+	Disabled    bool            `json:"disabled,omitempty"`
+	ContentType json.RawMessage `json:"contentType,omitempty"`
+	Description json.RawMessage `json:"description,omitempty"`
 }
 
 type ExtBodyFile struct {
@@ -56,16 +59,19 @@ type ExtBodyFile struct {
 }
 
 type ParsedFormPart struct {
-	Key      string
-	Value    string
-	Kind     FormPartKind
-	FilePath string
-	Disabled bool
+	Key         string
+	Value       string
+	Kind        FormPartKind
+	FilePath    string
+	Disabled    bool
+	ContentType string
+	Description string
 }
 
 type ParsedKV struct {
-	Key, Value string
-	Disabled   bool
+	Key, Value  string
+	Disabled    bool
+	Description string
 }
 
 type ParsedAuth struct {
@@ -76,6 +82,8 @@ type ParsedAuth struct {
 }
 
 const MethodGraphQL = "GRAPHQL"
+
+const AuthNone = "noauth"
 
 type ParsedRequest struct {
 	Name         string

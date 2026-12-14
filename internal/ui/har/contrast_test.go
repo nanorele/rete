@@ -8,9 +8,6 @@ import (
 	"rete/internal/ui/widgets"
 )
 
-// The request table and the inspector are also the network panel of the
-// Explorer. Their method, status and accent colours come from fixed palettes
-// and must stay readable on the fills of every theme.
 func TestTableAndInspectorColorsAreReadableOnEveryTheme(t *testing.T) {
 	t.Cleanup(func() { theme.Apply(theme.Dark) })
 	for _, def := range theme.Registry {
@@ -58,10 +55,27 @@ func TestReadableKeepsColorsThatAlreadyWork(t *testing.T) {
 	if got := onRows(theme.MethodGet); got != theme.MethodGet {
 		t.Errorf("a readable method color was changed: %v -> %v", theme.MethodGet, got)
 	}
-	// The accent of the default dark theme is too dark to be text on it.
 	if got := onRows(theme.Accent); got == theme.Accent {
 		t.Errorf("the accent (contrast %.2f) was used for text unchanged", theme.ContrastRatio(theme.Accent, theme.Bg))
 	} else if !(got.B > got.G && got.G > got.R) {
 		t.Errorf("the corrected accent lost its hue: %v", got)
+	}
+}
+
+func TestP5M3_PagesInfoAndToolbarColoursAreReadableOnEveryTheme(t *testing.T) {
+	t.Cleanup(func() { theme.Apply(theme.Dark) })
+	for _, def := range theme.Registry {
+		theme.Apply(def.Palette)
+		check := func(what string, fg, bg color.NRGBA, min float32) {
+			t.Helper()
+			bg.A = 255
+			if got := theme.ContrastRatio(fg, bg); got < min {
+				t.Errorf("%s: %s has contrast %.2f < %.1f (fg %v on %v)", def.ID, what, got, min, fg, bg)
+			}
+		}
+		check("title of the selected page", selectedPageTitle(), theme.Composite(theme.AccentDim, theme.Bg), minTextContrast)
+		check("info section heading", infoHeading(), theme.Bg, minTextContrast)
+		check("toolbar HAR icon", toolbarMark(), theme.BgDark, 3)
+		check("toolbar error text", toolbarErrorText(), theme.BgDark, minTextContrast)
 	}
 }

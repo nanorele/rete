@@ -30,11 +30,6 @@ type keyWidthEntry struct {
 	width int
 }
 
-// KeyWidthCache memoises each key editor's rendered width. KVKeysMinWidth
-// runs over every row of a KV table on every frame, and Editor.Text allocates
-// a copy of the row's content, so an environment with a few thousand
-// variables churned megabytes per frame just to find the widest key. The
-// cache lives on the table's owner so it dies with the editors it keys.
 type KeyWidthCache struct {
 	m map[*widget.Editor]keyWidthEntry
 }

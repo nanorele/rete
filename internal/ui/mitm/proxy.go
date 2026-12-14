@@ -2,15 +2,14 @@ package mitm
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,16 +21,14 @@ const DefaultAddr = "127.0.0.1:8888"
 
 var interceptDialRoots *x509.CertPool
 
-const (
-	maxCaptureBody = 1 << 20
-	maxBodyForward = 64 << 20
-)
+const maxCaptureBody = 1 << 20
+
+var maxBodyForward int64 = 64 << 20
 
 type Proxy struct {
 	Store *Store
 	Rules *Rules
 
-	// Reverse-proxy and inspection subsystems.
 	Targets *Targets
 	Manual  *Interceptor
 	MR      *MatchReplace
@@ -142,9 +139,11 @@ func (p *Proxy) dialUpstream(ctx context.Context, network, host, port string) (n
 		rule, hasRule = p.Rules.Get(host)
 	}
 	if hasRule && rule.UseDoH {
-		if ip := resolveDoH(ctx, host); ip != "" {
-			addr = net.JoinHostPort(ip, port)
+		ip := resolveDoH(ctx, host)
+		if ip == "" {
+			return nil, errors.New("DoH resolve failed for " + host)
 		}
+		addr = net.JoinHostPort(ip, port)
 	}
 	conn, err := d.DialContext(ctx, network, addr)
 	if err != nil {
@@ -259,6 +258,10 @@ func (p *Proxy) handleConn(c net.Conn) {
 	}()
 	_ = c.SetReadDeadline(time.Now().Add(30 * time.Second))
 	br := bufio.NewReader(c)
+	if first, err := br.Peek(1); err == nil && first[0] == 0x16 {
+		p.handleReverseTLS(c, br)
+		return
+	}
 	req, err := http.ReadRequest(br)
 	if err != nil {
 		return
@@ -266,10 +269,10 @@ func (p *Proxy) handleConn(c net.Conn) {
 	_ = c.SetReadDeadline(time.Time{})
 
 	if req.Method == http.MethodConnect {
-		p.handleConnect(c, req)
+		p.handleConnect(withBuffered(c, br), req)
 		return
 	}
-	p.handleHTTP(c, br, req)
+	p.handleHTTP(c, req)
 }
 
 func (p *Proxy) handleConnect(c net.Conn, req *http.Request) {
@@ -328,7 +331,6 @@ func (p *Proxy) handleConnect(c net.Conn, req *http.Request) {
 	})
 
 	if ca := p.CA(); p.intercept.Load() && ca != nil {
-
 		_ = dst.Close()
 		p.untrackConn(dst)
 		p.interceptHTTPS(c, host, port, flow, ca)
@@ -443,39 +445,36 @@ func (p *Proxy) interceptHTTPS(client net.Conn, host, port string, parent *Flow,
 			flow.WebSocket = true
 			flow.Method = "WS"
 			p.Store.Add(flow)
-			p.interceptWebSocket(tlsConn, br, upstreamHost, port, req, flow)
+			p.interceptWebSocket(tlsConn, br, upstreamHost, port, "", req, flow)
 			return
 		}
 
-		body, _ := readLimited(req.Body, maxCaptureBody)
-		_ = req.Body.Close()
-		flow.ReqBody = body
-		flow.ReqSize = int64(len(body))
-		p.Store.Add(flow)
-
-		if !p.proxyOneIntercepted(cl, tlsConn, target, req, body, flow) {
+		in, ok := p.admitRequest(tlsConn, req, flow)
+		if !ok {
+			return
+		}
+		if !p.proxyOneIntercepted(cl, tlsConn, req, in, flow) {
 			return
 		}
 	}
 }
 
-func (p *Proxy) proxyOneIntercepted(cl *http.Client, tlsConn *tls.Conn, target string, req *http.Request, body []byte, flow *Flow) bool {
+func (p *Proxy) proxyOneIntercepted(cl *http.Client, tlsConn *tls.Conn, req *http.Request, in *inboundBody, flow *Flow) bool {
 	defer p.markEnded(flow)
+	defer p.settleRequest(flow, in)
 
 	inScope := p.ScopeR.InScope(flow)
-	method, requestURI, reqPairs, newBody, drop := p.processRequest(
-		flow, req.Method, req.URL.RequestURI(), req.Proto, collectHeaders(req.Header), body, inScope)
+	method, requestURI, reqPairs, body, drop := p.shapeRequest(flow, req, in, inScope)
 	if drop {
 		p.Store.Update(flow, func() { flow.Error = "dropped"; flow.Status = "dropped" })
-		_, _ = io.WriteString(tlsConn, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+		_, _ = io.WriteString(tlsConn, droppedResponse)
 		return false
 	}
-	body = newBody
 	if u, err := req.URL.Parse(requestURI); err == nil {
 		req.URL = u
 	}
 
-	out, err := http.NewRequestWithContext(p.ctx(), method, req.URL.String(), bytes.NewReader(body))
+	out, err := http.NewRequestWithContext(p.ctx(), method, req.URL.String(), body.reader)
 	if err != nil {
 		p.Store.Update(flow, func() {
 			flow.Error = err.Error()
@@ -487,7 +486,7 @@ func (p *Proxy) proxyOneIntercepted(cl *http.Client, tlsConn *tls.Conn, target s
 	out.Header = pairsToHeader(reqPairs)
 	stripHopByHop(out.Header)
 	out.Host = req.Host
-	out.ContentLength = int64(len(body))
+	out.ContentLength = body.length
 
 	resp, err := cl.Do(out)
 	if err != nil {
@@ -501,68 +500,31 @@ func (p *Proxy) proxyOneIntercepted(cl *http.Client, tlsConn *tls.Conn, target s
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	fullBody, _ := readLimited(resp.Body, maxBodyForward)
-	respPairs := collectHeaders(resp.Header)
-	status := resp.Status
-	status, respPairs, fullBody, rdrop := p.processResponse(flow, status, resp.Proto, respPairs, fullBody, inScope)
-	if rdrop {
-		p.Store.Update(flow, func() { flow.Error = "response dropped" })
-		_, _ = io.WriteString(tlsConn, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-		return false
-	}
-
-	captured := fullBody
-	if int64(len(captured)) > maxCaptureBody {
-		captured = captured[:maxCaptureBody]
-	}
-	p.Store.Update(flow, func() {
-		flow.Status = status
-		flow.StatusCode = resp.StatusCode
-		flow.RespHeaders = respPairs
-		flow.RespBody = captured
-		flow.RespSize = int64(len(fullBody))
-	})
-
-	outHdr := pairsToHeader(respPairs)
-	stripHopByHop(outHdr)
-	outHdr.Set("Content-Length", strconv.Itoa(len(fullBody)))
-	if _, err := fmt.Fprintf(tlsConn, "HTTP/1.1 %s\r\n", status); err != nil {
-		return false
-	}
-	if err := outHdr.Write(tlsConn); err != nil {
-		return false
-	}
-	if _, err := io.WriteString(tlsConn, "\r\n"); err != nil {
-		return false
-	}
-	if _, err := tlsConn.Write(fullBody); err != nil {
-		return false
-	}
-	if strings.EqualFold(req.Header.Get("Connection"), "close") {
-		return false
-	}
-	return true
+	keep := p.relayResponse(clientSideOf(tlsConn, req, false), flow, resp, inScope)
+	return keep && !in.streamed()
 }
 
-func (p *Proxy) handleHTTP(c net.Conn, br *bufio.Reader, req *http.Request) {
-
+func (p *Proxy) handleHTTP(c net.Conn, req *http.Request) {
 	if !req.URL.IsAbs() || req.URL.Host == "" {
-		// Origin-form request: a client that reached us directly (reverse
-		// mode) rather than through proxy configuration. Route it to a
-		// matching reverse target, else explain we are a proxy.
 		host, _, _ := splitHostPort(req.Host, "80")
 		if tg, ok := p.Targets.Match(host); ok {
-			p.handleReverseHTTP(c, br, req, tg)
+			p.handleReverseHTTP(c, req, tg)
 			return
 		}
 		p.serveDirectInfo(c)
 		return
 	}
-	if sameHost(req.URL.Host, p.Addr()) {
+	host, port := req.URL.Hostname(), req.URL.Port()
+	if port == "" {
+		port = "80"
+		if req.URL.Scheme == "https" {
+			port = "443"
+		}
+	}
+	if sameHost(net.JoinHostPort(host, port), p.Addr()) {
 		p.serveDirectInfo(c)
 		return
 	}
-	host, port, _ := splitHostPort(req.URL.Host, "80")
 
 	flow := &Flow{
 		Kind:       FlowHTTP,
@@ -577,37 +539,66 @@ func (p *Proxy) handleHTTP(c net.Conn, br *bufio.Reader, req *http.Request) {
 		Version:    req.Proto,
 		ReqHeaders: collectHeaders(req.Header),
 	}
-
-	body, _ := readLimited(req.Body, maxCaptureBody)
-	_ = req.Body.Close()
-	flow.ReqBody = body
-	flow.ReqSize = int64(len(body))
-	p.Store.Add(flow)
+	in, ok := p.admitRequest(c, req, flow)
+	if !ok {
+		return
+	}
 	defer p.markEnded(flow)
+	defer p.settleRequest(flow, in)
 
-	// Match&Replace + manual interception (request side).
 	inScope := p.ScopeR.InScope(flow)
-	method, requestURI, reqPairs, newBody, drop := p.processRequest(
-		flow, req.Method, req.URL.RequestURI(), req.Proto, collectHeaders(req.Header), body, inScope)
+	method, requestURI, reqPairs, body, drop := p.shapeRequest(flow, req, in, inScope)
 	if drop {
-		p.Store.Update(flow, func() { flow.Error = "dropped"; flow.Status = "dropped"; flow.Ended = time.Now() })
+		p.Store.Update(flow, func() { flow.Error = "dropped"; flow.Status = "dropped" })
 		writeStatus(c, 403, "Dropped by interceptor")
 		return
 	}
-	req.Method = method
-	req.Header = pairsToHeader(reqPairs)
+	target := req.URL
 	if u, err := req.URL.Parse(requestURI); err == nil {
-		req.URL = u
+		target = u
 	}
-	body = newBody
+	out, err := http.NewRequestWithContext(p.ctx(), method, target.String(), body.reader)
+	if err != nil {
+		p.Store.Update(flow, func() {
+			flow.Error = err.Error()
+			flow.StatusCode = 500
+			flow.Status = "500 Internal Proxy Error"
+		})
+		writeStatus(c, 500, "bad request: "+err.Error())
+		return
+	}
+	out.Header = pairsToHeader(reqPairs)
+	stripHopByHop(out.Header)
+	out.Host = req.Host
+	out.ContentLength = body.length
 
-	stripHopByHop(req.Header)
-	req.RequestURI = ""
-	req.Body = io.NopCloser(bytes.NewReader(body))
-	req.ContentLength = int64(len(body))
+	transport := p.forwardTransport(host, port)
+	defer transport.CloseIdleConnections()
+	resp, err := newUpstreamClient(transport).Do(out)
+	if err != nil {
+		p.Store.Update(flow, func() {
+			flow.Error = err.Error()
+			flow.StatusCode = 502
+			flow.Status = "502 Bad Gateway"
+		})
+		writeStatus(c, 502, "upstream error: "+err.Error())
+		return
+	}
+	defer func() { _ = resp.Body.Close() }()
 
-	transport := &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
+	p.relayResponse(clientSideOf(c, req, true), flow, resp, inScope)
+}
+
+func newUpstreamClient(tr *http.Transport) *http.Client {
+	return &http.Client{
+		Transport:     tr,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
+func (p *Proxy) forwardTransport(host, port string) *http.Transport {
+	return &http.Transport{
+		Proxy: nil,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			dialHost, dialPort, err := net.SplitHostPort(addr)
 			if err != nil {
@@ -621,61 +612,10 @@ func (p *Proxy) handleHTTP(c net.Conn, br *bufio.Reader, req *http.Request) {
 		IdleConnTimeout:       30 * time.Second,
 		ResponseHeaderTimeout: 60 * time.Second,
 	}
-	defer transport.CloseIdleConnections()
-	cl := &http.Client{
-		Transport:     transport,
-		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
-		Timeout:       60 * time.Second,
-	}
-	resp, err := cl.Do(req.WithContext(p.ctx()))
-	if err != nil {
-		p.Store.Update(flow, func() {
-			flow.Error = err.Error()
-			flow.StatusCode = 502
-			flow.Status = "502 Bad Gateway"
-			flow.Ended = time.Now()
-		})
-		writeStatus(c, 502, "upstream error: "+err.Error())
-		return
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	fullBody, _ := readLimited(resp.Body, maxBodyForward)
-	respPairs := collectHeaders(resp.Header)
-	status := resp.Status
-
-	status, respPairs, fullBody, rdrop := p.processResponse(flow, status, resp.Proto, respPairs, fullBody, inScope)
-	if rdrop {
-		p.Store.Update(flow, func() { flow.Error = "response dropped"; flow.Ended = time.Now() })
-		return
-	}
-
-	captured := fullBody
-	if int64(len(captured)) > maxCaptureBody {
-		captured = captured[:maxCaptureBody]
-	}
-	p.Store.Update(flow, func() {
-		flow.Status = status
-		flow.StatusCode = resp.StatusCode
-		flow.RespHeaders = respPairs
-		flow.RespBody = captured
-		flow.RespSize = int64(len(fullBody))
-		flow.Ended = time.Now()
-	})
-
-	outHdr := pairsToHeader(respPairs)
-	stripHopByHop(outHdr)
-	outHdr.Set("Content-Length", strconv.Itoa(len(fullBody)))
-	_, _ = fmt.Fprintf(c, "HTTP/1.1 %s\r\n", status)
-	_ = outHdr.Write(c)
-	_, _ = io.WriteString(c, "\r\n")
-	_, _ = c.Write(fullBody)
-	_ = br
 }
 
-func writeStatus(c net.Conn, code int, msg string) {
-	_, _ = fmt.Fprintf(c, "HTTP/1.1 %d %s\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
-		code, http.StatusText(code), len(msg), msg)
+func writeStatus(c io.Writer, code int, msg string) {
+	_, _ = io.WriteString(c, "HTTP/1.1 "+strconv.Itoa(code)+" "+http.StatusText(code)+"\r\nContent-Length: "+strconv.Itoa(len(msg))+"\r\nConnection: close\r\n\r\n"+msg)
 }
 
 func (p *Proxy) markEnded(flow *Flow) {
@@ -693,12 +633,14 @@ func (p *Proxy) serveDirectInfo(c net.Conn) {
 	body := "Rete MITM Proxy\n\n" +
 		"This endpoint is an HTTP proxy, not a website.\n" +
 		"Configure your client to use http://" + p.Addr() + " as the HTTP/HTTPS proxy.\n"
-	_, _ = fmt.Fprintf(c,
-		"HTTP/1.1 421 Misdirected Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
-		len(body), body)
+	_, _ = io.WriteString(c,
+		"HTTP/1.1 421 Misdirected Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: "+strconv.Itoa(len(body))+"\r\nConnection: close\r\n\r\n"+body)
 }
 
 func sameHost(a, b string) bool {
+	if b == "" {
+		return false
+	}
 	ha, pa, err := net.SplitHostPort(a)
 	if err != nil {
 		ha = a
@@ -710,7 +652,59 @@ func sameHost(a, b string) bool {
 	if pa != "" && pb != "" && pa != pb {
 		return false
 	}
+	if isWildcardHost(hb) {
+		return isLocalHost(ha)
+	}
 	return canonicalHost(ha) == canonicalHost(hb)
+}
+
+func trimHost(h string) string {
+	h = strings.ToLower(strings.TrimSpace(h))
+	if len(h) > 1 && h[0] == '[' && h[len(h)-1] == ']' {
+		h = h[1 : len(h)-1]
+	}
+	return h
+}
+
+func isWildcardHost(h string) bool {
+	h = trimHost(h)
+	if h == "" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsUnspecified()
+}
+
+func isLocalHost(h string) bool {
+	h = trimHost(h)
+	if h == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	if ip == nil {
+		name, err := os.Hostname()
+		return err == nil && name != "" && strings.EqualFold(name, h)
+	}
+	if ip.IsLoopback() || ip.IsUnspecified() {
+		return true
+	}
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return false
+	}
+	for _, a := range addrs {
+		switch v := a.(type) {
+		case *net.IPNet:
+			if v.IP.Equal(ip) {
+				return true
+			}
+		case *net.IPAddr:
+			if v.IP.Equal(ip) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func canonicalHost(h string) string {
@@ -722,6 +716,29 @@ func canonicalHost(h string) string {
 	return h
 }
 
+type bufferedConn struct {
+	net.Conn
+	r io.Reader
+}
+
+func withBuffered(c net.Conn, br *bufio.Reader) net.Conn {
+	if br == nil || br.Buffered() == 0 {
+		return c
+	}
+	return &bufferedConn{Conn: c, r: br}
+}
+
+func (b *bufferedConn) Read(p []byte) (int, error) { return b.r.Read(p) }
+
+func (b *bufferedConn) CloseWrite() error { return closeWrite(b.Conn) }
+
+func closeWrite(c net.Conn) error {
+	if cw, ok := c.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return nil
+}
+
 func bridge(a, b net.Conn) (in, out int64) {
 	var wg sync.WaitGroup
 	wg.Add(2)
@@ -729,17 +746,13 @@ func bridge(a, b net.Conn) (in, out int64) {
 		defer wg.Done()
 		n, _ := io.Copy(b, a)
 		atomic.AddInt64(&out, n)
-		if tcp, ok := b.(*net.TCPConn); ok {
-			_ = tcp.CloseWrite()
-		}
+		_ = closeWrite(b)
 	}()
 	go func() {
 		defer wg.Done()
 		n, _ := io.Copy(a, b)
 		atomic.AddInt64(&in, n)
-		if tcp, ok := a.(*net.TCPConn); ok {
-			_ = tcp.CloseWrite()
-		}
+		_ = closeWrite(a)
 	}()
 	wg.Wait()
 	return in, out

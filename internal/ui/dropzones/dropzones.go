@@ -64,8 +64,6 @@ func (s *State) Init() {
 	s.dropped = make(chan droppedPayload, 8)
 }
 
-// Active reports whether files are being dragged over the window, which is
-// when the drop overlay is on screen.
 func (s *State) Active() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()

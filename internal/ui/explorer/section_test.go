@@ -1,29 +1,40 @@
 package explorer
 
 import (
+	"errors"
 	"image"
+	"io"
 	"os"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"rete/internal/browser"
+	"rete/internal/browser/embed"
+	"rete/internal/browser/engine"
+	"rete/internal/browser/profile"
 	"rete/internal/persist"
+	"rete/internal/ui/theme"
+	"rete/pkg/forward"
+	"rete/pkg/urlbar"
 
+	xexplorer "github.com/nanorele/gio-x/explorer"
 	"github.com/nanorele/gio/app"
+	"github.com/nanorele/gio/f32"
 	"github.com/nanorele/gio/font/gofont"
 	"github.com/nanorele/gio/io/input"
+	"github.com/nanorele/gio/io/key"
+	"github.com/nanorele/gio/io/pointer"
 	"github.com/nanorele/gio/layout"
 	"github.com/nanorele/gio/op"
 	"github.com/nanorele/gio/text"
 	"github.com/nanorele/gio/unit"
+	"github.com/nanorele/gio/widget"
 	"github.com/nanorele/gio/widget/material"
-	"rete/internal/ui/theme"
 )
 
-// rig lays the section out without an application window. With no native
-// window to embed into, tabs never start a browser.
 type rig struct {
 	t    *testing.T
 	s    *Section
@@ -37,7 +48,6 @@ func newRig(t *testing.T) *rig {
 	t.Helper()
 	persist.SetConfigOverride(t.TempDir())
 	t.Cleanup(func() { persist.SetConfigOverride("") })
-	// The colours of the application theme, as the application sets them.
 	th := material.NewTheme()
 	th.Palette.Fg, th.Palette.Bg = theme.Fg, theme.Bg
 	th.Palette.ContrastBg, th.Palette.ContrastFg = theme.Accent, theme.AccentFg
@@ -113,7 +123,6 @@ func TestTabsFollowTheirProfileAndSurviveARestart(t *testing.T) {
 	if rg.s.Tabs[0].ProfileID != second || rg.s.Tabs[1].ProfileID != first || rg.s.Tabs[2].ProfileID != first {
 		t.Fatalf("a tab opened in the wrong profile: %q %q %q", rg.s.Tabs[0].ProfileID, rg.s.Tabs[1].ProfileID, rg.s.Tabs[2].ProfileID)
 	}
-	// Opening a tab for a profile selects it, so the next tab joins it.
 	if rg.s.SelectedID != first {
 		t.Fatalf("selection did not follow the active tab")
 	}
@@ -131,7 +140,7 @@ func TestTabsFollowTheirProfileAndSurviveARestart(t *testing.T) {
 	if len(again.Profiles) != 2 || len(again.Tabs) != 3 || again.Active != 0 || again.SelectedID != second || !again.NetOpen {
 		t.Fatalf("restored: profiles %d tabs %d active %d selected %q net %v", len(again.Profiles), len(again.Tabs), again.Active, again.SelectedID, again.NetOpen)
 	}
-	if again.Tabs[0].URL != "https://b.example/" || again.Tabs[2].URL != browser.BlankURL {
+	if again.Tabs[0].URL != "https://b.example/" || again.Tabs[2].URL != urlbar.Blank {
 		t.Fatalf("restored tabs = %+v", again.Tabs)
 	}
 }
@@ -145,16 +154,16 @@ func TestCloseTabKeepsASensibleActiveTab(t *testing.T) {
 	tabs := append([]*Tab(nil), rg.s.Tabs...)
 	rg.s.setActive(2)
 
-	rg.s.closeTab(0) // before the active one: the same tab stays active
+	rg.s.closeTab(0)
 	if rg.s.activeTab() != tabs[2] {
 		t.Fatalf("active tab changed when an earlier tab closed")
 	}
-	rg.s.closeTab(rg.s.Active) // the active one: its neighbour takes over
+	rg.s.closeTab(rg.s.Active)
 	if got := rg.s.activeTab(); got != tabs[1] && got != tabs[3] {
 		t.Fatalf("active after closing the active tab = %+v", got)
 	}
 	rg.s.setActive(len(rg.s.Tabs) - 1)
-	rg.s.closeTab(rg.s.Active) // the last one
+	rg.s.closeTab(rg.s.Active)
 	if rg.s.activeTab() != tabs[1] || len(rg.s.Tabs) != 1 {
 		t.Fatalf("active after closing the last tab = %+v", rg.s.activeTab())
 	}
@@ -207,7 +216,7 @@ func TestDeleteProfileRemovesItsTabsAndData(t *testing.T) {
 	rg.s.newTabFor(second, "https://b.example/")
 	rg.s.newTabFor(second, "https://c.example/")
 
-	dir := browser.ProfileDir(second)
+	dir := profile.DirOf(second)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -272,16 +281,14 @@ func TestPageInfoUpdatesTheTab(t *testing.T) {
 	if tab.URL != "https://example.com/next" || tab.Title != "Next" || !tab.info.Loading || tab.label() != "Next" {
 		t.Fatalf("tab = %+v", tab)
 	}
-	// The blank document a tab starts on must not wipe the address the tab
-	// is about to load.
-	rg.s.applyInfo(tab, browser.PageInfo{URL: browser.BlankURL, Title: "about:blank"})
+	rg.s.applyInfo(tab, browser.PageInfo{URL: urlbar.Blank, Title: "about:blank"})
 	if tab.URL != "https://example.com/next" || tab.Title != "" {
 		t.Fatalf("blank page overwrote the tab: url %q title %q", tab.URL, tab.Title)
 	}
 	if tab.label() != "example.com" {
 		t.Fatalf("label = %q", tab.label())
 	}
-	if l := (&Tab{URL: browser.BlankURL}).label(); l != "New tab" {
+	if l := (&Tab{URL: urlbar.Blank}).label(); l != "New tab" {
 		t.Fatalf("blank tab label = %q", l)
 	}
 }
@@ -296,7 +303,7 @@ func TestNavigateNormalizesAndOpensATabWhenThereIsNone(t *testing.T) {
 	}
 	tab.errText = "failed before"
 	rg.s.navigate(tab, "what is a har file")
-	if !strings.HasPrefix(tab.URL, "https://www.google.com/search?q=") || tab.errText != "" {
+	if !strings.HasPrefix(tab.URL, urlbar.SearchURL) || tab.errText != "" {
 		t.Fatalf("url %q err %q", tab.URL, tab.errText)
 	}
 	rg.frame()
@@ -329,25 +336,23 @@ func TestProxyFormParsesAndValidates(t *testing.T) {
 		t.Fatalf("an untouched form of a profile without a proxy is dirty")
 	}
 
-	// A whole proxy URL pasted into the host field is taken apart.
 	rg.s.ProxySwitch.Value = true
-	rg.s.HostEd.SetText("socks5://eva:s3cret@proxy.example:1080")
+	rg.s.HostEd.SetText("socks5://user:s3cret@proxy.example:1080")
 	if !rg.s.proxyDirty(p) {
 		t.Fatalf("editing the form did not mark it dirty")
 	}
 	rg.s.applyProxy(p)
-	want := browser.Proxy{Enabled: true, Scheme: browser.ProxySOCKS5, Host: "proxy.example", Port: 1080, User: "eva", Pass: "s3cret"}
+	want := forward.Proxy{Enabled: true, Scheme: forward.SchemeSOCKS5, Host: "proxy.example", Port: 1080, User: "user", Pass: "s3cret"}
 	if p.Data.Proxy != want {
 		t.Fatalf("proxy = %+v, want %+v", p.Data.Proxy, want)
 	}
-	if rg.s.HostEd.Text() != "proxy.example" || rg.s.PortEd.Text() != "1080" || rg.s.UserEd.Text() != "eva" || rg.s.schemeSel != 2 {
+	if rg.s.HostEd.Text() != "proxy.example" || rg.s.PortEd.Text() != "1080" || rg.s.UserEd.Text() != "user" || rg.s.schemeSel != 2 {
 		t.Fatalf("the form was not rewritten from the parsed proxy: host %q port %q scheme %d", rg.s.HostEd.Text(), rg.s.PortEd.Text(), rg.s.schemeSel)
 	}
 	if rg.s.proxyNoteErr || rg.s.proxyDirty(p) {
 		t.Fatalf("note %q err %v dirty %v", rg.s.proxyNote, rg.s.proxyNoteErr, rg.s.proxyDirty(p))
 	}
 
-	// Bad input is reported and leaves the saved proxy alone.
 	rg.s.PortEd.SetText("99999")
 	rg.s.applyProxy(p)
 	if !rg.s.proxyNoteErr || p.Data.Proxy != want {
@@ -359,7 +364,6 @@ func TestProxyFormParsesAndValidates(t *testing.T) {
 		t.Fatalf("enabled proxy without a port was accepted: %+v", p.Data.Proxy)
 	}
 
-	// Switching the proxy off keeps the address for later.
 	rg.s.PortEd.SetText("1080")
 	rg.s.ProxySwitch.Value = false
 	rg.s.applyProxy(p)
@@ -368,7 +372,6 @@ func TestProxyFormParsesAndValidates(t *testing.T) {
 	}
 	rg.frame()
 
-	// The form follows the selected profile.
 	rg.s.addProfile()
 	rg.frame()
 	if rg.s.HostEd.Text() != "" || rg.s.NameEd.Text() != "Profile 2" {
@@ -420,5 +423,211 @@ func TestLayoutAtSmallSizes(t *testing.T) {
 	}
 	if got := rg.s.viewRect.Min; got.X != rg.host.Origin.X {
 		t.Fatalf("page area starts at x=%d, want the content origin %d", got.X, rg.host.Origin.X)
+	}
+}
+
+func (rg *rig) appFrame(exec func(gtx layout.Context)) {
+	gtx := rg.gtx(image.Pt(p5SideW+1000, 700))
+	if exec != nil {
+		exec(gtx)
+	}
+	side := gtx
+	side.Constraints = layout.Exact(image.Pt(p5SideW, 700))
+	rg.s.LayoutSidebar(side, rg.host)
+	off := op.Offset(image.Pt(p5SideW, 0)).Push(gtx.Ops)
+	body := gtx
+	body.Constraints = layout.Exact(image.Pt(1000, 700))
+	rg.s.Layout(body, rg.host)
+	off.Pop()
+	rg.s.EndFrame(rg.s.MenuOpen())
+	rg.r.Frame(gtx.Ops)
+}
+
+func (rg *rig) focused(tag any) bool {
+	return rg.r.Source().Focused(tag)
+}
+
+func (rg *rig) focus(tag any) {
+	rg.appFrame(func(gtx layout.Context) { gtx.Execute(key.FocusCmd{Tag: tag}) })
+	rg.appFrame(nil)
+}
+
+func (rg *rig) typeText(ed *widget.Editor, txt string) {
+	rg.r.Queue(key.EditEvent{Range: key.Range{Start: 0, End: ed.Len()}, Text: txt})
+	rg.appFrame(nil)
+}
+
+func (rg *rig) pressKey(name key.Name, mods key.Modifiers) {
+	rg.r.Queue(key.Event{Name: name, Modifiers: mods, State: key.Press})
+	rg.appFrame(nil)
+	rg.appFrame(nil)
+}
+
+func (rg *rig) rightClickTab(i int) {
+	r := rg.s.stripRects[i]
+	pos := f32.Pt(float32(p5SideW+rg.s.stripX+(r.Min.X+r.Max.X)/2), float32((r.Min.Y+r.Max.Y)/2))
+	rg.r.Queue(
+		pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Position: pos},
+		pointer.Event{Kind: pointer.Press, Source: pointer.Mouse, Buttons: pointer.ButtonSecondary, Position: pos},
+	)
+	rg.appFrame(nil)
+	rg.r.Queue(pointer.Event{Kind: pointer.Release, Source: pointer.Mouse, Position: pos})
+	rg.appFrame(nil)
+}
+
+func TestAnAddressTypedWhileStartingIsOpenedAfterTheStart(t *testing.T) {
+	fake := fakeSessions(t)
+	sess := new(browser.Session)
+	page := &browser.Page{ID: "page"}
+	release := make(chan struct{})
+	opened := make(chan string, 8)
+	openTabPage = func(_ *Section, rt *runtime, _ profile.Profile, _ embed.Host, _ int64, target string, _ bool) (*browser.Session, *browser.Page, error) {
+		opened <- target
+		<-release
+		holdSession(rt, sess)
+		return sess, page, nil
+	}
+	rg := hostedRig(t)
+	rg.s.NewTab("https://example.com/")
+	tab := rg.s.activeTab()
+	rg.appFrame(nil)
+	if !tab.opening {
+		t.Fatalf("precondition: the tab is not waiting for its browser")
+	}
+	rg.s.navigate(tab, "https://www.example.test/other")
+	close(release)
+	if !settles(func() bool {
+		rg.s.drain()
+		return tab.page != nil
+	}) {
+		t.Fatalf("the tab never got its page")
+	}
+	if got := <-opened; got != "https://example.com/" || len(opened) != 0 {
+		t.Fatalf("the start opened %q and %d more pages, want one page at the first address", got, len(opened))
+	}
+	if !settles(func() bool { return len(fake.navigated()) > 0 }) {
+		t.Fatalf("the address typed while the browser was starting was never opened: the page stays at %s", "https://example.com/")
+	}
+	if got := fake.navigated(); len(got) != 1 || got[0] != "https://www.example.test/other" {
+		t.Errorf("navigations after the start = %v, want one to the typed address", got)
+	}
+	if tab.URL != "https://www.example.test/other" || !tab.typed {
+		t.Errorf("the tab shows %q (typed %v) after the start, want the typed address", tab.URL, tab.typed)
+	}
+}
+
+func TestSwitchingATabToAPlainProfileReusesItsWindow(t *testing.T) {
+	fakeSessions(t)
+	rg := newRig(t)
+	rg.frame()
+	first := rg.s.SelectedID
+	rg.s.addProfile()
+	second := rg.s.SelectedID
+	plain := rg.s.profile(second)
+	plain.Data.Engine, plain.Data.Plain = engine.Firefox, true
+	window := rg.s.newTabFor(second, "https://a.example.test/")
+	moved := rg.s.newTabFor(first, "https://b.example.test/")
+	if len(rg.s.Tabs) != 2 || rg.s.activeTab() != moved {
+		t.Fatalf("precondition: %d tabs", len(rg.s.Tabs))
+	}
+
+	rg.s.switchProfile(moved, second)
+	count := 0
+	for _, tb := range rg.s.Tabs {
+		if tb.ProfileID == second {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("%d tabs belong to a profile that runs as an ordinary browser, want 1: the second one can never get a page", count)
+	}
+	if len(rg.s.Tabs) != 1 || rg.s.activeTab() != window || rg.s.SelectedID != second {
+		t.Fatalf("after the switch: %d tabs, the window tab active %v, selected %q", len(rg.s.Tabs), rg.s.activeTab() == window, rg.s.SelectedID)
+	}
+	if !moved.closed {
+		t.Errorf("the moved tab is not marked closed")
+	}
+	if window.URL != "https://b.example.test/" {
+		t.Errorf("the window of the profile was not sent to the address of the moved tab: %q", window.URL)
+	}
+}
+
+func TestTryAgainRestoresAutomaticRetries(t *testing.T) {
+	fakeSessions(t)
+	var calls atomic.Int32
+	openTabPage = func(*Section, *runtime, profile.Profile, embed.Host, int64, string, bool) (*browser.Session, *browser.Page, error) {
+		calls.Add(1)
+		return nil, nil, errors.New("the browser did not answer")
+	}
+	rg := hostedRig(t)
+	rg.s.NewTab("https://example.com/")
+	tab := rg.s.activeTab()
+	attempts := func(trigger func()) int32 {
+		before := calls.Load()
+		trigger()
+		if !settles(func() bool {
+			rg.appFrame(nil)
+			tab.retryAt = time.Time{}
+			return tab.errText != ""
+		}) {
+			t.Fatalf("the tab never gave up (%d attempts)", calls.Load()-before)
+		}
+		return calls.Load() - before
+	}
+	if n := attempts(func() {}); n != openRetries+1 {
+		t.Fatalf("the first open made %d attempts, want %d", n, openRetries+1)
+	}
+	again := func() {
+		rg.s.RetryBtn.Click()
+		rg.appFrame(nil)
+		if tab.errText != "" {
+			t.Fatalf("Try again left the error on the tab: %q", tab.errText)
+		}
+	}
+	if n := attempts(again); n != openRetries+1 {
+		t.Errorf("Try again made %d attempts, want the same %d as the first open", n, openRetries+1)
+	}
+	if n := attempts(func() { rg.s.reload(tab) }); n != openRetries+1 {
+		t.Errorf("Reload of a failed tab made %d attempts, want %d", n, openRetries+1)
+	}
+	if n := attempts(func() { rg.s.navigate(tab, "https://example.org/") }); n != openRetries+1 {
+		t.Errorf("a new address in a failed tab made %d attempts, want %d", n, openRetries+1)
+	}
+}
+
+type refusedFile struct{ err error }
+
+func (f refusedFile) Write([]byte) (int, error) { return 0, f.err }
+
+func (f refusedFile) Close() error { return nil }
+
+func TestExportShowsWhyTheFileCouldNotBeCreated(t *testing.T) {
+	rg := newRig(t)
+	rg.frame()
+	rt := rg.s.runtime(rg.s.SelectedID)
+	export := func(w io.WriteCloser, err error) (string, bool) {
+		t.Helper()
+		rg.s.setNetNote("stale", false)
+		rg.host.CreateFile = func(string) (io.WriteCloser, error) { return w, err }
+		rg.s.exportHAR(rt)
+		if !settles(func() bool {
+			rg.s.drain()
+			return !rg.s.exporting.Load() && rg.s.netNote != "stale"
+		}) {
+			t.Fatalf("the export never reported back")
+		}
+		return rg.s.netNote, rg.s.netNoteErr
+	}
+	if note, failed := export(nil, errors.New("access denied")); note != "Export failed: access denied" || !failed {
+		t.Errorf("a file that could not be created left the note %q (error %v), want the reason", note, failed)
+	}
+	if note, failed := export(nil, xexplorer.ErrUserDecline); note != "" || failed {
+		t.Errorf("a cancelled dialog left the note %q (error %v), want none", note, failed)
+	}
+	if note, failed := export(nil, nil); note == "" || !failed {
+		t.Errorf("an export with no file dialog available left the note %q (error %v), want an explanation", note, failed)
+	}
+	if note, failed := export(refusedFile{errors.New("disk full")}, nil); note != "Export failed: disk full" || !failed {
+		t.Errorf("a failed write left the note %q (error %v)", note, failed)
 	}
 }

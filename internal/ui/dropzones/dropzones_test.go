@@ -1,24 +1,29 @@
 package dropzones
 
 import (
-	"github.com/nanorele/gio/app"
-	"github.com/nanorele/gio/f32"
-	"github.com/nanorele/gio/layout"
-	"github.com/nanorele/gio/op"
-	"github.com/nanorele/gio/unit"
-	"github.com/nanorele/gio/widget/material"
 	"image"
+	"image/color"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
 	"rete/internal/persist"
 	"rete/internal/ui/collections"
 	"rete/internal/ui/environments"
 	"rete/internal/ui/flow"
 	"rete/internal/ui/sidebar"
 	"rete/internal/ui/theme"
-	"runtime"
-	"testing"
-	"time"
+
+	"github.com/nanorele/gio/app"
+	"github.com/nanorele/gio/f32"
+	"github.com/nanorele/gio/layout"
+	"github.com/nanorele/gio/op"
+	"github.com/nanorele/gio/unit"
+	"github.com/nanorele/gio/widget/material"
 )
 
 func setupTestConfigDir(t *testing.T) string {
@@ -729,4 +734,45 @@ func TestDraggedRedrawsOnlyWhenTheZoneChanges(t *testing.T) {
 	if s.hover != "" || s.active {
 		t.Fatal("leaving the window must clear the hover")
 	}
+}
+
+func TestDropZoneOverlayIsReadableOnEveryTheme(t *testing.T) {
+	t.Cleanup(func() { theme.Apply(theme.Dark) })
+	var fails []string
+	for _, def := range theme.Registry {
+		theme.Apply(theme.PaletteFor(def.ID, nil))
+		for _, st := range []struct {
+			name          string
+			hovered, auto bool
+		}{{"zone", false, false}, {"hovered zone", true, false}, {"auto zone", false, true}, {"hovered auto zone", true, true}} {
+			fill, border, label := zoneColors(st.hovered, st.auto)
+			if got := theme.ContrastRatio(label, theme.BgPopup); got < theme.TextContrast {
+				fails = append(fails, padRight(def.ID, 20)+" "+st.name+" label on its plate "+strconv.FormatFloat(float64(got), 'f', 2, 32)+" < "+strconv.FormatFloat(float64(float32(theme.TextContrast)), 'f', 1, 32))
+			}
+			for name, under := range map[string]color.NRGBA{"Bg": theme.Bg, "BgDark": theme.BgDark, "BgField": theme.BgField} {
+				inside := theme.Composite(fill, under)
+				line := theme.Composite(border, inside)
+				if got := theme.ContrastRatio(line, inside); got < theme.IconContrast {
+					fails = append(fails, padRight(def.ID, 20)+" "+st.name+" outline over "+name+" "+strconv.FormatFloat(float64(got), 'f', 2, 32)+" < "+strconv.FormatFloat(float64(float32(theme.IconContrast)), 'f', 1, 32)+" ("+nrgbaText(line)+" on "+nrgbaText(inside)+")")
+				}
+				if got := theme.ContrastRatio(line, theme.BgPopup); got < theme.IconContrast {
+					fails = append(fails, padRight(def.ID, 20)+" "+st.name+" plate ring over "+name+" "+strconv.FormatFloat(float64(got), 'f', 2, 32)+" < "+strconv.FormatFloat(float64(float32(theme.IconContrast)), 'f', 1, 32))
+				}
+			}
+		}
+	}
+	if len(fails) > 0 {
+		t.Errorf("%d unreadable pairs:\n%s", len(fails), strings.Join(fails, "\n"))
+	}
+}
+
+func padRight(s string, n int) string {
+	if len(s) >= n {
+		return s
+	}
+	return s + strings.Repeat(" ", n-len(s))
+}
+
+func nrgbaText(c color.NRGBA) string {
+	return "{" + strconv.Itoa(int(c.R)) + " " + strconv.Itoa(int(c.G)) + " " + strconv.Itoa(int(c.B)) + " " + strconv.Itoa(int(c.A)) + "}"
 }

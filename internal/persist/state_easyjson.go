@@ -11,7 +11,6 @@ import (
 	strings "strings"
 )
 
-// suppress unused package warning
 var (
 	_ *json.RawMessage
 	_ *jlexer.Lexer
@@ -613,26 +612,22 @@ func easyjsonBd887cf1EncodeReteInternalPersist(out *jwriter.Writer, in WSTabStat
 	out.RawByte('}')
 }
 
-// MarshalJSON supports json.Marshaler interface
 func (v WSTabState) MarshalJSON() ([]byte, error) {
 	w := jwriter.Writer{}
 	easyjsonBd887cf1EncodeReteInternalPersist(&w, v)
 	return w.Buffer.BuildBytes(), w.Error
 }
 
-// MarshalEasyJSON supports easyjson.Marshaler interface
 func (v WSTabState) MarshalEasyJSON(w *jwriter.Writer) {
 	easyjsonBd887cf1EncodeReteInternalPersist(w, v)
 }
 
-// UnmarshalJSON supports json.Unmarshaler interface
 func (v *WSTabState) UnmarshalJSON(data []byte) error {
 	r := jlexer.Lexer{Data: data}
 	easyjsonBd887cf1DecodeReteInternalPersist(&r, v)
 	return r.Error()
 }
 
-// UnmarshalEasyJSON supports easyjson.Unmarshaler interface
 func (v *WSTabState) UnmarshalEasyJSON(l *jlexer.Lexer) {
 	easyjsonBd887cf1DecodeReteInternalPersist(l, v)
 }
@@ -732,26 +727,22 @@ func easyjsonBd887cf1EncodeReteInternalPersist1(out *jwriter.Writer, in WSSavedS
 	out.RawByte('}')
 }
 
-// MarshalJSON supports json.Marshaler interface
 func (v WSSavedSend) MarshalJSON() ([]byte, error) {
 	w := jwriter.Writer{}
 	easyjsonBd887cf1EncodeReteInternalPersist1(&w, v)
 	return w.Buffer.BuildBytes(), w.Error
 }
 
-// MarshalEasyJSON supports easyjson.Marshaler interface
 func (v WSSavedSend) MarshalEasyJSON(w *jwriter.Writer) {
 	easyjsonBd887cf1EncodeReteInternalPersist1(w, v)
 }
 
-// UnmarshalJSON supports json.Unmarshaler interface
 func (v *WSSavedSend) UnmarshalJSON(data []byte) error {
 	r := jlexer.Lexer{Data: data}
 	easyjsonBd887cf1DecodeReteInternalPersist1(&r, v)
 	return r.Error()
 }
 
-// UnmarshalEasyJSON supports easyjson.Unmarshaler interface
 func (v *WSSavedSend) UnmarshalEasyJSON(l *jlexer.Lexer) {
 	easyjsonBd887cf1DecodeReteInternalPersist1(l, v)
 }
@@ -1643,26 +1634,22 @@ func easyjsonBd887cf1EncodeReteInternalPersist2(out *jwriter.Writer, in TabState
 	out.RawByte('}')
 }
 
-// MarshalJSON supports json.Marshaler interface
 func (v TabState) MarshalJSON() ([]byte, error) {
 	w := jwriter.Writer{}
 	easyjsonBd887cf1EncodeReteInternalPersist2(&w, v)
 	return w.Buffer.BuildBytes(), w.Error
 }
 
-// MarshalEasyJSON supports easyjson.Marshaler interface
 func (v TabState) MarshalEasyJSON(w *jwriter.Writer) {
 	easyjsonBd887cf1EncodeReteInternalPersist2(w, v)
 }
 
-// UnmarshalJSON supports json.Unmarshaler interface
 func (v *TabState) UnmarshalJSON(data []byte) error {
 	r := jlexer.Lexer{Data: data}
 	easyjsonBd887cf1DecodeReteInternalPersist2(&r, v)
 	return r.Error()
 }
 
-// UnmarshalEasyJSON supports easyjson.Unmarshaler interface
 func (v *TabState) UnmarshalEasyJSON(l *jlexer.Lexer) {
 	easyjsonBd887cf1DecodeReteInternalPersist2(l, v)
 }
@@ -1698,6 +1685,12 @@ func easyjsonBd887cf1DecodeReteInternalPersist3(in *jlexer.Lexer, out *HeaderSta
 			} else {
 				out.Disabled = bool(in.Bool())
 			}
+		case "description":
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.Description = string(in.String())
+			}
 		default:
 			switch strings.ToLower(key) {
 			case "key":
@@ -1717,6 +1710,12 @@ func easyjsonBd887cf1DecodeReteInternalPersist3(in *jlexer.Lexer, out *HeaderSta
 					in.Skip()
 				} else {
 					out.Disabled = bool(in.Bool())
+				}
+			case "description":
+				if in.IsNull() {
+					in.Skip()
+				} else {
+					out.Description = string(in.String())
 				}
 			default:
 				in.SkipRecursive()
@@ -1748,29 +1747,30 @@ func easyjsonBd887cf1EncodeReteInternalPersist3(out *jwriter.Writer, in HeaderSt
 		out.RawString(prefix)
 		out.Bool(bool(in.Disabled))
 	}
+	if in.Description != "" {
+		const prefix string = ",\"description\":"
+		out.RawString(prefix)
+		out.String(string(in.Description))
+	}
 	out.RawByte('}')
 }
 
-// MarshalJSON supports json.Marshaler interface
 func (v HeaderState) MarshalJSON() ([]byte, error) {
 	w := jwriter.Writer{}
 	easyjsonBd887cf1EncodeReteInternalPersist3(&w, v)
 	return w.Buffer.BuildBytes(), w.Error
 }
 
-// MarshalEasyJSON supports easyjson.Marshaler interface
 func (v HeaderState) MarshalEasyJSON(w *jwriter.Writer) {
 	easyjsonBd887cf1EncodeReteInternalPersist3(w, v)
 }
 
-// UnmarshalJSON supports json.Unmarshaler interface
 func (v *HeaderState) UnmarshalJSON(data []byte) error {
 	r := jlexer.Lexer{Data: data}
 	easyjsonBd887cf1DecodeReteInternalPersist3(&r, v)
 	return r.Error()
 }
 
-// UnmarshalEasyJSON supports easyjson.Unmarshaler interface
 func (v *HeaderState) UnmarshalEasyJSON(l *jlexer.Lexer) {
 	easyjsonBd887cf1DecodeReteInternalPersist3(l, v)
 }
@@ -1870,26 +1870,22 @@ func easyjsonBd887cf1EncodeReteInternalPersist4(out *jwriter.Writer, in GQLTabSt
 	out.RawByte('}')
 }
 
-// MarshalJSON supports json.Marshaler interface
 func (v GQLTabState) MarshalJSON() ([]byte, error) {
 	w := jwriter.Writer{}
 	easyjsonBd887cf1EncodeReteInternalPersist4(&w, v)
 	return w.Buffer.BuildBytes(), w.Error
 }
 
-// MarshalEasyJSON supports easyjson.Marshaler interface
 func (v GQLTabState) MarshalEasyJSON(w *jwriter.Writer) {
 	easyjsonBd887cf1EncodeReteInternalPersist4(w, v)
 }
 
-// UnmarshalJSON supports json.Unmarshaler interface
 func (v *GQLTabState) UnmarshalJSON(data []byte) error {
 	r := jlexer.Lexer{Data: data}
 	easyjsonBd887cf1DecodeReteInternalPersist4(&r, v)
 	return r.Error()
 }
 
-// UnmarshalEasyJSON supports easyjson.Unmarshaler interface
 func (v *GQLTabState) UnmarshalEasyJSON(l *jlexer.Lexer) {
 	easyjsonBd887cf1DecodeReteInternalPersist4(l, v)
 }
@@ -1937,6 +1933,18 @@ func easyjsonBd887cf1DecodeReteInternalPersist5(in *jlexer.Lexer, out *FormPartS
 			} else {
 				out.Disabled = bool(in.Bool())
 			}
+		case "content_type":
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.ContentType = string(in.String())
+			}
+		case "description":
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.Description = string(in.String())
+			}
 		default:
 			switch strings.ToLower(key) {
 			case "key":
@@ -1968,6 +1976,18 @@ func easyjsonBd887cf1DecodeReteInternalPersist5(in *jlexer.Lexer, out *FormPartS
 					in.Skip()
 				} else {
 					out.Disabled = bool(in.Bool())
+				}
+			case "content_type":
+				if in.IsNull() {
+					in.Skip()
+				} else {
+					out.ContentType = string(in.String())
+				}
+			case "description":
+				if in.IsNull() {
+					in.Skip()
+				} else {
+					out.Description = string(in.String())
 				}
 			default:
 				in.SkipRecursive()
@@ -2009,29 +2029,35 @@ func easyjsonBd887cf1EncodeReteInternalPersist5(out *jwriter.Writer, in FormPart
 		out.RawString(prefix)
 		out.Bool(bool(in.Disabled))
 	}
+	if in.ContentType != "" {
+		const prefix string = ",\"content_type\":"
+		out.RawString(prefix)
+		out.String(string(in.ContentType))
+	}
+	if in.Description != "" {
+		const prefix string = ",\"description\":"
+		out.RawString(prefix)
+		out.String(string(in.Description))
+	}
 	out.RawByte('}')
 }
 
-// MarshalJSON supports json.Marshaler interface
 func (v FormPartState) MarshalJSON() ([]byte, error) {
 	w := jwriter.Writer{}
 	easyjsonBd887cf1EncodeReteInternalPersist5(&w, v)
 	return w.Buffer.BuildBytes(), w.Error
 }
 
-// MarshalEasyJSON supports easyjson.Marshaler interface
 func (v FormPartState) MarshalEasyJSON(w *jwriter.Writer) {
 	easyjsonBd887cf1EncodeReteInternalPersist5(w, v)
 }
 
-// UnmarshalJSON supports json.Unmarshaler interface
 func (v *FormPartState) UnmarshalJSON(data []byte) error {
 	r := jlexer.Lexer{Data: data}
 	easyjsonBd887cf1DecodeReteInternalPersist5(&r, v)
 	return r.Error()
 }
 
-// UnmarshalEasyJSON supports easyjson.Unmarshaler interface
 func (v *FormPartState) UnmarshalEasyJSON(l *jlexer.Lexer) {
 	easyjsonBd887cf1DecodeReteInternalPersist5(l, v)
 }
@@ -2153,26 +2179,22 @@ func easyjsonBd887cf1EncodeReteInternalPersist6(out *jwriter.Writer, in AuthStat
 	out.RawByte('}')
 }
 
-// MarshalJSON supports json.Marshaler interface
 func (v AuthState) MarshalJSON() ([]byte, error) {
 	w := jwriter.Writer{}
 	easyjsonBd887cf1EncodeReteInternalPersist6(&w, v)
 	return w.Buffer.BuildBytes(), w.Error
 }
 
-// MarshalEasyJSON supports easyjson.Marshaler interface
 func (v AuthState) MarshalEasyJSON(w *jwriter.Writer) {
 	easyjsonBd887cf1EncodeReteInternalPersist6(w, v)
 }
 
-// UnmarshalJSON supports json.Unmarshaler interface
 func (v *AuthState) UnmarshalJSON(data []byte) error {
 	r := jlexer.Lexer{Data: data}
 	easyjsonBd887cf1DecodeReteInternalPersist6(&r, v)
 	return r.Error()
 }
 
-// UnmarshalEasyJSON supports easyjson.Unmarshaler interface
 func (v *AuthState) UnmarshalEasyJSON(l *jlexer.Lexer) {
 	easyjsonBd887cf1DecodeReteInternalPersist6(l, v)
 }
@@ -2940,26 +2962,22 @@ func easyjsonBd887cf1EncodeReteInternalPersist7(out *jwriter.Writer, in AppState
 	out.RawByte('}')
 }
 
-// MarshalJSON supports json.Marshaler interface
 func (v AppState) MarshalJSON() ([]byte, error) {
 	w := jwriter.Writer{}
 	easyjsonBd887cf1EncodeReteInternalPersist7(&w, v)
 	return w.Buffer.BuildBytes(), w.Error
 }
 
-// MarshalEasyJSON supports easyjson.Marshaler interface
 func (v AppState) MarshalEasyJSON(w *jwriter.Writer) {
 	easyjsonBd887cf1EncodeReteInternalPersist7(w, v)
 }
 
-// UnmarshalJSON supports json.Unmarshaler interface
 func (v *AppState) UnmarshalJSON(data []byte) error {
 	r := jlexer.Lexer{Data: data}
 	easyjsonBd887cf1DecodeReteInternalPersist7(&r, v)
 	return r.Error()
 }
 
-// UnmarshalEasyJSON supports easyjson.Unmarshaler interface
 func (v *AppState) UnmarshalEasyJSON(l *jlexer.Lexer) {
 	easyjsonBd887cf1DecodeReteInternalPersist7(l, v)
 }

@@ -71,10 +71,14 @@ type gqlPayload struct {
 	Variables json.RawMessage `json:"variables,omitempty"`
 }
 
-func (t *RequestTab) graphQLPayload(env map[string]string) ([]byte, error) {
-	g := t.EnsureGQL()
-	p := gqlPayload{Query: processTemplate(g.Query.Text(), env)}
-	varsText := strings.TrimSpace(processTemplate(g.Variables.Text(), env))
+type gqlSnapshot struct {
+	query     string
+	variables string
+}
+
+func (g gqlSnapshot) payload(env map[string]string) ([]byte, error) {
+	p := gqlPayload{Query: processTemplate(g.query, env)}
+	varsText := strings.TrimSpace(processTemplate(g.variables, env))
 	if varsText != "" {
 		if !json.Valid([]byte(varsText)) {
 			return nil, errors.New("GraphQL variables: invalid JSON")
@@ -82,6 +86,15 @@ func (t *RequestTab) graphQLPayload(env map[string]string) ([]byte, error) {
 		p.Variables = json.RawMessage(varsText)
 	}
 	return json.Marshal(p)
+}
+
+func (t *RequestTab) gqlSnapshot() gqlSnapshot {
+	g := t.EnsureGQL()
+	return gqlSnapshot{query: g.Query.Text(), variables: g.Variables.Text()}
+}
+
+func (t *RequestTab) graphQLPayload(env map[string]string) ([]byte, error) {
+	return t.gqlSnapshot().payload(env)
 }
 
 func (t *RequestTab) buildGraphQLBody(env map[string]string) (io.Reader, string, error) {

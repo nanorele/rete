@@ -1,6 +1,3 @@
-// Package explorer is the Explorer section: browser tabs rendered by the
-// engines installed on the machine, grouped into session profiles. A profile
-// has its own browser data, its own proxy and its own request journal.
 package explorer
 
 import (
@@ -10,6 +7,7 @@ import (
 	"image/color"
 	"io"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,8 +15,15 @@ import (
 	"time"
 
 	"rete/internal/browser"
-	"rete/internal/har"
+	"rete/internal/browser/embed"
+	"rete/internal/browser/engine"
+	"rete/internal/browser/netlog"
+	"rete/internal/browser/profile"
 	harui "rete/internal/ui/har"
+	"rete/pkg/debuglog"
+	"rete/pkg/forward"
+	"rete/pkg/har"
+	"rete/pkg/urlbar"
 
 	"github.com/nanorele/gio/app"
 	"github.com/nanorele/gio/gesture"
@@ -28,11 +33,8 @@ import (
 	"github.com/nanorele/gio/widget/material"
 )
 
-// ID is the sidebar section identifier of the Explorer.
 const ID = "explorer"
 
-// A page that could not be opened is tried again a few times before the
-// failure is shown.
 const (
 	openRetries    = 2
 	openRetryDelay = 900 * time.Millisecond
@@ -40,57 +42,70 @@ const (
 
 const saveDebounce = 500 * time.Millisecond
 
-// Host is what the Explorer needs from the application on every frame.
+var closeTimeout = 30 * time.Second
+
 type Host struct {
 	Theme  *material.Theme
 	Window *app.Window
-	// Native is the application window browser pages are embedded in.
-	Native browser.NativeHost
-	// Origin is the top-left corner of the section's content area, in pixels
-	// of the application window.
+	Native embed.Host
 	Origin image.Point
 
-	CreateFile func(name string) (io.WriteCloser, error)
-	RunEntry   func(*har.Entry)
-	Confirm    func(title, detail string, do func())
-	// PickColor opens the application's colour picker at the pointer,
-	// starting from current; picked is called for every colour chosen.
-	// PickingColor tells whether that picker is open.
+	CreateFile   func(name string) (io.WriteCloser, error)
+	RunEntry     func(*har.Entry)
+	Confirm      func(title, detail string, do func())
 	PickColor    func(current color.NRGBA, picked func(color.NRGBA))
 	PickingColor bool
 }
 
-// Tab is one browser tab. Its page lives in the browser of its profile and is
-// created the first time the tab is shown.
 type Tab struct {
 	ProfileID string
 	URL       string
 	Title     string
 	typed     bool
 
-	sess     *browser.Session
-	page     *browser.Page
-	info     browser.PageInfo
-	opening  bool
-	detached bool
-	closed   bool
-	errText  string
-	gen      int
-	// retries counts the attempts to open the page that failed in a row;
-	// retryAt is when the next one may start.
+	sess      *browser.Session
+	page      *browser.Page
+	info      browser.PageInfo
+	opening   bool
+	detached  bool
+	closed    bool
+	errText   string
+	gen       int
 	retries   int
 	retryAt   time.Time
 	retryWake time.Time
 
+	pendingNav string
+
 	TabBtn   widget.Clickable
 	CloseBtn widget.Clickable
+
+	wins    []browser.WindowTab
+	winBtns []winBtns
+}
+
+type winBtns struct {
+	Tab, Close widget.Clickable
+}
+
+func (t *Tab) retryAfresh() {
+	t.errText = ""
+	t.retries = 0
+	t.retryAt, t.retryWake = time.Time{}, time.Time{}
+}
+
+func (t *Tab) winLabel(j int) string {
+	if s := strings.TrimSpace(t.wins[j].Title); s != "" {
+		return s
+	}
+	return "New tab"
 }
 
 func (t *Tab) label() string {
 	if s := strings.TrimSpace(t.Title); s != "" {
 		return s
 	}
-	if !browser.IsBlank(t.URL) {
+	if !urlbar.IsBlank(t.URL) {
 		if u, err := url.Parse(t.URL); err == nil && u.Host != "" {
 			return u.Host
 		}
@@ -100,22 +115,17 @@ func (t *Tab) label() string {
 }
 
 type profileRow struct {
-	Data browser.Profile
+	Data profile.Profile
 
 	Row     widget.Clickable
 	OpenBtn widget.Clickable
 	Pick    widget.Clickable
 }
 
-// runtime is the live side of a profile: its request journal, the UI mirror
-// of that journal and the browser, when one is running.
-//
-// A browser has one window, hosted in the application window, and the tabs of
-// the profile are tabs of it. front is the page that window currently shows.
 type runtime struct {
 	id   string
-	log  *browser.NetLog
-	view browser.LogView
+	log  *netlog.Log
+	view netlog.View
 	net  harui.Section
 
 	front      *browser.Page
@@ -124,12 +134,54 @@ type runtime struct {
 	orphans    []*browser.Page
 
 	startMu sync.Mutex
-	// stops counts the shutdowns still under way; epoch counts the times
-	// the profile's browser was stopped or restarted.
-	stops sync.WaitGroup
-	epoch atomic.Int64
-	mu    sync.Mutex
-	sess  *browser.Session
+	stops   sync.WaitGroup
+	epoch   atomic.Int64
+	mu      sync.Mutex
+	sess    *browser.Session
+
+	starting int
+	proxy    forward.Proxy
+	proxySet bool
+}
+
+func (rt *runtime) startCount(delta int) {
+	rt.mu.Lock()
+	rt.starting += delta
+	rt.mu.Unlock()
+}
+
+func (rt *runtime) wantedProxy(fallback forward.Proxy) forward.Proxy {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if rt.proxySet {
+		return rt.proxy
+	}
+	return fallback
+}
+
+func (rt *runtime) adopt(sess *browser.Session, launched forward.Proxy) forward.Proxy {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	rt.sess = sess
+	if rt.proxySet {
+		return rt.proxy
+	}
+	return launched
+}
+
+func (rt *runtime) setProxy(px forward.Proxy) (sess *browser.Session, starting bool) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	rt.proxy, rt.proxySet = px, true
+	return rt.sess, rt.starting > 0
+}
+
+func (rt *runtime) release() *browser.Session {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	sess := rt.sess
+	rt.sess = nil
+	return sess
 }
 
 func (rt *runtime) session() *browser.Session {
@@ -139,8 +191,7 @@ func (rt *runtime) session() *browser.Session {
 }
 
 func (rt *runtime) running() bool {
-	s := rt.session()
-	return s != nil && s.Alive()
+	return alive(rt.session())
 }
 
 type proxyCheck struct {
@@ -149,7 +200,6 @@ type proxyCheck struct {
 	failed  bool
 }
 
-// Section is the state of the Explorer.
 type Section struct {
 	host   *Host
 	win    atomic.Pointer[app.Window]
@@ -164,16 +214,21 @@ type Section struct {
 	taskMu sync.Mutex
 	tasks  []func()
 
+	bg     sync.WaitGroup
+	lateMu sync.Mutex
+	late   map[*lateTask]struct{}
+
 	dirty    bool
 	dirtyAt  time.Time
 	saveMu   sync.Mutex
 	saveSeq  uint64
 	savedSeq uint64
 
-	// tab strip
 	AddTabBtn  widget.Clickable
 	stripTag   struct{}
 	stripRects []image.Rectangle
+	cells      []stripCell
+	stripX     int
 	ctxOpen    bool
 	ctxIdx     int
 	ctxPos     image.Point
@@ -183,7 +238,6 @@ type Section struct {
 	CtxOthers  widget.Clickable
 	CtxAll     widget.Clickable
 
-	// toolbar
 	BackBtn     widget.Clickable
 	FwdBtn      widget.Clickable
 	ReloadBtn   widget.Clickable
@@ -198,7 +252,6 @@ type Section struct {
 	RetryBtn    widget.Clickable
 	EmptyNewBtn widget.Clickable
 
-	// network panel
 	NetOpen      bool
 	NetRatio     float32
 	netDrag      gesture.Drag
@@ -216,7 +269,6 @@ type Section struct {
 	netNoteErr   bool
 	netNoteUntil time.Time
 
-	// sidebar
 	AddProfileBtn widget.Clickable
 	ProfList      widget.List
 	FormList      widget.List
@@ -238,7 +290,9 @@ type Section struct {
 	ApplyBtn      widget.Clickable
 	CheckBtn      widget.Clickable
 	scheme        browser.ColorScheme
+	schemeNow     atomic.Int32
 	IsolateSwitch widget.Bool
+	PlainSwitch   widget.Bool
 	BlockerSwitch widget.Bool
 	DownloadsBtn  widget.Clickable
 	ExtBtn        widget.Clickable
@@ -255,10 +309,9 @@ type Section struct {
 	sideTop       int
 	SideRatio     float32
 
-	// native view placement
 	laidOut   bool
 	viewRect  image.Rectangle
-	shown     *browser.View
+	shown     *embed.View
 	blockStep int
 	revealing bool
 	nested    *nestedState
@@ -278,7 +331,18 @@ func (s *Section) post(fn func()) {
 
 var frameAsked func()
 
-var startBrowser = browser.Start
+var (
+	startBrowser     = browser.Start
+	stopBrowser      = (*browser.Session).Stop
+	browserAlive     = (*browser.Session).Alive
+	setBrowserProxy  = (*browser.Session).SetProxy
+	setBrowserScheme = (*browser.Session).SetColorScheme
+	navigatePage     = (*browser.Session).Navigate
+)
+
+func alive(sess *browser.Session) bool {
+	return sess != nil && browserAlive(sess)
+}
 
 func (s *Section) invalidate() {
 	if frameAsked != nil {
@@ -318,18 +382,32 @@ func (s *Section) ensure(host *Host) {
 	s.ProfList.Axis = layout.Vertical
 	s.FormList.Axis = layout.Vertical
 
-	st := browser.LoadState()
+	st := profile.LoadState()
 	for _, p := range st.Profiles {
 		s.Profiles = append(s.Profiles, &profileRow{Data: p})
 	}
 	if len(s.Profiles) == 0 {
-		s.Profiles = append(s.Profiles, &profileRow{Data: browser.NewProfile("Default", 0)})
+		s.Profiles = append(s.Profiles, &profileRow{Data: profile.New("Default", 0)})
 		s.markDirty()
 	}
-	for _, t := range st.Tabs {
+	single := map[string]int{}
+	s.Active = st.ActiveTab
+	for i, t := range st.Tabs {
+		at := len(s.Tabs)
+		if p := s.profile(t.ProfileID); p != nil && p.Data.Unautomated() {
+			if kept, dup := single[t.ProfileID]; dup {
+				if i == st.ActiveTab {
+					s.Active = kept
+				}
+				continue
+			}
+			single[t.ProfileID] = at
+		}
+		if i == st.ActiveTab {
+			s.Active = at
+		}
 		s.Tabs = append(s.Tabs, &Tab{ProfileID: t.ProfileID, URL: t.URL, Title: t.Title, typed: t.Typed})
 	}
-	s.Active = st.ActiveTab
 	if s.Active >= len(s.Tabs) {
 		s.Active = len(s.Tabs) - 1
 	}
@@ -345,12 +423,11 @@ func (s *Section) ensure(host *Host) {
 	if s.NetRatio < 0.15 || s.NetRatio > 0.85 {
 		s.NetRatio = 0.4
 	}
-	// Zero means the divider was never dragged and the list sizes itself;
-	// so does the value older versions stored for that.
 	s.SideRatio = st.SettingsRatio
 	if s.SideRatio < 0 || s.SideRatio > 0.95 || s.SideRatio == 0.3 {
 		s.SideRatio = 0
 	}
+	s.syncScheme()
 }
 
 func (s *Section) markDirty() {
@@ -361,8 +438,8 @@ func (s *Section) markDirty() {
 	s.invalidate()
 }
 
-func (s *Section) snapshotState() browser.State {
-	st := browser.State{
+func (s *Section) snapshotState() profile.State {
+	st := profile.State{
 		ActiveTab:     s.Active,
 		SelectedID:    s.SelectedID,
 		NetOpen:       s.NetOpen,
@@ -373,7 +450,7 @@ func (s *Section) snapshotState() browser.State {
 		st.Profiles = append(st.Profiles, p.Data)
 	}
 	for _, t := range s.Tabs {
-		st.Tabs = append(st.Tabs, browser.TabState{ProfileID: t.ProfileID, URL: t.URL, Title: t.Title, Typed: t.typed})
+		st.Tabs = append(st.Tabs, profile.TabState{ProfileID: t.ProfileID, URL: t.URL, Title: t.Title, Typed: t.typed})
 	}
 	return st
 }
@@ -399,14 +476,14 @@ func (s *Section) flushSave(force bool) {
 	go s.writeState(st, seq)
 }
 
-func (s *Section) writeState(st browser.State, seq uint64) {
+func (s *Section) writeState(st profile.State, seq uint64) {
 	s.saveMu.Lock()
 	defer s.saveMu.Unlock()
 	if seq < s.savedSeq {
 		return
 	}
 	s.savedSeq = seq
-	_ = browser.SaveState(st)
+	_ = profile.SaveState(st)
 }
 
 func (s *Section) profile(id string) *profileRow {
@@ -431,7 +508,7 @@ func (s *Section) runtime(id string) *runtime {
 	if rt := s.runtimes[id]; rt != nil {
 		return rt
 	}
-	rt := &runtime{id: id, log: browser.NewNetLog(browser.JournalPath(id))}
+	rt := &runtime{id: id, log: netlog.New(profile.JournalPath(id))}
 	rt.net.SelReq = -1
 	rt.log.OnChange(func() {
 		if shown := s.netShown.Load(); shown != nil && *shown == id {
@@ -453,51 +530,95 @@ func (s *Section) events(rt *runtime) browser.Events {
 	}
 }
 
-// errSuperseded is the outcome of a start that was overtaken by a stop or a
-// restart of the profile: its browser is not the one wanted anymore.
 var errSuperseded = errors.New("the browser was restarted meanwhile")
 
-// startSession returns the running browser of a profile, launching it when
-// needed. It runs off the UI goroutine. Starts and stops of one profile are
-// serialized, and a start waits for every stop asked for before it: two
-// browsers never run on the same data directory, where the second one would
-// find the data taken and fail.
-//
-// epoch is the profile's restart count when the start was asked for. A
-// browser that comes up after the profile was stopped or restarted again was
-// started with settings that are no longer current, and is shut down.
-func (s *Section) startSession(rt *runtime, data browser.Profile, native browser.NativeHost, epoch int64) (*browser.Session, error) {
+func (s *Section) startSession(rt *runtime, data profile.Profile, native embed.Host, epoch int64, target string, typed bool) (*browser.Session, error) {
+	rt.startCount(1)
+	defer rt.startCount(-1)
 	rt.stops.Wait()
 	rt.startMu.Lock()
 	defer rt.startMu.Unlock()
 	if rt.epoch.Load() != epoch {
 		return nil, errSuperseded
 	}
-	if sess := rt.session(); sess != nil && sess.Alive() {
+	if sess := rt.session(); alive(sess) {
 		return sess, nil
 	}
-	sess, err := startBrowser(context.Background(), data, rt.log, s.events(rt), native, browser.Options{Scheme: colorScheme()})
+	data.Proxy = rt.wantedProxy(data.Proxy)
+	scheme := browser.ColorScheme(s.schemeNow.Load())
+	sess, err := startBrowser(context.Background(), data, rt.log, s.events(rt), native, browser.Options{Scheme: scheme, StartURL: target, StartTyped: typed})
 	if err != nil {
 		return nil, err
 	}
 	if rt.epoch.Load() != epoch {
-		sess.Stop()
+		stopBrowser(sess)
 		return nil, errSuperseded
 	}
-	rt.mu.Lock()
-	rt.sess = sess
-	rt.mu.Unlock()
+	if px := rt.adopt(sess, data.Proxy); px != data.Proxy {
+		setBrowserProxy(sess, px)
+	}
+	if now := browser.ColorScheme(s.schemeNow.Load()); now != scheme {
+		setBrowserScheme(sess, now)
+	}
 	return sess, nil
 }
 
-// stopSession shuts the browser of a profile down in the background and then
-// runs after, before any new browser of the profile may start.
+type lateTask struct {
+	once sync.Once
+	fn   func()
+}
+
+func (s *Section) later(fn func()) *lateTask {
+	if fn == nil {
+		return nil
+	}
+	task := &lateTask{fn: fn}
+	s.lateMu.Lock()
+	if s.late == nil {
+		s.late = make(map[*lateTask]struct{})
+	}
+	s.late[task] = struct{}{}
+	s.lateMu.Unlock()
+	return task
+}
+
+func (s *Section) finish(task *lateTask) {
+	if task == nil {
+		return
+	}
+	task.once.Do(task.fn)
+	s.lateMu.Lock()
+	delete(s.late, task)
+	s.lateMu.Unlock()
+}
+
+func (s *Section) finishLate() {
+	s.lateMu.Lock()
+	tasks := make([]*lateTask, 0, len(s.late))
+	for task := range s.late {
+		tasks = append(tasks, task)
+	}
+	s.lateMu.Unlock()
+	for _, task := range tasks {
+		s.finish(task)
+	}
+}
+
+func (s *Section) background(fn func()) {
+	task := s.later(fn)
+	if task == nil {
+		return
+	}
+	s.bg.Add(1)
+	go func() {
+		defer s.bg.Done()
+		s.finish(task)
+	}()
+}
+
 func (s *Section) stopSession(rt *runtime, after func()) {
 	rt.epoch.Add(1)
-	rt.mu.Lock()
-	sess := rt.sess
-	rt.sess = nil
-	rt.mu.Unlock()
+	sess := rt.release()
 	rt.front, rt.activating, rt.orphans = nil, nil, nil
 	if sess != nil {
 		if v := sess.View(); v != nil {
@@ -507,19 +628,18 @@ func (s *Section) stopSession(rt *runtime, after func()) {
 			v.SetVisible(false)
 		}
 	}
-	// Counted here, on the UI goroutine, so that a start asked for on the
-	// next frame cannot slip in before the stop has begun.
+	task := s.later(after)
 	rt.stops.Add(1)
+	s.bg.Add(1)
 	go func() {
+		defer s.bg.Done()
 		defer rt.stops.Done()
 		rt.startMu.Lock()
 		defer rt.startMu.Unlock()
 		if sess != nil {
-			sess.Stop()
+			stopBrowser(sess)
 		}
-		if after != nil {
-			after()
-		}
+		s.finish(task)
 	}()
 }
 
@@ -532,7 +652,6 @@ func (s *Section) tabByPage(p *browser.Page) *Tab {
 	return nil
 }
 
-// openTab creates the page of a tab that has none yet.
 func (s *Section) openTab(t *Tab) {
 	if t.page != nil || t.opening || t.errText != "" || t.closed {
 		return
@@ -542,11 +661,11 @@ func (s *Section) openTab(t *Tab) {
 		t.errText = "The profile of this tab was deleted."
 		return
 	}
-	if _, ok := browser.Find(prof.Data.Engine); !ok {
+	if _, ok := engine.Find(prof.Data.Engine); !ok {
 		t.errText = prof.Data.Engine.Label() + " is not installed on this computer."
 		return
 	}
-	if browser.HostPending(s.host.Native) {
+	if embed.HostPending(s.host.Native) {
 		return
 	}
 	rt := s.runtime(prof.Data.ID)
@@ -567,25 +686,27 @@ func (s *Section) openTab(t *Tab) {
 	go func() {
 		sess, page, err := openTabPage(s, rt, data, native, epoch, target, typed)
 		s.post(func() {
-			browser.Logf("%s/%.6s: tab attempt finished: page=%v stale=%v closed=%v err=%v", data.Engine, data.ID, page != nil, t.gen != gen, t.closed, err)
+			debuglog.Print(logTag(data.Engine, data.ID), ": tab attempt finished: page=", strconv.FormatBool(page != nil), " stale=", strconv.FormatBool(t.gen != gen), " closed=", strconv.FormatBool(t.closed), " err=", debuglog.Err(err))
 			if t.gen != gen || t.closed {
-				// The tab was closed, moved or restarted meanwhile and this
-				// attempt is not its own anymore: a newer one may be under
-				// way, and whether the tab is opening is that one's to say.
-				// Clearing it here would make the browser look unused and
-				// get it stopped under the attempt that is still running.
 				s.dropPage(data.ID, sess, page)
 				return
 			}
 			t.opening = false
+			pending := t.pendingNav
+			t.pendingNav = ""
+			if page != nil && !alive(sess) {
+				stopped := sess != nil && sess.Stopped()
+				s.dropPage(data.ID, sess, page)
+				if !stopped {
+					t.errText = data.Engine.Label() + " was closed."
+				}
+				s.invalidate()
+				return
+			}
 			if page == nil {
-				browser.Logf("%s/%.6s: a tab could not get its page (attempt %d): %v", data.Engine, data.ID, t.retries+1, err)
+				debuglog.Print(logTag(data.Engine, data.ID), ": a tab could not get its page (attempt ", strconv.Itoa(t.retries+1), "): ", debuglog.Err(err))
 			}
 			if page == nil && (errors.Is(err, errSuperseded) || t.retries < openRetries) {
-				// A start overtaken by a restart, or one that failed for a
-				// reason that may well be gone a moment later (a browser
-				// still letting go of its data): tried again before the
-				// person is shown an error.
 				if !errors.Is(err, errSuperseded) {
 					t.retries++
 					t.retryAt = time.Now().Add(openRetryDelay)
@@ -602,11 +723,15 @@ func (s *Section) openTab(t *Tab) {
 				return
 			}
 			t.retries = 0
-			// A new tab is created in front of the others.
 			if rt.session() == sess {
 				rt.front = page
 			}
 			s.bindPage(t, sess, page)
+			if pending != "" && !sameAddress(pending, target) {
+				t.URL, t.typed = pending, true
+				s.markDirty()
+				go func() { _ = navigatePage(sess, page, pending) }()
+			}
 			for _, o := range rt.orphans {
 				go func() { _ = sess.ClosePage(o) }()
 			}
@@ -615,8 +740,8 @@ func (s *Section) openTab(t *Tab) {
 	}()
 }
 
-var openTabPage = func(s *Section, rt *runtime, data browser.Profile, native browser.NativeHost, epoch int64, target string, typed bool) (*browser.Session, *browser.Page, error) {
-	sess, err := s.startSession(rt, data, native, epoch)
+var openTabPage = func(s *Section, rt *runtime, data profile.Profile, native embed.Host, epoch int64, target string, typed bool) (*browser.Session, *browser.Page, error) {
+	sess, err := s.startSession(rt, data, native, epoch, target, typed)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -647,10 +772,6 @@ func sameAddress(a, b string) bool {
 		ua.User.String() == ub.User.String() && path(ua) == path(ub) && ua.RawQuery == ub.RawQuery && ua.Fragment == ub.Fragment
 }
 
-// dropPage disposes of a page no tab uses anymore. The last tab of a browser
-// is never closed on its own: that would close the browser window, and the
-// browser with it, under a tab of the same profile that is still opening.
-// Without any user left the whole browser is stopped instead.
 func (s *Section) dropPage(profileID string, sess *browser.Session, page *browser.Page) {
 	bound, opening := 0, false
 	for _, t := range s.Tabs {
@@ -664,7 +785,7 @@ func (s *Section) dropPage(profileID string, sess *browser.Session, page *browse
 	}
 	rt := s.runtimes[profileID]
 	switch {
-	case page == nil || sess == nil || !sess.Alive():
+	case page == nil || !alive(sess):
 	case bound > 0:
 		go func() { _ = sess.ClosePage(page) }()
 	case opening && rt != nil:
@@ -676,8 +797,7 @@ func (s *Section) dropPage(profileID string, sess *browser.Session, page *browse
 	s.stopIfUnused(profileID)
 }
 
-// viewOf is where the page of a tab is displayed, or nil.
-func (s *Section) viewOf(t *Tab) *browser.View {
+func (s *Section) viewOf(t *Tab) *embed.View {
 	if t == nil || t.sess == nil || t.page == nil {
 		return nil
 	}
@@ -696,12 +816,13 @@ func (s *Section) bindPage(t *Tab, sess *browser.Session, page *browser.Page) {
 	t.sess, t.page = sess, page
 	t.detached = sess.View() == nil
 	s.applyInfo(t, page.Info())
+	s.applyTabs(t, page.Tabs())
 	s.invalidate()
 }
 
 func (s *Section) applyInfo(t *Tab, info browser.PageInfo) {
 	t.info = info
-	if !browser.IsBlank(info.URL) && info.URL != t.URL {
+	if !urlbar.IsBlank(info.URL) && info.URL != t.URL {
 		if !sameAddress(t.URL, info.URL) {
 			t.typed = false
 		}
@@ -709,11 +830,10 @@ func (s *Section) applyInfo(t *Tab, info browser.PageInfo) {
 		s.markDirty()
 	}
 	title := info.Title
-	if browser.IsBlank(info.URL) {
-		// A blank document reports its own address as the title.
+	if urlbar.IsBlank(info.URL) {
 		title = ""
 	}
-	if title != t.Title && (title != "" || browser.IsBlank(info.URL)) {
+	if title != t.Title && (title != "" || urlbar.IsBlank(info.URL)) {
 		t.Title = title
 		s.markDirty()
 	}
@@ -722,7 +842,45 @@ func (s *Section) applyInfo(t *Tab, info browser.PageInfo) {
 func (s *Section) onPageChanged(p *browser.Page) {
 	if t := s.tabByPage(p); t != nil {
 		s.applyInfo(t, p.Info())
+		s.applyTabs(t, p.Tabs())
 	}
+}
+
+func (s *Section) applyTabs(t *Tab, wins []browser.WindowTab) {
+	t.wins = wins
+	for len(t.winBtns) < len(wins) {
+		t.winBtns = append(t.winBtns, winBtns{})
+	}
+}
+
+func (s *Section) pickWindowTab(t *Tab, j int) {
+	if j < 0 || j >= len(t.wins) || t.wins[j].Active || t.sess == nil {
+		return
+	}
+	wins := slices.Clone(t.wins)
+	for k := range wins {
+		wins[k].Active = k == j
+	}
+	t.wins = wins
+	sess, page := t.sess, t.page
+	go func() { _ = sess.SelectTab(page, j) }()
+}
+
+func (s *Section) closeWindowTab(i, j int) {
+	if i < 0 || i >= len(s.Tabs) {
+		return
+	}
+	t := s.Tabs[i]
+	if len(t.wins) < 2 || t.sess == nil {
+		s.closeTab(i)
+		return
+	}
+	if j < 0 || j >= len(t.wins) {
+		return
+	}
+	t.wins = slices.Delete(slices.Clone(t.wins), j, j+1)
+	sess, page := t.sess, t.page
+	go func() { _ = sess.CloseTab(page, j) }()
 }
 
 func (s *Section) onPageOpened(rt *runtime, p *browser.Page) {
@@ -733,7 +891,6 @@ func (s *Section) onPageOpened(rt *runtime, p *browser.Page) {
 	if sess == nil || s.profile(rt.id) == nil {
 		return
 	}
-	// The browser opened this tab itself and is showing it.
 	rt.front = p
 	t := &Tab{ProfileID: rt.id, URL: p.Info().URL}
 	at := len(s.Tabs)
@@ -756,7 +913,6 @@ func (s *Section) onPageOpened(rt *runtime, p *browser.Page) {
 	s.markDirty()
 }
 
-// onPageActivated follows the browser when it switched tabs on its own.
 func (s *Section) onPageActivated(rt *runtime, p *browser.Page) {
 	if rt.activating != nil {
 		return
@@ -778,7 +934,7 @@ func (s *Section) onPageActivated(rt *runtime, p *browser.Page) {
 
 func (s *Section) onPageClosed(p *browser.Page) {
 	t := s.tabByPage(p)
-	if t == nil || t.sess == nil || !t.sess.Alive() {
+	if t == nil || !alive(t.sess) {
 		return
 	}
 	for i, o := range s.Tabs {
@@ -791,7 +947,7 @@ func (s *Section) onPageClosed(p *browser.Page) {
 
 func (s *Section) onExited(rt *runtime, err error) {
 	rt.mu.Lock()
-	if rt.sess != nil && !rt.sess.Alive() {
+	if rt.sess != nil && !alive(rt.sess) {
 		rt.sess = nil
 	}
 	gone := rt.sess == nil
@@ -804,14 +960,12 @@ func (s *Section) onExited(rt *runtime, err error) {
 		name = p.Data.Engine.Label()
 	}
 	for _, t := range s.Tabs {
-		if t.sess == nil || t.sess.Alive() {
+		if t.sess == nil || alive(t.sess) {
 			continue
 		}
 		stopped := t.sess.Stopped()
 		s.unbind(t)
 		if stopped {
-			// Shut down by the application itself, for a restart or as
-			// unused: no failure to report, the tab opens its page again.
 			continue
 		}
 		t.errText = name + " was closed."
@@ -821,9 +975,6 @@ func (s *Section) onExited(rt *runtime, err error) {
 	}
 }
 
-// unbind detaches a tab from its page without closing the page: the caller
-// decides what happens to the page and to the browser, whose window is shared
-// by all tabs of the profile.
 func (s *Section) unbind(t *Tab) {
 	t.gen++
 	if s.snapFor == t {
@@ -833,8 +984,9 @@ func (s *Section) unbind(t *Tab) {
 	t.page, t.sess = nil, nil
 	t.opening, t.detached = false, false
 	t.info = browser.PageInfo{}
-	t.errText = ""
-	t.retries, t.retryAt = 0, time.Time{}
+	t.wins = nil
+	t.pendingNav = ""
+	t.retryAfresh()
 }
 
 func (s *Section) setActive(i int) {
@@ -852,7 +1004,6 @@ func (s *Section) setActive(i int) {
 	}
 }
 
-// NewTab opens a tab for the selected profile and makes it active.
 func (s *Section) NewTab(target string) {
 	if s.selected() == nil {
 		return
@@ -862,16 +1013,58 @@ func (s *Section) NewTab(target string) {
 
 func (s *Section) newTabFor(profileID, target string) *Tab {
 	if target == "" {
-		target = browser.BlankURL
+		target = urlbar.Blank
+	}
+	if t, i := s.windowTab(profileID); t != nil {
+		s.setActive(i)
+		switch {
+		case !urlbar.IsBlank(target):
+			s.navigate(t, target)
+		case len(t.wins) > 0 && t.sess != nil:
+			sess, page := t.sess, t.page
+			go func() { _ = sess.AddTab(page) }()
+		default:
+			s.viewOf(t).Focus()
+		}
+		return t
 	}
 	t := &Tab{ProfileID: profileID, URL: target}
 	s.Tabs = append(s.Tabs, t)
 	s.setActive(len(s.Tabs) - 1)
 	s.markDirty()
-	if browser.IsBlank(target) {
+	if urlbar.IsBlank(target) {
 		s.urlFocused = true
 	}
 	return t
+}
+
+func (s *Section) windowTab(profileID string) (*Tab, int) {
+	p := s.profile(profileID)
+	if p == nil || !p.Data.Unautomated() {
+		return nil, -1
+	}
+	for i, t := range s.Tabs {
+		if t.ProfileID == profileID {
+			return t, i
+		}
+	}
+	return nil, -1
+}
+
+func (s *Section) keepOneTab(profileID string) {
+	kept := false
+	for i := 0; i < len(s.Tabs); {
+		if s.Tabs[i].ProfileID != profileID {
+			i++
+			continue
+		}
+		if !kept {
+			kept = true
+			i++
+			continue
+		}
+		s.closeTab(i)
+	}
 }
 
 func (s *Section) closeTab(i int) {
@@ -910,14 +1103,12 @@ func (s *Section) closeTab(i int) {
 	s.markDirty()
 }
 
-// CloseActiveTab closes the tab on screen.
 func (s *Section) CloseActiveTab() {
 	if s.activeTab() != nil {
 		s.closeTab(s.Active)
 	}
 }
 
-// stopIfUnused shuts a profile's browser down once no tab uses it.
 func (s *Section) stopIfUnused(profileID string) {
 	for _, t := range s.Tabs {
 		if t.ProfileID == profileID && (t.page != nil || t.opening) {
@@ -929,7 +1120,6 @@ func (s *Section) stopIfUnused(profileID string) {
 	}
 }
 
-// restartProfile stops the browser of a profile; its tabs reopen on demand.
 func (s *Section) restartProfile(id string, after func()) {
 	for _, t := range s.Tabs {
 		if t.ProfileID == id {
@@ -940,9 +1130,7 @@ func (s *Section) restartProfile(id string, after func()) {
 		s.stopSession(rt, after)
 		return
 	}
-	if after != nil {
-		go after()
-	}
+	s.background(after)
 }
 
 func (s *Section) addProfile() {
@@ -959,7 +1147,7 @@ func (s *Section) addProfile() {
 			}
 		}
 	}
-	p := &profileRow{Data: browser.NewProfile(name, len(s.Profiles))}
+	p := &profileRow{Data: profile.New(name, len(s.Profiles))}
 	s.Profiles = append(s.Profiles, p)
 	s.SelectedID = p.Data.ID
 	s.markDirty()
@@ -983,12 +1171,12 @@ func (s *Section) deleteProfile(id string) {
 		if rt != nil {
 			rt.log.Close()
 		}
-		_ = browser.RemoveProfileData(id)
+		_ = profile.RemoveData(id)
 	}
 	if rt != nil {
 		s.stopSession(rt, cleanup)
 	} else {
-		go cleanup()
+		s.background(cleanup)
 	}
 	if s.SelectedID == id {
 		s.SelectedID = ""
@@ -1003,41 +1191,86 @@ func (s *Section) deleteProfile(id string) {
 	s.markDirty()
 }
 
-// PageShown reports whether the page of the active tab is on the screen: its
-// browser window is in place and visible.
 func (s *Section) PageShown() bool {
 	t := s.activeTab()
 	return t != nil && s.viewOf(t).Visible()
 }
 
-// MenuOpen reports whether one of the section's popup menus is showing.
 func (s *Section) MenuOpen() bool { return s.ctxOpen || s.profileMenu || s.engineMenu }
 
-// CloseMenus dismisses the section's popup menus.
 func (s *Section) CloseMenus() {
 	s.ctxOpen = false
 	s.profileMenu = false
 	s.engineMenu = false
 }
 
-// Close saves the state and shuts every browser down. It is called once,
-// when the application exits.
+func (s *Section) StopBrowsers() {
+	if !s.loaded {
+		return
+	}
+	for _, t := range s.Tabs {
+		s.unbind(t)
+	}
+	rts := make([]*runtime, 0, len(s.runtimes))
+	for _, rt := range s.runtimes {
+		s.stopSession(rt, nil)
+		rts = append(rts, rt)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for _, rt := range rts {
+			rt.stops.Wait()
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(closeTimeout):
+	}
+}
+
 func (s *Section) Close() {
 	if !s.loaded {
 		return
 	}
 	s.dirty = true
 	s.flushSave(true)
-	var wg sync.WaitGroup
+	rts := make([]*runtime, 0, len(s.runtimes))
 	for _, rt := range s.runtimes {
-		wg.Add(1)
-		go func(rt *runtime) {
-			defer wg.Done()
-			if sess := rt.session(); sess != nil {
-				sess.Stop()
-			}
-			rt.log.Close()
-		}(rt)
+		rt.epoch.Add(1)
+		rts = append(rts, rt)
 	}
-	wg.Wait()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		var wg sync.WaitGroup
+		for _, rt := range rts {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				rt.stops.Wait()
+				rt.startMu.Lock()
+				sess := rt.release()
+				rt.startMu.Unlock()
+				if sess != nil {
+					stopBrowser(sess)
+				}
+				rt.log.Close()
+			}()
+		}
+		wg.Wait()
+		s.bg.Wait()
+	}()
+	select {
+	case <-done:
+	case <-time.After(closeTimeout):
+		s.finishLate()
+	}
+}
+
+func logTag(engine engine.Kind, id string) string {
+	if len(id) > 6 {
+		id = id[:6]
+	}
+	return string(engine) + "/" + id
 }

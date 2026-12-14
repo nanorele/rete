@@ -1,16 +1,17 @@
 package workspace
 
 import (
+	"strings"
+
 	"rete/internal/model"
 	"rete/internal/ui/settings"
-	"rete/internal/utils"
-	"strings"
+	"rete/pkg/textutil"
 )
 
 func BuildCurlCommand(t *RequestTab, env map[string]string) string {
 	urlRaw := strings.ReplaceAll(t.URLInput.Text(), "\n", "")
 	urlRaw = strings.ReplaceAll(urlRaw, "\t", "")
-	urlRaw = strings.TrimSpace(utils.SanitizeText(urlRaw))
+	urlRaw = strings.TrimSpace(textutil.SanitizeText(urlRaw))
 	rawURL := processTemplate(urlRaw, env)
 	if rawURL == "" {
 		return ""
@@ -54,7 +55,7 @@ func BuildCurlCommand(t *RequestTab, env map[string]string) string {
 		sb.WriteString(shellQuote("Cookie: " + cv))
 		headerSet["cookie"] = true
 	}
-	for _, dh := range settings.DefaultHeaders {
+	for _, dh := range settings.Request().DefaultHeaders {
 		k := strings.TrimSpace(dh.Key)
 		if k == "" || headerSet[strings.ToLower(k)] || (forcedCT && strings.EqualFold(k, "Content-Type")) {
 			continue
@@ -68,7 +69,7 @@ func BuildCurlCommand(t *RequestTab, env map[string]string) string {
 		sb.WriteString(" \\\n  -H ")
 		sb.WriteString(shellQuote("User-Agent:"))
 	}
-	if ae := strings.TrimSpace(settings.AcceptEncoding); ae != "" && !headerSet["accept-encoding"] {
+	if ae := strings.TrimSpace(settings.Request().AcceptEncoding); ae != "" && !headerSet["accept-encoding"] {
 		sb.WriteString(" \\\n  -H ")
 		sb.WriteString(shellQuote("Accept-Encoding: " + ae))
 	}

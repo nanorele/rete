@@ -5,6 +5,7 @@ import (
 	"os"
 
 	"rete/internal/ui/mitm"
+	"rete/pkg/elevate"
 
 	"github.com/nanorele/gio/layout"
 )
@@ -25,17 +26,25 @@ func (ui *AppUI) layoutMITMSidebar(gtx layout.Context) layout.Dimensions {
 	return ui.MITM.LayoutSidebar(gtx, ui.mitmHost())
 }
 
+var (
+	canRelaunchElevated  = elevate.CanRelaunch
+	relaunchElevated     = elevate.Relaunch
+	stopExplorerBrowsers = func(ui *AppUI) { ui.Web.StopBrowsers() }
+	exitProcess          = os.Exit
+)
+
 func (ui *AppUI) elevateAndRelaunch(banner *string, extraArg string) {
-	if !mitm.CanRequestElevation() {
+	if !canRelaunchElevated() {
 		*banner = "Administrator privileges required (no UAC available on this platform)"
 		return
 	}
 	ui.persistNow()
-	err := mitm.RelaunchAsAdmin(extraArg)
+	stopExplorerBrowsers(ui)
+	err := relaunchElevated(elevate.Args(os.Args[1:], extraArg))
 	switch {
 	case err == nil:
 		ui.shutdownAndExit()
-	case errors.Is(err, mitm.ErrUACDenied):
+	case errors.Is(err, elevate.ErrDenied):
 		*banner = "Elevation denied"
 	default:
 		*banner = "Restart as admin failed: " + err.Error()
@@ -51,5 +60,5 @@ func (ui *AppUI) shutdownAndExit() {
 	}
 	ui.persistForExit()
 	ui.Web.Close()
-	os.Exit(0)
+	exitProcess(0)
 }

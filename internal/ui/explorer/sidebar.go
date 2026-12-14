@@ -8,9 +8,12 @@ import (
 	"strings"
 	"time"
 
-	"rete/internal/browser"
+	"rete/internal/browser/engine"
+	"rete/internal/browser/profile"
 	"rete/internal/ui/theme"
 	"rete/internal/ui/widgets"
+	"rete/pkg/forward"
+	"rete/pkg/osopen"
 
 	"github.com/nanorele/gio/font"
 	"github.com/nanorele/gio/gesture"
@@ -22,13 +25,10 @@ import (
 	"github.com/nanorele/gio/unit"
 	"github.com/nanorele/gio/widget"
 	"github.com/nanorele/gio/widget/material"
-	"rete/pkg/osopen"
 )
 
 var schemeLabels = []string{"HTTP", "HTTPS", "SOCKS5"}
 
-// LayoutSidebar draws the session profiles and the settings of the selected
-// one.
 func (s *Section) LayoutSidebar(gtx layout.Context, host *Host) layout.Dimensions {
 	s.ensure(host)
 	s.drain()
@@ -53,8 +53,6 @@ func (s *Section) LayoutSidebar(gtx layout.Context, host *Host) layout.Dimension
 	s.syncForm()
 	s.handleForm(gtx)
 
-	// The heading is as tall as a tab, so the line under it continues the
-	// bottom edge of the tab strip next to it.
 	var header0 layout.Widget
 	header := func(gtx layout.Context) layout.Dimensions {
 		h := gtx.Dp(unit.Dp(tabHeightDp)) - max(gtx.Dp(unit.Dp(1)), 1)
@@ -101,8 +99,6 @@ func (s *Section) LayoutSidebar(gtx layout.Context, host *Host) layout.Dimension
 		)
 	}
 
-	// The profile list keeps a share of the height; the settings of the
-	// selected profile take the rest. The divider between them is draggable.
 	hdr := header(gtx)
 	off := op.Offset(image.Pt(0, hdr.Size.Y)).Push(gtx.Ops)
 	line := widgets.HLine(gtx)
@@ -137,9 +133,6 @@ func (s *Section) LayoutSidebar(gtx layout.Context, host *Host) layout.Dimension
 	return layout.Dimensions{Size: size}
 }
 
-// sideSplit is the height of the profile list above the settings of the
-// selected profile. Until the divider is dragged the list is as tall as its
-// rows, up to a share of the height; once dragged it stays where it was put.
 func (s *Section) sideSplit(gtx layout.Context, avail int) int {
 	rowH := gtx.Dp(unit.Dp(32))
 	minList, minForm := rowH, gtx.Dp(unit.Dp(120))
@@ -176,15 +169,12 @@ func (s *Section) sideSplit(gtx layout.Context, avail int) int {
 	if moved && avail > 0 {
 		s.sidePx += finalY - s.sideDragY
 		s.sideDragY = finalY
-		// The pointer may run past either end; the divider follows it back
-		// from where the pointer is, not from where it stopped.
 		s.SideRatio = max(float32(clampH(int(s.sidePx+0.5)))/float32(avail), 0.01)
 		s.host.Window.Invalidate()
 	}
 	return current()
 }
 
-// sideAutoShare is the most of the sidebar a list nobody resized takes.
 const sideAutoShare = 0.4
 
 func (s *Section) layoutSideHandle(gtx layout.Context) layout.Dimensions {
@@ -212,8 +202,6 @@ func (s *Section) layoutProfileRow(gtx layout.Context, p *profileRow) layout.Dim
 	width := gtx.Constraints.Max.X
 	selected := p.Data.ID == s.SelectedID
 	hovered := p.Row.Hovered() || p.OpenBtn.Hovered()
-	// The fill a row ends up with: the selection tint is translucent and
-	// lies on the panel.
 	bg := theme.BgDark
 	switch {
 	case selected:
@@ -282,8 +270,6 @@ func (s *Section) layoutProfileRow(gtx layout.Context, p *profileRow) layout.Dim
 	)
 }
 
-// syncForm loads the editors from the selected profile whenever the
-// selection changes.
 func (s *Section) syncForm() {
 	p := s.selected()
 	if p == nil {
@@ -296,6 +282,7 @@ func (s *Section) syncForm() {
 	s.formFor = p.Data.ID
 	s.NameEd.SetText(p.Data.Name)
 	s.IsolateSwitch.Value = p.Data.Isolated()
+	s.PlainSwitch.Value = p.Data.Plain
 	s.BlockerSwitch.Value = p.Data.Blocker()
 	s.loadProxyForm(p.Data.Proxy)
 	s.proxyNote, s.proxyNoteErr = "", false
@@ -304,7 +291,7 @@ func (s *Section) syncForm() {
 	s.FormList.Position = layout.Position{}
 }
 
-func (s *Section) loadProxyForm(px browser.Proxy) {
+func (s *Section) loadProxyForm(px forward.Proxy) {
 	s.ProxySwitch.Value = px.Enabled
 	s.HostEd.SetText(px.Host)
 	port := ""
@@ -315,26 +302,24 @@ func (s *Section) loadProxyForm(px browser.Proxy) {
 	s.UserEd.SetText(px.User)
 	s.PassEd.SetText(px.Pass)
 	s.schemeSel = 0
-	for i, sc := range browser.ProxySchemes {
+	for i, sc := range forward.Schemes {
 		if sc == px.Scheme {
 			s.schemeSel = i
 		}
 	}
 }
 
-// formProxy reads the proxy the editors currently describe. A full proxy URL
-// pasted into the host field is taken apart into its fields.
-func (s *Section) formProxy() (browser.Proxy, error) {
+func (s *Section) formProxy() (forward.Proxy, error) {
 	host := strings.TrimSpace(s.HostEd.Text())
-	px := browser.Proxy{
+	px := forward.Proxy{
 		Enabled: s.ProxySwitch.Value,
-		Scheme:  browser.ProxySchemes[s.schemeSel],
+		Scheme:  forward.Schemes[s.schemeSel],
 		Host:    host,
 		User:    s.UserEd.Text(),
 		Pass:    s.PassEd.Text(),
 	}
 	if strings.Contains(host, "://") || strings.ContainsAny(host, ":@") {
-		parsed, err := browser.ParseProxyURL(host)
+		parsed, err := forward.ParseURL(host)
 		if err != nil {
 			return px, err
 		}
@@ -379,18 +364,37 @@ func (s *Section) applyProxy(p *profileRow) {
 		return
 	}
 	px = px.Normalized()
-	p.Data.Proxy = px
 	s.loadProxyForm(px)
+	s.saveProxy(p, px)
+}
+
+func (s *Section) saveProxy(p *profileRow, px forward.Proxy) {
+	p.Data.Proxy = px
 	s.markDirty()
 	s.proxyNoteErr = false
-	if rt := s.runtimes[p.Data.ID]; rt != nil {
-		if sess := rt.session(); sess != nil && sess.Alive() {
-			sess.SetProxy(px)
-			s.proxyNote = "Applied to the running browser: " + px.String() + "."
-			return
-		}
-	}
 	s.proxyNote = "Saved: " + px.String() + "."
+	rt := s.runtimes[p.Data.ID]
+	if rt == nil {
+		return
+	}
+	sess, starting := rt.setProxy(px)
+	switch {
+	case alive(sess):
+		setBrowserProxy(sess, px)
+		s.proxyNote = "Applied to the running browser: " + px.String() + "."
+	case starting:
+		s.proxyNote = "Applied to the browser that is starting: " + px.String() + "."
+	}
+}
+
+func (s *Section) proxySwitched(p *profileRow) {
+	if s.ProxySwitch.Value || !p.Data.Proxy.Enabled {
+		s.proxyNote, s.proxyNoteErr = "", false
+		return
+	}
+	px := p.Data.Proxy
+	px.Enabled = false
+	s.saveProxy(p, px.Normalized())
 }
 
 func (s *Section) checkProxy() {
@@ -411,7 +415,7 @@ func (s *Section) checkProxy() {
 	id := s.formFor
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		took, err := browser.CheckProxy(ctx, px, "")
+		took, err := forward.Check(ctx, px, "")
 		cancel()
 		s.post(func() {
 			if s.formFor != id {
@@ -463,13 +467,7 @@ func (s *Section) handleForm(gtx layout.Context) {
 		}
 	}
 	if s.ProxySwitch.Update(gtx) {
-		// Turning the proxy off takes effect at once; turning it on waits
-		// for Apply so a half-typed address is never used.
-		if !s.ProxySwitch.Value && p.Data.Proxy.Enabled {
-			s.applyProxy(p)
-		} else {
-			s.proxyNote, s.proxyNoteErr = "", false
-		}
+		s.proxySwitched(p)
 	}
 	for i := range s.SchemeBtns {
 		for s.SchemeBtns[i].Clicked(gtx) {
@@ -504,13 +502,13 @@ func (s *Section) handleForm(gtx layout.Context) {
 	for s.EngineSel.Clicked(gtx) {
 		s.engineMenu = !s.engineMenu
 	}
-	for i, kind := range browser.AllEngines {
+	for i, kind := range engine.All {
 		for s.EngineBtns[i].Clicked(gtx) {
 			s.engineMenu = false
 			if kind == p.Data.Engine {
 				continue
 			}
-			if _, ok := browser.Find(kind); !ok {
+			if _, ok := engine.Find(kind); !ok {
 				continue
 			}
 			p.Data.Engine = kind
@@ -518,10 +516,17 @@ func (s *Section) handleForm(gtx layout.Context) {
 			s.restartProfile(p.Data.ID, nil)
 		}
 	}
-	// Both are settings the browser is started with.
 	if s.IsolateSwitch.Update(gtx) && s.IsolateSwitch.Value != p.Data.Isolated() {
 		p.Data.Open = !s.IsolateSwitch.Value
 		s.markDirty()
+		s.restartProfile(p.Data.ID, nil)
+	}
+	if s.PlainSwitch.Update(gtx) && s.PlainSwitch.Value != p.Data.Plain {
+		p.Data.Plain = s.PlainSwitch.Value
+		s.markDirty()
+		if p.Data.Unautomated() {
+			s.keepOneTab(p.Data.ID)
+		}
 		s.restartProfile(p.Data.ID, nil)
 	}
 	if s.BlockerSwitch.Update(gtx) && s.BlockerSwitch.Value != p.Data.Blocker() {
@@ -530,7 +535,7 @@ func (s *Section) handleForm(gtx layout.Context) {
 		s.restartProfile(p.Data.ID, nil)
 	}
 	for s.DownloadsBtn.Clicked(gtx) {
-		dir := browser.DownloadDir(p.Data.ID)
+		dir := profile.DownloadDir(p.Data.ID)
 		go func() { _ = osopen.Folder(dir) }()
 	}
 	for s.ExtBtn.Clicked(gtx) {
@@ -545,7 +550,7 @@ func (s *Section) handleForm(gtx layout.Context) {
 	for s.ClearDataBtn.Clicked(gtx) {
 		id, name := p.Data.ID, p.Data.Name
 		s.confirm("Clear browsing data?", "Cookies, storage, cache and saved logins of “"+name+"” will be deleted for every engine. Recorded requests are kept.", func() {
-			s.restartProfile(id, func() { _ = browser.ClearBrowsingData(id) })
+			s.restartProfile(id, func() { _ = profile.ClearBrowsingData(id) })
 		})
 	}
 	for s.DeleteBtn.Clicked(gtx) {
@@ -579,11 +584,9 @@ func (s *Section) layoutForm(gtx layout.Context) layout.Dimensions {
 			return layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(6)}.Layout(gtx, l.Layout)
 		}
 	}
-	_, engineOK := browser.Find(p.Data.Engine)
+	_, engineOK := engine.Find(p.Data.Engine)
 	running := s.profileRunning(p.Data.ID)
 	dirty := s.proxyDirty(p)
-	// The proxy settings are folded away until asked for; what they are set
-	// to shows in their heading.
 	proxyState, proxyCol := "inactive", mutedOn(panel)
 	if p.Data.Proxy.Active() {
 		proxyState, proxyCol = "active", goodOn(panel)
@@ -634,12 +637,26 @@ func (s *Section) layoutForm(gtx layout.Context) layout.Dimensions {
 				return textBtn(gtx, th, &s.DownloadsBtn, "Open downloads folder", widgets.IconFolderOpen, theme.Border, theme.Fg, true, true)
 			})
 		},
+		func(gtx layout.Context) layout.Dimensions {
+			if !profile.PlainSupported(p.Data.Engine) {
+				return layout.Dimensions{}
+			}
+			return layout.Inset{Top: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				return widgets.Switch(th, &s.PlainSwitch, "Without automation").LayoutRow(gtx, unit.Dp(6), label(th, unit.Sp(12), "Without automation", textOn(panel)).Layout)
+			})
+		},
+		func(gtx layout.Context) layout.Dimensions {
+			if !p.Data.Unautomated() {
+				return layout.Dimensions{}
+			}
+			return layout.Inset{Top: unit.Dp(4)}.Layout(gtx, note(th, "Sites see an ordinary browser. Use its own address bar; requests are still recorded.", mutedOn(panel)))
+		},
 		space(14),
 		widgets.HLine,
 		space(8),
 		title("EXTENSIONS"),
 		func(gtx layout.Context) layout.Dimensions {
-			if p.Data.Engine != browser.EngineFirefox {
+			if p.Data.Engine != engine.Firefox {
 				return layout.Dimensions{}
 			}
 			return layout.Inset{Bottom: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -769,14 +786,12 @@ func (s *Section) layoutForm(gtx layout.Context) layout.Dimensions {
 	})
 }
 
-// layoutEngineSelect is the engine of a profile as a button that opens the
-// list of engines.
 func (s *Section) layoutEngineSelect(gtx layout.Context, p *profileRow) layout.Dimensions {
 	th := s.host.Theme
 	dims := dropdown(gtx, th, &s.EngineSel, s.engineMenu, p.Data.Engine.Label(), color.NRGBA{}, true)
 	if s.engineMenu {
-		items := s.engineItems(p.Data.Engine, func(kind browser.EngineKind) bool {
-			_, ok := browser.Find(kind)
+		items := s.engineItems(p.Data.Engine, func(kind engine.Kind) bool {
+			_, ok := engine.Find(kind)
 			return ok
 		})
 		mgtx := gtx
@@ -788,9 +803,9 @@ func (s *Section) layoutEngineSelect(gtx layout.Context, p *profileRow) layout.D
 	return dims
 }
 
-func (s *Section) engineItems(current browser.EngineKind, installed func(browser.EngineKind) bool) []widgets.MenuItem {
-	items := make([]widgets.MenuItem, 0, len(browser.AllEngines))
-	for i, kind := range browser.AllEngines {
+func (s *Section) engineItems(current engine.Kind, installed func(engine.Kind) bool) []widgets.MenuItem {
+	items := make([]widgets.MenuItem, 0, len(engine.All))
+	for i, kind := range engine.All {
 		if i >= len(s.EngineBtns) {
 			break
 		}

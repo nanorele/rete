@@ -16,18 +16,12 @@ import (
 	"github.com/nanorele/gio/widget"
 )
 
-// HLine is a one-pixel separator across the available width.
 func HLine(gtx layout.Context) layout.Dimensions {
 	size := image.Pt(gtx.Constraints.Max.X, max(gtx.Dp(unit.Dp(1)), 1))
 	paint.FillShape(gtx.Ops, theme.Border, clip.Rect{Max: size}.Op())
 	return layout.Dimensions{Size: size}
 }
 
-// ResizeHandle is the strip between two panes that is dragged to resize
-// them: a hairline in the middle of the area it is given, in the accent
-// colour while it is being dragged. The whole area takes the pointer, so the
-// strip can be wider than the line it shows. axis is the direction of the
-// drag; the caller reads the drag itself.
 func ResizeHandle(gtx layout.Context, drag *gesture.Drag, axis gesture.Axis, fill color.NRGBA) layout.Dimensions {
 	size := gtx.Constraints.Max
 	if fill.A != 0 {
@@ -49,8 +43,6 @@ func ResizeHandle(gtx layout.Context, drag *gesture.Drag, axis gesture.Axis, fil
 	return layout.Dimensions{Size: size}
 }
 
-// ColorSwatch is a small square button filled with a colour: the handle of a
-// colour picker. open marks the swatch whose picker is showing.
 func ColorSwatch(gtx layout.Context, btn *widget.Clickable, open bool, col color.NRGBA) layout.Dimensions {
 	size := image.Pt(gtx.Dp(unit.Dp(20)), gtx.Dp(unit.Dp(20)))
 	gtx.Constraints = layout.Exact(size)

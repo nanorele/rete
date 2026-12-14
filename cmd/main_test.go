@@ -1,9 +1,11 @@
 package main
 
 import (
+	"path/filepath"
 	"testing"
 
 	"rete/internal/ui"
+	"rete/pkg/debuglog"
 )
 
 func TestApplyStartupArgs(t *testing.T) {
@@ -86,5 +88,21 @@ func TestAppMetadata(t *testing.T) {
 	}
 	if bugReportURL == "" {
 		t.Error("bugReportURL must not be empty")
+	}
+}
+
+func TestApplyDebugFlagEnablesLogOnlyWhenAsked(t *testing.T) {
+	t.Cleanup(debuglog.Disable)
+	dir := t.TempDir()
+	calls := 0
+	at := func() string { calls++; return dir }
+	if applyDebugFlag([]string{"--mitm-start"}, at) || debuglog.Enabled() || calls != 0 {
+		t.Fatalf("without the flag the log must stay off and no directory may be created")
+	}
+	if !applyDebugFlag([]string{"--mitm-start", "--debug"}, at) || !debuglog.Enabled() {
+		t.Fatalf("the debug flag must turn the log on")
+	}
+	if want := filepath.Join(dir, debuglog.FileName); debuglog.Path() != want {
+		t.Fatalf("log path = %q, want %q", debuglog.Path(), want)
 	}
 }

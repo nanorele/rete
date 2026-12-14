@@ -39,6 +39,55 @@ func isAncestorOrSelf(ancestor, n *collections.CollectionNode) bool {
 	return false
 }
 
+func rowYTable(host *Host, visible []*collections.CollectionNode) []int {
+	n := len(visible)
+	ys := make([]int, n+1)
+	laid := *host.ColRowYs
+	rowH := func(i int) int {
+		if h := visible[i].RowHeightPx; h > 0 {
+			return h
+		}
+		return *host.ColRowH
+	}
+	lo, hi := -1, -1
+	for idx := range laid {
+		if idx < 0 || idx >= n {
+			continue
+		}
+		if lo < 0 || idx < lo {
+			lo = idx
+		}
+		if idx > hi {
+			hi = idx
+		}
+	}
+	if lo < 0 {
+		for i := 0; i < n; i++ {
+			ys[i+1] = ys[i] + rowH(i)
+		}
+		if *host.ColAfterLastY > 0 {
+			ys[n] = *host.ColAfterLastY
+		}
+		return ys
+	}
+	ys[lo] = laid[lo]
+	for i := lo - 1; i >= 0; i-- {
+		ys[i] = ys[i+1] - rowH(i)
+	}
+	for i := lo + 1; i <= n; i++ {
+		if y, ok := laid[i]; ok && i < n {
+			ys[i] = y
+			continue
+		}
+		if i == hi+1 && *host.ColAfterLastY > ys[hi] {
+			ys[i] = *host.ColAfterLastY
+			continue
+		}
+		ys[i] = ys[i-1] + rowH(i-1)
+	}
+	return ys
+}
+
 func dragNodeDrop(host *Host, metric unit.Metric) (drop nodeDropTarget, ok bool) {
 	if *host.DraggedNode == nil || !*host.DragNodeActive || *host.ColRowH <= 0 {
 		return nodeDropTarget{}, false
@@ -57,28 +106,12 @@ func dragNodeDrop(host *Host, metric unit.Metric) (drop nodeDropTarget, ok bool)
 		return nodeDropTarget{}, false
 	}
 
+	ys := rowYTable(host, visible)
 	rowYAt := func(idx int) int {
-		if idx >= len(visible) {
-			if *host.ColAfterLastY > 0 {
-				return *host.ColAfterLastY
-			}
-			return idx * *host.ColRowH
-		}
-		if y, exists := (*host.ColRowYs)[idx]; exists {
-			return y
-		}
-		for aIdx, aY := range *host.ColRowYs {
-			return aY + (idx-aIdx)**host.ColRowH
-		}
-		return idx * *host.ColRowH
+		return ys[min(max(idx, 0), len(visible))]
 	}
 
 	cursorY := rowYAt(srcStart) + int(*host.DragNodeCurrentY)
-	// The row is grabbed wherever its label happens to sit, so the raw pointer X
-	// carries no depth intent — it would always be far right of every indent and
-	// the deepest slot would win, burying the node inside the folder above the
-	// gap. Only the horizontal travel since the drag started expresses intent, so
-	// it is measured against the dragged node's own indent.
 	cursorX := indentPx(metric, src.Depth) + int(*host.DragNodeCurrentX-*host.DragNodeOriginX)
 
 	if src.Parent == nil {
@@ -116,7 +149,7 @@ func dragRootDrop(host *Host, cursorY int, rowYAt func(int) int) (nodeDropTarget
 		if gap < len(roots) {
 			y = rowYAt(roots[gap].rowIdx)
 		} else {
-			y = *host.ColAfterLastY
+			y = rowYAt(len(visible))
 		}
 		d := cursorY - y
 		if d < 0 {
@@ -167,7 +200,11 @@ func dragChildDrop(host *Host, src *collections.CollectionNode, srcStart, cursor
 		if !onScreen {
 			continue
 		}
-		if cursorY >= y && cursorY < y+*host.ColRowH {
+		yBot := rowYAt(i + 1)
+		if yBot <= y {
+			yBot = y + *host.ColRowH
+		}
+		if cursorY >= y && cursorY < yBot {
 			return nodeDropTarget{
 				parent:    node,
 				insertIdx: 0,

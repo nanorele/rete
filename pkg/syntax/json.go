@@ -40,14 +40,16 @@ func TokenizeJSON(src []byte) []Token {
 		if c == '/' && i+1 < len(src) && src[i+1] == '*' {
 			start := i
 			i += 2
+			found := false
 			for i+1 < len(src) {
 				if src[i] == '*' && src[i+1] == '/' {
 					i += 2
+					found = true
 					break
 				}
 				i++
 			}
-			if i+1 >= len(src) {
+			if !found {
 				i = len(src)
 			}
 			emit(start, i, TokComment, 0)

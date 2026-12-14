@@ -2,11 +2,11 @@ package workspace
 
 import (
 	"encoding/hex"
-	"fmt"
 	"image"
 	"image/color"
 	"io"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -14,7 +14,7 @@ import (
 	"rete/internal/ui/settings"
 	"rete/internal/ui/theme"
 	"rete/internal/ui/widgets"
-	"rete/internal/ws"
+	"rete/pkg/ws"
 
 	"github.com/nanorele/gio/app"
 	"github.com/nanorele/gio/font"
@@ -1647,9 +1647,9 @@ func previewPayload(p []byte, op ws.Opcode) string {
 		if len(p) >= 2 {
 			code, reason := ws.ParseClosePayload(p)
 			if reason == "" {
-				return fmt.Sprintf("code=%d", code)
+				return "code=" + strconv.Itoa(int(code))
 			}
-			return fmt.Sprintf("code=%d %q", code, reason)
+			return "code=" + strconv.Itoa(int(code)) + " " + strconv.Quote(reason)
 		}
 		return ""
 	}
@@ -1692,7 +1692,7 @@ func clipText(s string, limit int) (string, bool) {
 }
 
 func previewProto(p *ProtoView) string {
-	head := fmt.Sprintf("cmd=%d seq=%d op=%d", p.Cmd, p.Seq, p.Opcode)
+	head := "cmd=" + strconv.Itoa(int(p.Cmd)) + " seq=" + strconv.Itoa(int(p.Seq)) + " op=" + strconv.Itoa(int(p.Opcode))
 	if p.Cof > 0 {
 		head += " lz4"
 	}
@@ -1712,11 +1712,11 @@ func previewProto(p *ProtoView) string {
 
 func protoDetailText(p *ProtoView) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "cmd=%d  seq=%d  opcode=%d\n", p.Cmd, p.Seq, p.Opcode)
+	b.WriteString("cmd=" + strconv.Itoa(int(p.Cmd)) + "  seq=" + strconv.Itoa(int(p.Seq)) + "  opcode=" + strconv.Itoa(int(p.Opcode)) + "\n")
 	if p.Cof > 0 {
-		fmt.Fprintf(&b, "lz4 cof=%d  wire=%dB  msgpack=%dB\n\n", p.Cof, p.BodyLen, p.RawLen)
+		b.WriteString("lz4 cof=" + strconv.Itoa(int(p.Cof)) + "  wire=" + strconv.Itoa(p.BodyLen) + "B  msgpack=" + strconv.Itoa(p.RawLen) + "B\n\n")
 	} else {
-		fmt.Fprintf(&b, "uncompressed  msgpack=%dB\n\n", p.RawLen)
+		b.WriteString("uncompressed  msgpack=" + strconv.Itoa(p.RawLen) + "B\n\n")
 	}
 	if p.DecodeErr != "" {
 		b.WriteString("decode error: " + p.DecodeErr)
@@ -1731,42 +1731,36 @@ func humanBytes(n int64) string {
 	case n < 0:
 		return "-"
 	case n < 1024:
-		return fmt.Sprintf("%dB", n)
+		return strconv.FormatInt(n, 10) + "B"
 	case n < 1024*1024:
-		return fmt.Sprintf("%.1fK", float64(n)/1024)
+		return strconv.FormatFloat(float64(n)/1024, 'f', 1, 64) + "K"
 	default:
-		return fmt.Sprintf("%.1fM", float64(n)/(1024*1024))
+		return strconv.FormatFloat(float64(n)/(1024*1024), 'f', 1, 64) + "M"
 	}
 }
 
 const wsDetailMaxBytes = 256 * 1024
 
 func (s *WSSession) selectedDetailText() string {
-	s.sessionMu.Lock()
-	if s.Selected < 0 || s.Selected >= len(s.Messages) {
-		s.sessionMu.Unlock()
+	msgs := s.syncView()
+	if s.Selected < 0 || s.Selected >= len(msgs) {
 		return s.DetailEditor.Text()
 	}
-	msg := s.Messages[s.Selected]
-	s.sessionMu.Unlock()
-	return detailText(msg, s.DetailBin.Mode)
+	return detailText(msgs[s.Selected], s.DetailBin.Mode)
 }
 
 func (s *WSSession) refreshDetail() {
-	s.syncView()
+	msgs := s.syncView()
 	if s.Selected < 0 {
 		s.DetailSrcID = -1
 		return
 	}
-	s.sessionMu.Lock()
-	if s.Selected >= len(s.Messages) {
-		s.sessionMu.Unlock()
+	if s.Selected >= len(msgs) {
 		s.Selected = -1
 		s.DetailSrcID = -1
 		return
 	}
-	msg := s.Messages[s.Selected]
-	s.sessionMu.Unlock()
+	msg := msgs[s.Selected]
 	if !s.Filter.shows(msg) {
 		s.Selected = -1
 		s.DetailSrcID = -1
@@ -1793,7 +1787,7 @@ func detailText(m WSDisplayMessage, mode binview.Mode) string {
 	}
 	if m.Opcode == ws.OpClose && len(m.Payload) >= 2 {
 		code, reason := ws.ParseClosePayload(m.Payload)
-		return fmt.Sprintf("code=%d\nreason=%s", code, reason)
+		return "code=" + strconv.Itoa(int(code)) + "\nreason=" + reason
 	}
 	if utf8.Valid(m.Payload) {
 		return string(m.Payload)
@@ -1803,13 +1797,11 @@ func detailText(m WSDisplayMessage, mode binview.Mode) string {
 
 func (t *RequestTab) layoutWSDetail(gtx layout.Context, th *material.Theme) layout.Dimensions {
 	s := t.EnsureWS()
-	s.sessionMu.Lock()
-	if s.Selected < 0 || s.Selected >= len(s.Messages) {
-		s.sessionMu.Unlock()
+	msgs := s.syncView()
+	if s.Selected < 0 || s.Selected >= len(msgs) {
 		return layout.Dimensions{}
 	}
-	msg := s.Messages[s.Selected]
-	s.sessionMu.Unlock()
+	msg := msgs[s.Selected]
 
 	detailH := gtx.Dp(unit.Dp(220))
 	if room := gtx.Constraints.Max.Y * 3 / 5; detailH > room {
@@ -1822,10 +1814,7 @@ func (t *RequestTab) layoutWSDetail(gtx layout.Context, th *material.Theme) layo
 				return layout.Inset{Left: unit.Dp(6), Right: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-							lbl := widgets.MonoLabel(th, unit.Sp(11), fmt.Sprintf("Detail • %s • %s • %s",
-								msg.Time.Format("15:04:05.000"),
-								dirString(msg.Dir),
-								msg.Opcode.String()))
+							lbl := widgets.MonoLabel(th, unit.Sp(11), "Detail • "+msg.Time.Format("15:04:05.000")+" • "+dirString(msg.Dir)+" • "+msg.Opcode.String())
 							lbl.Font.Weight = font.Bold
 							lbl.Color = theme.FgMuted
 							lbl.MaxLines = 1

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -294,11 +295,8 @@ func (n *Node) summaryText() string {
 		if src := strings.TrimSpace(n.LoopSrcEd.Text()); src != "" {
 			s = "for each " + src
 		} else {
-			c := strings.TrimSpace(n.CountEd.Text())
-			if c == "" {
-				c = "1"
-			}
-			s = "repeat " + c + "×"
+			c, _ := loopIterations(n.CountEd.Text())
+			s = "repeat " + strconv.Itoa(c) + "×"
 		}
 		if d := strings.TrimSpace(n.DelayEd.Text()); d != "" && d != "0" {
 			s += " · " + d + " ms"
@@ -500,6 +498,41 @@ type Edge struct {
 
 	pill    image.Rectangle
 	pillTxt image.Rectangle
+}
+
+func loopIterations(text string) (int, bool) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return 1, true
+	}
+	c, err := strconv.Atoi(text)
+	if err != nil || c < 0 {
+		return 1, false
+	}
+	return c, true
+}
+
+func opAllowed(set []string, op string) bool {
+	for _, o := range set {
+		if o == op {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *Edge) setCond(ck CondKind) {
+	e.Cond = ck
+	switch ck {
+	case CondArrayCount:
+		if !opAllowed(ops, e.Op) {
+			e.Op = ">"
+		}
+	case CondBodyValue:
+		if !opAllowed(valueOps, e.Op) {
+			e.Op = "=="
+		}
+	}
 }
 
 func NewEdge(from, to string) *Edge {
@@ -798,6 +831,9 @@ func edgeFromDTO(ed edgeDTO) *Edge {
 	e.ValueEd.SetText(ed.Value)
 	if ed.Op != "" {
 		e.Op = ed.Op
+	}
+	if (e.Cond == CondArrayCount && !opAllowed(ops, e.Op)) || (e.Cond == CondBodyValue && !opAllowed(valueOps, e.Op)) {
+		e.Op = "=="
 	}
 	if ed.Count != "" {
 		e.CountEd.SetText(ed.Count)

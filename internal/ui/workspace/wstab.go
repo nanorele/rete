@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"rete/internal/ui/binview"
-	"rete/internal/ws"
+	"rete/pkg/ws"
 
 	"github.com/nanorele/gio/gesture"
 	"github.com/nanorele/gio/layout"
@@ -180,6 +180,7 @@ type WSSession struct {
 	sessionMu     sync.Mutex
 	conn          *ws.Conn
 	cancel        func()
+	cancelSession int
 	notify        *wsDebouncer
 	closed        atomic.Bool
 	statusText    string

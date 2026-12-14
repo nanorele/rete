@@ -6,8 +6,8 @@ import (
 	"strconv"
 	"strings"
 
-	"rete/internal/har"
 	"rete/pkg/folderpick"
+	"rete/pkg/har"
 
 	"github.com/nanorele/gio-x/explorer"
 	"github.com/nanorele/gio/app"
@@ -107,12 +107,18 @@ func (s *Section) exportDir() {
 			return
 		}
 		n, err := har.WriteDirOS(dir, resources)
-		if err != nil {
-			s.setBanner("Export failed: "+err.Error(), true)
-		} else {
-			s.setBanner(exportMsg(n, len(resources), dir), n < len(resources))
-		}
+		s.setBanner(exportDirBanner(n, len(resources), dir, err))
 	}()
+}
+
+func exportDirBanner(written, total int, dest string, err error) (string, bool) {
+	switch {
+	case err != nil && written == 0:
+		return "Export failed: " + err.Error(), true
+	case err != nil:
+		return exportMsg(written, total, dest) + ", first error: " + err.Error(), true
+	}
+	return exportMsg(written, total, dest), written < total
 }
 
 func exportMsg(written, total int, dest string) string {

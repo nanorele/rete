@@ -1,16 +1,19 @@
 package netlimit
 
 import (
-	"fmt"
+	"errors"
 	"image"
 	"image/color"
+	"os"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
-	netlim "rete/internal/netlimit"
 	"rete/internal/ui/theme"
 	"rete/internal/ui/widgets"
+	"rete/pkg/elevate"
+	netlim "rete/pkg/netlimit"
 
 	"github.com/nanorele/gio/app"
 	"github.com/nanorele/gio/f32"
@@ -113,63 +116,49 @@ func (s *Section) handleClicks(gtx layout.Context) {
 			}
 		}
 	}
+	invalidate := func() {
+		if win != nil {
+			win.Invalidate()
+		}
+	}
 	for s.startBtn.Clicked(gtx) {
-		if !s.caps.Available {
+		if !s.caps.Available || s.busy.Load() {
 			continue
 		}
 		spec := s.buildSpec()
 		if spec.Unlimited() {
-			s.setErr(fmt.Errorf("set at least one rate limit"))
+			s.setErr(errors.New("set at least one rate limit"))
 			continue
 		}
 		if spec.Scope == netlim.ScopeApp && !s.hasApp {
-			s.setErr(fmt.Errorf("select an application first"))
+			s.setErr(errors.New("select an application first"))
+			continue
+		}
+		if spec.Scope == netlim.ScopeApp && spec.AppPID == 0 {
+			s.setErr(errors.New("the selected application is not running"))
 			continue
 		}
 		s.setErr(nil)
 		s.saveConfig()
-		go func() {
-			s.setErr(s.mgr.Apply(spec))
-			if win != nil {
-				win.Invalidate()
-			}
-		}()
+		s.mgr.SetWatchPID(spec.AppPID)
+		s.runOp(invalidate, func() error { return s.mgr.Apply(spec) })
 	}
 	for s.clearOrphanBtn.Clicked(gtx) {
-		s.orphan = false
-		go func() {
-			s.setErr(s.mgr.ClearOrphan())
-			if win != nil {
-				win.Invalidate()
-			}
-		}()
+		if s.runOp(invalidate, s.mgr.ClearOrphan) {
+			s.orphan = false
+		}
 	}
 	for s.stopBtn.Clicked(gtx) {
-		go func() {
-			s.setErr(s.mgr.Pause())
-			if win != nil {
-				win.Invalidate()
-			}
-		}()
+		s.runOp(invalidate, s.mgr.Pause)
 	}
 	for s.resumeBtn.Clicked(gtx) {
-		go func() {
-			s.setErr(s.mgr.Resume())
-			if win != nil {
-				win.Invalidate()
-			}
-		}()
+		s.runOp(invalidate, s.mgr.Resume)
 	}
 	for s.cancelBtn.Clicked(gtx) {
-		go func() {
-			s.setErr(s.mgr.Cancel())
-			if win != nil {
-				win.Invalidate()
-			}
-		}()
+		s.runOp(invalidate, s.mgr.Cancel)
 	}
 	for s.relaunch.Clicked(gtx) {
-		if err := netlim.RelaunchElevated(); err != nil {
+		if err := elevate.Relaunch(elevate.Args(os.Args[1:])); err != nil {
 			s.setErr(err)
 		} else {
 			s.host.Window.Perform(system.ActionClose)
@@ -179,6 +168,7 @@ func (s *Section) handleClicks(gtx layout.Context) {
 
 func (s *Section) LayoutBody(gtx layout.Context, host *Host) layout.Dimensions {
 	s.host = host
+	s.surfaceFault()
 	s.handleClicks(gtx)
 	s.autosaveConfig(gtx)
 
@@ -299,7 +289,7 @@ func (s *Section) LayoutBody(gtx layout.Context, host *Host) layout.Dimensions {
 func (s *Section) controlButtons(gap func(int), add func(layout.Widget)) {
 	th := s.host.Theme
 	state := s.mgr.State()
-	needsElev := s.caps.NeedsElevation && !netlim.IsElevated()
+	needsElev := s.caps.NeedsElevation && !elevate.IsElevated()
 
 	if runtime.GOOS == "windows" && needsElev {
 		add(func(gtx layout.Context) layout.Dimensions {
@@ -308,20 +298,25 @@ func (s *Section) controlButtons(gap func(int), add func(layout.Widget)) {
 		return
 	}
 
+	ready := !s.busy.Load()
 	switch state {
 	case netlim.StateIdle:
 		add(func(gtx layout.Context) layout.Dimensions {
-			return button(gtx, th, &s.startBtn, "Start limiting", theme.BtnPrimary, theme.BtnPrimaryFg, s.caps.Available)
+			label := "Start limiting"
+			if !ready {
+				label = "Working…"
+			}
+			return button(gtx, th, &s.startBtn, label, theme.BtnPrimary, theme.BtnPrimaryFg, s.caps.Available && ready)
 		})
 	case netlim.StateActive:
 		add(func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{}.Layout(gtx,
 				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-					return button(gtx, th, &s.stopBtn, "Pause", theme.BgSecondary, theme.Fg, true)
+					return button(gtx, th, &s.stopBtn, "Pause", theme.BgSecondary, theme.Fg, ready)
 				}),
 				layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
 				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-					return button(gtx, th, &s.cancelBtn, "Cancel", theme.Danger, theme.DangerFg, true)
+					return button(gtx, th, &s.cancelBtn, "Cancel", theme.Danger, theme.DangerFg, ready)
 				}),
 			)
 		})
@@ -329,11 +324,11 @@ func (s *Section) controlButtons(gap func(int), add func(layout.Widget)) {
 		add(func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{}.Layout(gtx,
 				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-					return button(gtx, th, &s.resumeBtn, "Resume", theme.BtnPrimary, theme.BtnPrimaryFg, true)
+					return button(gtx, th, &s.resumeBtn, "Resume", theme.BtnPrimary, theme.BtnPrimaryFg, ready)
 				}),
 				layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
 				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-					return button(gtx, th, &s.cancelBtn, "Cancel", theme.Danger, theme.DangerFg, true)
+					return button(gtx, th, &s.cancelBtn, "Cancel", theme.Danger, theme.DangerFg, ready)
 				}),
 			)
 		})
@@ -354,7 +349,7 @@ func (s *Section) statusNote() string {
 	if s.caps.Note != "" {
 		notes = append(notes, s.caps.Note)
 	}
-	if s.caps.NeedsElevation && !netlim.IsElevated() && runtime.GOOS != "windows" {
+	if s.caps.NeedsElevation && !elevate.IsElevated() && runtime.GOOS != "windows" {
 		notes = append(notes, "Root privileges are required: you will be asked for your password.")
 	}
 	return strings.Join(notes, " ")
@@ -455,7 +450,7 @@ func (s *Section) procPicker(gtx layout.Context) layout.Dimensions {
 						}
 						m := op.Record(gtx.Ops)
 						d := layout.UniformInset(unit.Dp(4)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-							lbl := material.Label(th, unit.Sp(12), fmt.Sprintf("%s  (%d)", r.p.Name, r.p.PID))
+							lbl := material.Label(th, unit.Sp(12), r.p.Name+"  ("+strconv.FormatInt(int64(r.p.PID), 10)+")")
 							lbl.MaxLines = 1
 							lbl.Color = theme.Fg
 							return lbl.Layout(gtx)
@@ -727,7 +722,7 @@ func (s *Section) currentNumbers(gtx layout.Context, in, out, peakIn, peakOut in
 		layout.Rigid(layout.Spacer{Height: unit.Dp(10)}.Layout),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			lbl := material.Label(th, unit.Sp(11),
-				fmt.Sprintf("Peak  ↓ %s   ↑ %s", formatRate(peakIn), formatRate(peakOut)))
+				"Peak  ↓ "+formatRate(peakIn)+"   ↑ "+formatRate(peakOut))
 			lbl.Color = theme.FgMuted
 			lbl.MaxLines = 1
 			return lbl.Layout(gtx)
@@ -739,7 +734,7 @@ func (s *Section) currentNumbers(gtx layout.Context, in, out, peakIn, peakOut in
 			layout.Rigid(layout.Spacer{Height: unit.Dp(4)}.Layout),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				lbl := material.Label(th, unit.Sp(11),
-					fmt.Sprintf("%s  ↓ %s   ↑ %s", s.selApp.Name, formatRate(app.InBps), formatRate(app.OutBps)))
+					s.selApp.Name+"  ↓ "+formatRate(app.InBps)+"   ↑ "+formatRate(app.OutBps))
 				lbl.Color = theme.FgHint
 				lbl.MaxLines = 1
 				return lbl.Layout(gtx)
@@ -1023,11 +1018,11 @@ func formatRate(bps int64) string {
 	f := float64(bps)
 	switch {
 	case f >= 1024*1024:
-		return fmt.Sprintf("%.1f MB/s", f/(1024*1024))
+		return strconv.FormatFloat(f/(1024*1024), 'f', 1, 64) + " MB/s"
 	case f >= 1024:
-		return fmt.Sprintf("%.1f KB/s", f/1024)
+		return strconv.FormatFloat(f/1024, 'f', 1, 64) + " KB/s"
 	default:
-		return fmt.Sprintf("%d B/s", bps)
+		return strconv.FormatInt(bps, 10) + " B/s"
 	}
 }
 

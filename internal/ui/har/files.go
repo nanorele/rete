@@ -1,10 +1,10 @@
 package har
 
 import (
-	"rete/internal/har"
 	"rete/internal/ui/binview"
 	"rete/internal/ui/theme"
 	"rete/internal/ui/widgets"
+	"rete/pkg/har"
 
 	"github.com/nanorele/gio/io/pointer"
 	"github.com/nanorele/gio/io/semantic"

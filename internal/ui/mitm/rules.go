@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -113,13 +114,19 @@ func (c *delayConn) Write(b []byte) (int, error) {
 	return c.Conn.Write(b)
 }
 
-const dohEndpoint = "https://dns.google/resolve?name=%s&type=A"
+func (c *delayConn) CloseWrite() error { return closeWrite(c.Conn) }
+
+var dohEndpoint = "https://dns.google/resolve?name=%s&type=A"
 
 func resolveDoH(ctx context.Context, host string) string {
 	if ip := net.ParseIP(host); ip != nil {
 		return host
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.Replace(dohEndpoint, "%s", host, 1), nil)
+	name := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if strings.HasPrefix(name, "*.") || !ValidDomain(name) {
+		return ""
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.Replace(dohEndpoint, "%s", url.QueryEscape(name), 1), nil)
 	if err != nil {
 		return ""
 	}
@@ -138,7 +145,7 @@ func resolveDoH(ctx context.Context, host string) string {
 		return ""
 	}
 	for _, a := range doh.Answer {
-		if a.Type == 1 {
+		if a.Type == 1 && net.ParseIP(a.Data) != nil {
 			return a.Data
 		}
 	}

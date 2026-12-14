@@ -9,7 +9,7 @@ import (
 	"rete/internal/ui/theme"
 	"rete/internal/ui/widgets"
 	"rete/internal/ui/workspace"
-	"rete/internal/utils"
+	"rete/pkg/textutil"
 
 	"github.com/nanorele/gio/f32"
 	"github.com/nanorele/gio/font"
@@ -342,10 +342,6 @@ func (s *Strip) Layout(
 			isChevronRow := overflowActive && rIdx == firstVisible
 			extraSpace := maxWidth - rowTotalNatW
 
-			// The last row normally keeps its tabs at natural (left-aligned) width.
-			// But when it also carries the overflow chevron and would exceed the
-			// frame, it must shrink like a justified row so the trailing + button
-			// stays in view instead of overflowing to the right.
 			if isLastRow && !(isChevronRow && extraSpace < 0) {
 				for _, i := range row {
 					if i >= 0 {
@@ -711,7 +707,7 @@ func (s *Strip) Layout(
 			paint.FillShape(dGtx.Ops, theme.BgDragGhost, clip.Rect{Max: dGtx.Constraints.Min}.Op())
 			paint.FillShape(dGtx.Ops, activeTabMarkColor(), clip.Rect{Max: image.Point{X: dW, Y: dGtx.Dp(unit.Dp(2))}}.Op())
 			layout.Inset{Top: unit.Dp(3), Bottom: unit.Dp(1), Left: unit.Dp(10), Right: unit.Dp(6)}.Layout(dGtx, func(gtx layout.Context) layout.Dimensions {
-				t := utils.SanitizeText(dTab.Title)
+				t := textutil.SanitizeText(dTab.Title)
 				t = strings.ReplaceAll(t, "\n", " ")
 				if strings.TrimSpace(t) == "" {
 					t = "New request"

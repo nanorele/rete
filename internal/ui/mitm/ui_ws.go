@@ -1,7 +1,6 @@
 package mitm
 
 import (
-	"fmt"
 	"image"
 	"image/color"
 	"strconv"
@@ -69,7 +68,6 @@ func (s *UIState) wsView(gtx layout.Context) layout.Dimensions {
 				})
 			}
 			s.WSRowClk = resetRowSlots(s.WSRowClk, len(msgs))
-			// Row events are polled in viewRowEvents (outside the List).
 			dims := overlayList(s.host.Theme, &s.WSList).Layout(gtx, len(msgs), func(gtx layout.Context, i int) layout.Dimensions {
 				w := s.wsRowWidget(msgs[i].ID)
 				s.WSRowClk[i] = &w.Click
@@ -212,7 +210,7 @@ func (s *UIState) wsDetail(gtx layout.Context) layout.Dimensions {
 			}
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					lbl := material.Label(s.host.Theme, unit.Sp(10), fmt.Sprintf("%s · %s · %d bytes · %s", WSOpcodeName(m.Opcode), dirName(m.ToServer), len(m.Payload), m.URL))
+					lbl := material.Label(s.host.Theme, unit.Sp(10), WSOpcodeName(m.Opcode)+" · "+dirName(m.ToServer)+" · "+strconv.Itoa(len(m.Payload))+" bytes · "+m.URL)
 					lbl.Color = theme.FgMuted
 					lbl.MaxLines = 1
 					return lbl.Layout(gtx)
@@ -286,9 +284,6 @@ func (s *UIState) filteredWS() []*WSMessage {
 
 const wsPreviewRunes = 200
 
-// wsPreview renders the row preview from the head of the payload only. The row
-// truncates at 200 characters, so converting a multi-megabyte frame to a
-// string first cost a full copy per visible row per frame.
 func wsPreview(payload []byte) string {
 	b := payload
 	if len(b) > wsPreviewRunes*utf8.UTFMax {
@@ -307,9 +302,6 @@ func wsPreview(payload []byte) string {
 	return string(out)
 }
 
-// wsMatches searches the same "url payload opcode" haystack the filter has
-// always used, but walks it in place. Materialising it cost one copy of every
-// captured payload per frame.
 func wsMatches(m *WSMessage, q string) bool {
 	if !isASCII(q) {
 		hay := strings.ToLower(m.URL + " " + string(m.Payload) + " " + WSOpcodeName(m.Opcode))

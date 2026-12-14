@@ -4,12 +4,12 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
+
+	"rete/internal/persist"
 )
 
-// Config is the persisted MITM module state (written to MITMDir/config.json).
-// It deliberately avoids the shared easyjson AppState so other modules are
-// untouched.
 type Config struct {
 	BindAddr           string `json:"bind_addr,omitempty"`
 	Decrypt            bool   `json:"decrypt,omitempty"`
@@ -100,22 +100,49 @@ func LoadConfig() Config {
 	return c
 }
 
+var saveConfigMu sync.Mutex
+
 func SaveConfig(c Config) error {
-	if err := os.MkdirAll(MITMDir(), 0o755); err != nil {
-		return err
-	}
 	data, err := json.MarshalIndent(c, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := ConfigPath() + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, ConfigPath())
+	saveConfigMu.Lock()
+	defer saveConfigMu.Unlock()
+	return persist.AtomicWriteFile(ConfigPath(), data)
 }
 
-// ApplyTo populates the proxy subsystems from a loaded config.
+var configSaver struct {
+	mu      sync.Mutex
+	pending *Config
+	busy    bool
+}
+
+func saveConfigAsync(c Config) {
+	configSaver.mu.Lock()
+	configSaver.pending = &c
+	if configSaver.busy {
+		configSaver.mu.Unlock()
+		return
+	}
+	configSaver.busy = true
+	configSaver.mu.Unlock()
+	go func() {
+		for {
+			configSaver.mu.Lock()
+			next := configSaver.pending
+			configSaver.pending = nil
+			if next == nil {
+				configSaver.busy = false
+				configSaver.mu.Unlock()
+				return
+			}
+			configSaver.mu.Unlock()
+			_ = SaveConfig(*next)
+		}
+	}()
+}
+
 func (c Config) ApplyTo(p *Proxy) {
 	for _, t := range c.Targets {
 		tg := &Target{
@@ -155,37 +182,36 @@ func (c Config) ApplyTo(p *Proxy) {
 	p.Manual.SetInterceptResponses(c.InterceptResponses)
 }
 
-// CaptureFrom snapshots the proxy subsystems into a config for persistence.
 func (c *Config) CaptureFrom(p *Proxy) {
-	c.Targets = c.Targets[:0]
+	c.Targets = nil
 	for _, t := range p.Targets.Snapshot() {
 		c.Targets = append(c.Targets, TargetConfig{
 			Domain: t.Domain, Upstream: t.Upstream, UpstreamAddr: t.UpstreamAddr,
 			TLS: t.TLS, DelayMs: t.Delay.Milliseconds(), DoH: t.DoH,
 		})
 	}
-	c.Rules = c.Rules[:0]
+	c.Rules = nil
 	for _, r := range p.Rules.Snapshot() {
 		c.Rules = append(c.Rules, RuleConfig{Host: r.Host, DelayMs: r.Delay.Milliseconds(), DoH: r.UseDoH})
 	}
-	c.MatchReplace = c.MatchReplace[:0]
+	c.MatchReplace = nil
 	for _, m := range p.MR.Snapshot() {
 		c.MatchReplace = append(c.MatchReplace, MRConfig{
 			Enabled: m.Enabled, Type: m.Type, Area: m.Area,
 			Pattern: m.Pattern, IsRegex: m.IsRegex, Replacement: m.Replacement, Comment: m.Comment,
 		})
 	}
-	c.Scope = c.Scope[:0]
+	c.Scope = nil
 	for _, s := range p.ScopeR.Snapshot() {
 		c.Scope = append(c.Scope, ScopeConfig{Enabled: s.Enabled, Kind: s.Kind, Field: s.Field, Pattern: s.Pattern, IsRegex: s.IsRegex})
 	}
 	reqEnabled, reqConds := p.IRules.Snapshot(HeldRequest)
 	respEnabled, respConds := p.IRules.Snapshot(HeldResponse)
-	c.InterceptReq = c.InterceptReq[:0]
+	c.InterceptReq = nil
 	for _, cc := range reqConds {
 		c.InterceptReq = append(c.InterceptReq, CondConfig{Enabled: cc.Enabled, Or: cc.Or, Not: cc.Not, Field: cc.Field, Value: cc.Value})
 	}
-	c.InterceptResp = c.InterceptResp[:0]
+	c.InterceptResp = nil
 	for _, cc := range respConds {
 		c.InterceptResp = append(c.InterceptResp, CondConfig{Enabled: cc.Enabled, Or: cc.Or, Not: cc.Not, Field: cc.Field, Value: cc.Value})
 	}

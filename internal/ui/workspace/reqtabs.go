@@ -58,8 +58,12 @@ func authTypeFromModel(s string) int {
 }
 
 func (t *RequestTab) AuthModel() model.ParsedAuth {
+	typ := authTypeToModel(t.AuthType)
+	if t.AuthType == authNone && t.AuthExplicitNone {
+		typ = model.AuthNone
+	}
 	return model.ParsedAuth{
-		Type:     authTypeToModel(t.AuthType),
+		Type:     typ,
 		Token:    t.AuthToken.Text(),
 		Username: t.AuthUser.Text(),
 		Password: t.AuthPass.Text(),
@@ -68,6 +72,7 @@ func (t *RequestTab) AuthModel() model.ParsedAuth {
 
 func (t *RequestTab) ApplyAuth(a model.ParsedAuth) {
 	t.AuthType = authTypeFromModel(a.Type)
+	t.AuthExplicitNone = a.Type == model.AuthNone
 	t.AuthToken.SetText(a.Token)
 	t.AuthUser.SetText(a.Username)
 	t.AuthPass.SetText(a.Password)
@@ -194,17 +199,34 @@ func (t *RequestTab) syncURLFromParams() {
 	t.paramsSynced = newURL
 }
 
-func (t *RequestTab) authHeaderValue(env map[string]string) string {
+type authSnapshot struct {
+	kind  int
+	token string
+	user  string
+	pass  string
+}
+
+func (t *RequestTab) authSnapshot() authSnapshot {
 	switch t.AuthType {
 	case authBearer:
-		tok := strings.TrimSpace(processTemplate(t.AuthToken.Text(), env))
+		return authSnapshot{kind: authBearer, token: t.AuthToken.Text()}
+	case authBasic:
+		return authSnapshot{kind: authBasic, user: t.AuthUser.Text(), pass: t.AuthPass.Text()}
+	}
+	return authSnapshot{}
+}
+
+func (a authSnapshot) headerValue(env map[string]string) string {
+	switch a.kind {
+	case authBearer:
+		tok := strings.TrimSpace(processTemplate(a.token, env))
 		if tok == "" {
 			return ""
 		}
 		return "Bearer " + tok
 	case authBasic:
-		u := processTemplate(t.AuthUser.Text(), env)
-		p := processTemplate(t.AuthPass.Text(), env)
+		u := processTemplate(a.user, env)
+		p := processTemplate(a.pass, env)
 		if u == "" && p == "" {
 			return ""
 		}
@@ -213,17 +235,33 @@ func (t *RequestTab) authHeaderValue(env map[string]string) string {
 	return ""
 }
 
-func (t *RequestTab) cookieHeaderValue(env map[string]string) string {
-	var parts []string
+func (t *RequestTab) authHeaderValue(env map[string]string) string {
+	return t.authSnapshot().headerValue(env)
+}
+
+func (t *RequestTab) cookieSnapshot() [][2]string {
+	out := make([][2]string, 0, len(t.Cookies))
 	for _, c := range t.Cookies {
-		k := strings.TrimSpace(processTemplate(c.Key.Text(), env))
+		out = append(out, [2]string{c.Key.Text(), c.Value.Text()})
+	}
+	return out
+}
+
+func cookieHeaderFrom(pairs [][2]string, env map[string]string) string {
+	var parts []string
+	for _, c := range pairs {
+		k := strings.TrimSpace(processTemplate(c[0], env))
 		if k == "" {
 			continue
 		}
-		v := strings.TrimSpace(processTemplate(c.Value.Text(), env))
+		v := strings.TrimSpace(processTemplate(c[1], env))
 		parts = append(parts, k+"="+v)
 	}
 	return strings.Join(parts, "; ")
+}
+
+func (t *RequestTab) cookieHeaderValue(env map[string]string) string {
+	return cookieHeaderFrom(t.cookieSnapshot(), env)
 }
 
 func pumpKVEvents(gtx layout.Context, items []*HeaderItem, onChange func()) {
@@ -318,6 +356,7 @@ func (t *RequestTab) updateReqSubTabs(gtx layout.Context) {
 	}
 	for i := range t.AuthTypeChoices {
 		for t.AuthTypeChoices[i].Clicked(gtx) {
+			t.AuthExplicitNone = i == authNone && (t.AuthExplicitNone || t.AuthType != authNone)
 			t.AuthType = i
 			t.AuthTypeOpen = false
 			prev := 0

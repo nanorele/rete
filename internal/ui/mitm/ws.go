@@ -5,20 +5,32 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/binary"
-	"fmt"
+	"errors"
 	"io"
+	"net"
 	"net/http"
-	"sync"
+	"strconv"
 	"time"
 )
 
-// interceptWebSocket relays a decrypted WebSocket connection to its upstream
-// while capturing individual frames into the WSStore.
-func (p *Proxy) interceptWebSocket(client *tls.Conn, br *bufio.Reader, host, port string, req *http.Request, flow *Flow) {
+const (
+	wsFrameCap   = 1 << 20
+	wsRelayChunk = 32 << 10
+)
+
+var wsCloseGrace = 5 * time.Second
+
+func (p *Proxy) interceptWebSocket(client *tls.Conn, br *bufio.Reader, host, port, upstreamAddr string, req *http.Request, flow *Flow) {
 	defer p.markEnded(flow)
 
 	dialCtx, cancel := context.WithTimeout(p.ctx(), 15*time.Second)
-	raw, err := p.dialUpstream(dialCtx, "tcp", host, port)
+	var raw net.Conn
+	var err error
+	if upstreamAddr != "" {
+		raw, err = (&net.Dialer{KeepAlive: 30 * time.Second}).DialContext(dialCtx, "tcp", upstreamAddr)
+	} else {
+		raw, err = p.dialUpstream(dialCtx, "tcp", host, port)
+	}
 	cancel()
 	if err != nil {
 		p.Store.Update(flow, func() { flow.Error = "ws dial: " + err.Error(); flow.StatusCode = 502 })
@@ -39,9 +51,8 @@ func (p *Proxy) interceptWebSocket(client *tls.Conn, br *bufio.Reader, host, por
 	}
 	defer func() { _ = upstream.Close() }()
 
-	// Relay the handshake request to the upstream.
-	fmt.Fprintf(upstream, "%s %s HTTP/1.1\r\n", req.Method, req.URL.RequestURI())
-	fmt.Fprintf(upstream, "Host: %s\r\n", req.Host)
+	_, _ = io.WriteString(upstream, req.Method+" "+req.URL.RequestURI()+" HTTP/1.1\r\n")
+	_, _ = io.WriteString(upstream, "Host: "+req.Host+"\r\n")
 	_ = req.Header.Write(upstream)
 	_, _ = io.WriteString(upstream, "\r\n")
 
@@ -51,8 +62,11 @@ func (p *Proxy) interceptWebSocket(client *tls.Conn, br *bufio.Reader, host, por
 		p.Store.Update(flow, func() { flow.Error = "ws handshake: " + err.Error(); flow.StatusCode = 502 })
 		return
 	}
-	// Relay the handshake response (typically 101) back to the client.
-	fmt.Fprintf(client, "HTTP/1.1 %s\r\n", resp.Status)
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		p.relayRefusedUpgrade(client, resp, flow)
+		return
+	}
+	_, _ = io.WriteString(client, "HTTP/1.1 "+resp.Status+"\r\n")
 	_ = resp.Header.Write(client)
 	_, _ = io.WriteString(client, "\r\n")
 
@@ -61,111 +75,202 @@ func (p *Proxy) interceptWebSocket(client *tls.Conn, br *bufio.Reader, host, por
 		flow.Status = resp.Status
 		flow.RespHeaders = collectHeaders(resp.Header)
 	})
-	if resp.StatusCode != http.StatusSwitchingProtocols {
-		return
-	}
 
 	wsURL := "wss://" + host + req.URL.RequestURI()
-	var wg sync.WaitGroup
-	wg.Add(2)
-	// client -> server
-	go func() {
-		defer wg.Done()
-		p.pumpWS(br, upstream, flow.ID, wsURL, true)
-		_ = upstream.Close()
-	}()
-	// server -> client
-	go func() {
-		defer wg.Done()
-		p.pumpWS(ur, client, flow.ID, wsURL, false)
-		_ = client.Close()
-	}()
-	wg.Wait()
+	ends := make(chan bool, 2)
+	go func() { ends <- p.pumpWS(br, upstream, flow.ID, wsURL, true) }()
+	go func() { ends <- p.pumpWS(ur, client, flow.ID, wsURL, false) }()
+	pending := 1
+	if <-ends {
+		grace := time.NewTimer(wsCloseGrace)
+		select {
+		case <-ends:
+			pending = 0
+		case <-grace.C:
+		case <-p.ctx().Done():
+		}
+		grace.Stop()
+	}
+	_ = upstream.Close()
+	_ = client.Close()
+	for ; pending > 0; pending-- {
+		<-ends
+	}
 	p.Store.Update(flow, func() { flow.TunnelClosed = true })
 }
 
-// pumpWS copies WebSocket frames from r to w, logging each frame.
-func (p *Proxy) pumpWS(r *bufio.Reader, w io.Writer, flowID uint64, url string, toServer bool) {
+func (p *Proxy) relayRefusedUpgrade(client io.Writer, resp *http.Response, flow *Flow) {
+	body, rerr := readLimited(resp.Body, maxBodyForward)
+	_ = resp.Body.Close()
+	headers := collectHeaders(resp.Header)
+	captured := body
+	if len(captured) > maxCaptureBody {
+		captured = append([]byte(nil), captured[:maxCaptureBody]...)
+	}
+	p.Store.Update(flow, func() {
+		flow.StatusCode = resp.StatusCode
+		flow.Status = resp.Status
+		flow.RespHeaders = headers
+		flow.RespBody = captured
+		flow.RespSize = int64(len(body))
+		if rerr != nil {
+			flow.Error = "ws handshake body: " + rerr.Error()
+		}
+	})
+	if rerr != nil {
+		_, _ = io.WriteString(client, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+		return
+	}
+	out := resp.Header.Clone()
+	stripHopByHop(out)
+	out.Set("Content-Length", strconv.Itoa(len(body)))
+	out.Set("Connection", "close")
+	_, _ = io.WriteString(client, "HTTP/1.1 "+resp.Status+"\r\n")
+	_ = out.Write(client)
+	_, _ = io.WriteString(client, "\r\n")
+	_, _ = client.Write(body)
+}
+
+func (p *Proxy) pumpWS(r *bufio.Reader, w io.Writer, flowID uint64, url string, toServer bool) bool {
+	record := func(op byte, payload []byte) {
+		p.WS.Add(&WSMessage{
+			FlowID:   flowID,
+			URL:      url,
+			ToServer: toServer,
+			Opcode:   op,
+			Payload:  payload,
+			Time:     time.Now(),
+		})
+	}
+	var (
+		assembling bool
+		firstOp    byte
+		assembled  []byte
+	)
 	for {
-		op, payload, raw, err := readWSFrame(r)
+		head, payload, err := relayWSFrame(r, w)
 		if err != nil {
-			return
+			return false
 		}
-		if _, werr := w.Write(raw); werr != nil {
-			return
+		switch {
+		case head.opcode >= 0x8:
+			record(head.opcode, payload)
+		case head.opcode == 0x0 && assembling:
+			if room := wsFrameCap - len(assembled); room > 0 {
+				if len(payload) > room {
+					payload = payload[:room]
+				}
+				assembled = append(assembled, payload...)
+			}
+			if head.fin {
+				record(firstOp, assembled)
+				assembling, assembled = false, nil
+			}
+		case head.opcode != 0x0 && !head.fin:
+			assembling, firstOp = true, head.opcode
+			assembled = append([]byte(nil), payload...)
+		default:
+			record(head.opcode, payload)
 		}
-		if op != 0x0 { // skip continuation for the log summary
-			p.WS.Add(&WSMessage{
-				FlowID:   flowID,
-				URL:      url,
-				ToServer: toServer,
-				Opcode:   op,
-				Payload:  payload,
-				Time:     time.Now(),
-			})
-		}
-		if op == 0x8 { // close
-			return
+		if head.opcode == 0x8 {
+			return true
 		}
 	}
 }
 
-// readWSFrame reads a single RFC 6455 frame, returning the opcode, the
-// unmasked payload (for logging) and the exact raw bytes (for forwarding).
-func readWSFrame(r *bufio.Reader) (opcode byte, payload []byte, raw []byte, err error) {
-	var hdr [2]byte
-	if _, err = io.ReadFull(r, hdr[:]); err != nil {
-		return 0, nil, nil, err
-	}
-	raw = append(raw, hdr[0], hdr[1])
-	opcode = hdr[0] & 0x0f
-	masked := hdr[1]&0x80 != 0
-	length := uint64(hdr[1] & 0x7f)
+type wsFrameHead struct {
+	fin    bool
+	opcode byte
+	masked bool
+	key    [4]byte
+	length uint64
+	wire   []byte
+}
 
-	switch length {
+func readWSFrameHead(r *bufio.Reader) (wsFrameHead, error) {
+	var h wsFrameHead
+	var hdr [2]byte
+	if _, err := io.ReadFull(r, hdr[:]); err != nil {
+		return h, err
+	}
+	h.wire = append(h.wire, hdr[0], hdr[1])
+	h.fin = hdr[0]&0x80 != 0
+	h.opcode = hdr[0] & 0x0f
+	h.masked = hdr[1]&0x80 != 0
+	h.length = uint64(hdr[1] & 0x7f)
+
+	switch h.length {
 	case 126:
 		var ext [2]byte
-		if _, err = io.ReadFull(r, ext[:]); err != nil {
-			return 0, nil, nil, err
+		if _, err := io.ReadFull(r, ext[:]); err != nil {
+			return h, err
 		}
-		raw = append(raw, ext[:]...)
-		length = uint64(binary.BigEndian.Uint16(ext[:]))
+		h.wire = append(h.wire, ext[:]...)
+		h.length = uint64(binary.BigEndian.Uint16(ext[:]))
 	case 127:
 		var ext [8]byte
-		if _, err = io.ReadFull(r, ext[:]); err != nil {
-			return 0, nil, nil, err
+		if _, err := io.ReadFull(r, ext[:]); err != nil {
+			return h, err
 		}
-		raw = append(raw, ext[:]...)
-		length = binary.BigEndian.Uint64(ext[:])
-	}
-
-	var maskKey [4]byte
-	if masked {
-		if _, err = io.ReadFull(r, maskKey[:]); err != nil {
-			return 0, nil, nil, err
-		}
-		raw = append(raw, maskKey[:]...)
-	}
-
-	const wsFrameCap = 1 << 20
-	if length > wsFrameCap*8 {
-		return 0, nil, nil, fmt.Errorf("ws frame too large: %d", length)
-	}
-	data := make([]byte, length)
-	if _, err = io.ReadFull(r, data); err != nil {
-		return 0, nil, nil, err
-	}
-	raw = append(raw, data...)
-
-	payload = make([]byte, length)
-	copy(payload, data)
-	if masked {
-		for i := range payload {
-			payload[i] ^= maskKey[i&3]
+		h.wire = append(h.wire, ext[:]...)
+		h.length = binary.BigEndian.Uint64(ext[:])
+		if h.length>>63 != 0 {
+			return h, errors.New("ws frame length has the reserved bit set")
 		}
 	}
-	if len(payload) > wsFrameCap {
-		payload = payload[:wsFrameCap]
+	if h.masked {
+		if _, err := io.ReadFull(r, h.key[:]); err != nil {
+			return h, err
+		}
+		h.wire = append(h.wire, h.key[:]...)
 	}
-	return opcode, payload, raw, nil
+	return h, nil
+}
+
+func relayWSFrame(r *bufio.Reader, w io.Writer) (wsFrameHead, []byte, error) {
+	head, err := readWSFrameHead(r)
+	if err != nil {
+		return head, nil, err
+	}
+	keep := head.length
+	if keep > wsFrameCap {
+		keep = wsFrameCap
+	}
+	payload := make([]byte, 0, keep)
+
+	chunk := head.length
+	if chunk > wsRelayChunk {
+		chunk = wsRelayChunk
+	}
+	buf := make([]byte, len(head.wire), len(head.wire)+int(chunk))
+	copy(buf, head.wire)
+	remaining := head.length
+	offset := uint64(0)
+	for {
+		n := remaining
+		if room := uint64(cap(buf) - len(buf)); n > room {
+			n = room
+		}
+		start := len(buf)
+		buf = buf[:start+int(n)]
+		if _, err := io.ReadFull(r, buf[start:]); err != nil {
+			return head, nil, err
+		}
+		for i := start; i < len(buf) && uint64(len(payload)) < keep; i++ {
+			b := buf[i]
+			if head.masked {
+				b ^= head.key[(offset+uint64(i-start))&3]
+			}
+			payload = append(payload, b)
+		}
+		if _, err := w.Write(buf); err != nil {
+			return head, nil, err
+		}
+		offset += n
+		remaining -= n
+		if remaining == 0 {
+			return head, payload, nil
+		}
+		buf = buf[:0]
+	}
 }

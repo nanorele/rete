@@ -1,7 +1,7 @@
 package mitm
 
 import (
-	"fmt"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -19,7 +19,6 @@ import (
 func (s *UIState) interceptView(gtx layout.Context) layout.Dimensions {
 	queue := s.Proxy.Manual.Queue()
 
-	// keep the switch in sync with backend state
 	s.InterceptSwitch.Value = s.Proxy.Manual.On()
 
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
@@ -70,7 +69,7 @@ func (s *UIState) interceptBar(gtx layout.Context, queueLen int) layout.Dimensio
 				}),
 				layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					lbl := material.Label(s.host.Theme, unit.Sp(11), fmt.Sprintf("queue: %d", queueLen))
+					lbl := material.Label(s.host.Theme, unit.Sp(11), "queue: "+strconv.Itoa(queueLen))
 					lbl.MaxLines = 1
 					col := theme.FgMuted
 					if queueLen > 0 {
@@ -118,7 +117,6 @@ func heldEdited(text, loaded string, tail []byte) []byte {
 }
 
 func (s *UIState) heldEditorView(gtx layout.Context, head *Held) layout.Dimensions {
-	// Load the raw bytes into the editor once per held item.
 	if s.HeldEditorFor != head.ID {
 		s.HeldEditorFor = head.ID
 		s.heldLoaded, s.heldTail, s.heldNote = heldEditable(head.Raw)
@@ -132,7 +130,7 @@ func (s *UIState) heldEditorView(gtx layout.Context, head *Held) layout.Dimensio
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(6), Left: unit.Dp(10), Right: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				lbl := material.Label(s.host.Theme, unit.Sp(11), fmt.Sprintf("%s  ·  %s  %s", kind, head.Method, head.URL))
+				lbl := material.Label(s.host.Theme, unit.Sp(11), kind+"  ·  "+head.Method+"  "+head.URL)
 				lbl.Color = onPane(theme.Accent)
 				lbl.Font.Typeface = widgets.MonoTypeface
 				lbl.MaxLines = 1

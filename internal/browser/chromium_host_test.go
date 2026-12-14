@@ -3,14 +3,17 @@ package browser
 import (
 	"context"
 	"encoding/json"
-	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"rete/internal/browser/embed"
+	"rete/internal/browser/rpc/rpctest"
+	"rete/pkg/urlbar"
 )
 
-// fakeDesktop stands in for the windows of a hosted browser.
 type fakeDesktop struct {
 	mu     sync.Mutex
 	added  []uintptr
@@ -19,28 +22,28 @@ type fakeDesktop struct {
 	gone   []uintptr
 }
 
-func (f *fakeDesktop) add(h uintptr) bool {
+func (f *fakeDesktop) Add(h uintptr) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.added = append(f.added, h)
 	return true
 }
 
-func (f *fakeDesktop) show(h uintptr) bool {
+func (f *fakeDesktop) Show(h uintptr) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.shown = append(f.shown, h)
 	return true
 }
 
-func (f *fakeDesktop) park(h uintptr) bool {
+func (f *fakeDesktop) Park(h uintptr) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.parked = append(f.parked, h)
 	return true
 }
 
-func (f *fakeDesktop) drop(h uintptr) {
+func (f *fakeDesktop) Drop(h uintptr) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.gone = append(f.gone, h)
@@ -62,13 +65,9 @@ const (
 	hostContext         = "CTX"
 )
 
-// hostedRig is a driver for a hosted browser attached to a fake endpoint:
-// the launcher is in place and the browser answers a request for a new
-// window the way a real one does, by announcing a page opened by the
-// launcher.
 type hostedRig struct {
 	t    *testing.T
-	f    *fakeBrowser
+	f    *rpctest.Browser
 	s    *Session
 	d    *chromiumDriver
 	rec  *recordedEvents
@@ -85,11 +84,11 @@ type hostedRig struct {
 func newHostedRig(t *testing.T) *hostedRig {
 	t.Helper()
 	r := &hostedRig{
-		t: t, f: newFakeBrowser(t, false), rec: &recordedEvents{}, desk: &fakeDesktop{},
+		t: t, f: rpctest.New(t, false), rec: &recordedEvents{}, desk: &fakeDesktop{},
 		windows: map[string]int{hostLauncher: 1}, insets: map[int]int{},
 	}
 	r.s = newTestSession(t, r.rec)
-	r.s.view = &View{}
+	r.s.view = &embed.View{}
 	r.d = newChromiumDriver(r.s)
 	r.s.drv = r.d
 	r.d.host = r.desk
@@ -112,7 +111,7 @@ func newHostedRig(t *testing.T) *hostedRig {
 		}
 		return uintptr(0x1000 + win), inset, nil
 	}
-	r.f.reply = func(c fakeCall) (any, string) {
+	r.f.SetReply(func(c rpctest.Call) (any, string) {
 		var p struct {
 			TargetID string `json:"targetId"`
 			WindowID int    `json:"windowId"`
@@ -126,7 +125,7 @@ func newHostedRig(t *testing.T) *hostedRig {
 			if c.Session == hostLauncherSession {
 				r.mu.Lock()
 				r.opened++
-				id := fmt.Sprintf("OWN-%d", r.opened)
+				id := "OWN-" + strconv.Itoa(r.opened)
 				r.windows[id] = 100 + r.opened
 				r.mu.Unlock()
 				go r.attach(id, hostLauncher, "")
@@ -149,9 +148,9 @@ func newHostedRig(t *testing.T) *hostedRig {
 			return map[string]any{"bounds": map[string]any{"left": -32000, "top": -32000, "width": 1280, "height": 800}}, ""
 		}
 		return nil, ""
-	}
+	})
 	r.d.rpc = dialFake(t, r.f, r.d.onEvent)
-	r.f.emit("", "Target.attachedToTarget", map[string]any{
+	r.f.Emit("", "Target.attachedToTarget", map[string]any{
 		"sessionId":  hostLauncherSession,
 		"targetInfo": map[string]any{"targetId": hostLauncher, "type": "page", "url": launcherURL, "browserContextId": hostContext},
 	})
@@ -166,7 +165,7 @@ func newHostedRig(t *testing.T) *hostedRig {
 func sessionOf(target string) string { return "S-" + target }
 
 func (r *hostedRig) attach(target, opener, url string) {
-	r.f.emit("", "Target.attachedToTarget", map[string]any{
+	r.f.Emit("", "Target.attachedToTarget", map[string]any{
 		"sessionId": sessionOf(target),
 		"targetInfo": map[string]any{
 			"targetId": target, "type": "page", "url": url, "openerId": opener, "browserContextId": hostContext,
@@ -186,10 +185,8 @@ func (r *hostedRig) open() *Page {
 }
 
 func (r *hostedRig) calls(session, method string) []json.RawMessage {
-	r.f.mu.Lock()
-	defer r.f.mu.Unlock()
 	var out []json.RawMessage
-	for _, c := range r.f.calls {
+	for _, c := range r.f.Calls() {
 		if c.Session == session && c.Method == method {
 			out = append(out, c.Params)
 		}
@@ -204,11 +201,11 @@ func (r *hostedRig) openedPages() []*Page {
 }
 
 func (r *hostedRig) documentRequest(target, url string) {
-	r.f.emit(sessionOf(target), "Network.requestWillBeSent", map[string]any{
+	r.f.Emit(sessionOf(target), "Network.requestWillBeSent", map[string]any{
 		"requestId": "DOC-" + target, "wallTime": 1700000000.5,
 		"request": map[string]any{"url": url, "method": "GET", "headers": map[string]any{"Referer": "https://opener.test/"}},
 	})
-	r.f.emit(sessionOf(target), "Fetch.requestPaused", map[string]any{
+	r.f.Emit(sessionOf(target), "Fetch.requestPaused", map[string]any{
 		"requestId": "PAUSED-" + target,
 		"request":   map[string]any{"url": url, "method": "GET", "headers": map[string]any{"Referer": "https://opener.test/"}},
 	})
@@ -225,7 +222,7 @@ func TestHostedBrowserStartsWithALauncherOutsideTheDesktop(t *testing.T) {
 		if _, ok := want[a]; ok {
 			want[a] = true
 		}
-		if a == BlankURL {
+		if a == urlbar.Blank {
 			t.Errorf("a hosted browser was started with an ordinary window: %v", args)
 		}
 	}
@@ -264,8 +261,7 @@ func TestHostedPageGetsAWindowOfItsOwn(t *testing.T) {
 	if len(r.calls("", "Target.activateTarget")) != 0 || len(r.calls("", "Target.createTarget")) != 0 {
 		t.Errorf("a hosted browser must not be asked for tabs")
 	}
-	// A page that goes away gives its window back.
-	r.f.emit("", "Target.targetDestroyed", map[string]any{"targetId": second.ID})
+	r.f.Emit("", "Target.targetDestroyed", map[string]any{"targetId": second.ID})
 	eventually(t, "the closed page's window to be dropped", func() bool {
 		r.desk.mu.Lock()
 		defer r.desk.mu.Unlock()
@@ -279,7 +275,6 @@ func TestHostedPageGetsAWindowOfItsOwn(t *testing.T) {
 func TestHostedPopupIsTakenInWithEverythingItDid(t *testing.T) {
 	r := newHostedRig(t)
 	page := r.open()
-	// The popup's window is found only after it has started loading.
 	gate := make(chan struct{})
 	r.mu.Lock()
 	r.gate = gate
@@ -290,7 +285,7 @@ func TestHostedPopupIsTakenInWithEverythingItDid(t *testing.T) {
 		return len(r.calls(sessionOf("POPUP"), "Fetch.enable")) == 1 && len(r.calls(sessionOf("POPUP"), "Runtime.runIfWaitingForDebugger")) == 1
 	})
 	r.documentRequest("POPUP", "https://popup.test/")
-	r.f.emit("", "Target.targetInfoChanged", map[string]any{
+	r.f.Emit("", "Target.targetInfoChanged", map[string]any{
 		"targetInfo": map[string]any{"targetId": "POPUP", "type": "page", "url": "https://popup.test/", "title": "Popup"},
 	})
 	time.Sleep(50 * time.Millisecond)
@@ -386,7 +381,6 @@ func TestHostedNewTabPageBecomesABlankPage(t *testing.T) {
 func TestHostedOrdinaryWindowIsToldByWhatItHasAboveThePage(t *testing.T) {
 	r := newHostedRig(t)
 	page := r.open()
-	// A window nobody has seen before, with a tab strip and a toolbar.
 	r.mu.Lock()
 	r.windows["WIN"] = 500
 	r.insets[500] = 87
@@ -413,8 +407,6 @@ func TestHostedOrdinaryWindowIsToldByWhatItHasAboveThePage(t *testing.T) {
 	if !known {
 		t.Errorf("the window is not remembered as an ordinary one")
 	}
-	// Its marker width is given back, or the next window looked for would
-	// be mistaken for it.
 	restored := false
 	for _, raw := range r.calls("", "Browser.setWindowBounds") {
 		restored = restored || strings.Contains(string(raw), `"width":1280`) && strings.Contains(string(raw), `"windowId":500`)
@@ -430,7 +422,7 @@ func TestHostedForeignWindowIsBroughtOntoTheDesktop(t *testing.T) {
 	r.mu.Lock()
 	r.windows["PRIVATE"] = 900
 	r.mu.Unlock()
-	r.f.emit("", "Target.attachedToTarget", map[string]any{
+	r.f.Emit("", "Target.attachedToTarget", map[string]any{
 		"sessionId":  sessionOf("PRIVATE"),
 		"targetInfo": map[string]any{"targetId": "PRIVATE", "type": "page", "url": "https://private.test/", "browserContextId": "OTHER"},
 	})
@@ -469,7 +461,7 @@ func TestBrowserInItsOwnWindowStartsOrdinarily(t *testing.T) {
 			t.Errorf("a browser running in its own window was given %s", a)
 		}
 	}
-	if args[len(args)-1] != BlankURL {
+	if args[len(args)-1] != urlbar.Blank {
 		t.Errorf("the browser does not start on the blank page: %v", args)
 	}
 }

@@ -1,50 +1,17 @@
 package browser
 
 import (
-	"fmt"
-	"os"
-	"path/filepath"
-	"sync"
 	"time"
+
+	"rete/pkg/debuglog"
 )
 
-// The diagnostic log records how the browsers of the profiles come up and go
-// away: launches, how long each step took, failures, exits. It is what makes
-// a start that went wrong on somebody's computer explainable afterwards.
-// Nothing about what is browsed goes into it: no addresses, no titles.
+func logLine(parts ...string) { debuglog.Print(parts...) }
 
-const (
-	diagFile    = "explorer.log"
-	diagMaxSize = 512 << 10
-)
+func errText(err error) string { return debuglog.Err(err) }
 
-var diagMu sync.Mutex
+func since(t time.Time) string { return time.Since(t).Round(time.Millisecond).String() }
 
-// DiagPath is where the diagnostic log is kept.
-func DiagPath() string { return filepath.Join(Dir(), diagFile) }
-
-// Logf adds a line to the diagnostic log.
-func Logf(format string, args ...any) {
-	diagMu.Lock()
-	defer diagMu.Unlock()
-	path := DiagPath()
-	if st, err := os.Stat(path); err == nil && st.Size() > diagMaxSize {
-		// Kept small: the last run or two is what matters.
-		_ = os.Rename(path, path+".old")
-	}
-	if err := os.MkdirAll(filepath.Dir(path), privateDir); err != nil {
-		return
-	}
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, privateFile)
-	if err != nil {
-		return
-	}
-	defer func() { _ = f.Close() }()
-	_, _ = fmt.Fprintf(f, "%s %s\n", time.Now().Format("2006-01-02 15:04:05.000"), fmt.Sprintf(format, args...))
-}
-
-// tag names a session in the log: the engine and the start of the profile's
-// identifier.
 func (s *Session) tag() string {
 	id := s.Profile.ID
 	if len(id) > 6 {

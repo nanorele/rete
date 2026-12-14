@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -13,47 +12,39 @@ import (
 	"sync/atomic"
 	"time"
 
-	"rete/internal/har"
+	"rete/internal/browser/netlog"
+	"rete/internal/browser/prefs"
+	"rete/internal/browser/rpc"
+	"rete/pkg/errs"
+	"rete/pkg/har"
+	"rete/pkg/urlbar"
 )
 
 const (
-	chromiumPortFile = "DevToolsActivePort"
-	// offscreenPosition is where Chromium is told to create its windows: the
-	// coordinates Windows itself parks minimized windows at, far outside any
-	// desktop.
+	chromiumPortFile  = "DevToolsActivePort"
 	offscreenPosition = "-32000,-32000"
 	offscreenLimit    = -30000
 	maxPostDataSize   = 1 << 20
 	bodyFetchers      = 8
 )
 
-// chromiumDriver drives Chrome and Edge over the DevTools Protocol. One
-// browser-level connection auto-attaches to every target, so requests made by
-// pages, frames, workers and popups are all recorded.
-//
-// Hosted in the application window, the browser gives every page a window of
-// its own, of the kind that has no tab strip and no toolbar: see
-// chromium_host.go. Left on its own it runs with one ordinary window whose
-// tabs are the pages.
 type chromiumDriver struct {
 	s   *Session
-	rpc *rpcConn
-	rec *recorder
+	rpc *rpc.Conn
+	rec *netlog.Recorder
 	sem chan struct{}
 
-	mu        sync.Mutex
-	targets   map[string]*cdpTarget
-	spare     []*Page
-	creating  int
-	held      []*Page
-	await     map[string]chan *Page
-	initial   map[string]bool
-	initDone  chan struct{}
-	window    int
-	extraReq  map[string]map[string]string
-	extraResp map[string]cdpExtraResponse
+	mu       sync.Mutex
+	targets  map[string]*cdpTarget
+	spare    []*Page
+	creating int
+	held     []*Page
+	await    map[string]chan *Page
+	initial  map[string]bool
+	initDone chan struct{}
+	window   int
+	extras   map[string]*cdpExchange
 
-	// State of a hosted browser.
 	launcherID    string
 	launcherSID   string
 	launcherReady chan struct{}
@@ -67,34 +58,28 @@ type chromiumDriver struct {
 	own           chan *Page
 	locMu         sync.Mutex
 	eager         atomic.Int64
-	// host and findMarked stand in for the desktop in tests.
-	host       frameHost
-	findMarked func(ctx context.Context) (uintptr, int, error)
+	host          frameHost
+	findMarked    func(ctx context.Context) (uintptr, int, error)
 }
 
-// frameHost is where the windows of a hosted browser are put: the view.
 type frameHost interface {
-	add(hwnd uintptr) bool
-	show(hwnd uintptr) bool
-	park(hwnd uintptr) bool
-	drop(hwnd uintptr)
+	Add(hwnd uintptr) bool
+	Show(hwnd uintptr) bool
+	Park(hwnd uintptr) bool
+	Drop(hwnd uintptr)
 }
 
 type cdpTarget struct {
-	id      string
-	kind    string
-	session string
-	page    *Page
-	// A page the browser opened by itself is held back until it is known
-	// where it belongs: what it reports meanwhile is kept in buffer, and the
-	// request for its document in held.
+	id        string
+	kind      string
+	session   string
+	page      *Page
 	undecided bool
-	buffer    []rpcEvent
+	buffer    []rpc.Event
 	held      *cdpPaused
 	paused    chan cdpPaused
 }
 
-// cdpPaused is a document request stopped before it was sent.
 type cdpPaused struct {
 	id       string
 	url      string
@@ -146,17 +131,93 @@ type cdpExtraResponse struct {
 	status  int
 }
 
+const maxExchanges = 4096
+
+type cdpHop struct {
+	id      uint64
+	headers []har.Header
+	extra   cdpHeaders
+}
+
+type cdpAwaited struct {
+	id   uint64
+	sure bool
+}
+
+type cdpExchange struct {
+	hop       *cdpHop
+	reqExtra  []cdpHeaders
+	reqWait   []*cdpHop
+	respExtra []cdpExtraResponse
+	respWait  []cdpAwaited
+	done      bool
+}
+
+func (x *cdpExchange) forgetRequestWait(h *cdpHop) {
+	for i, w := range x.reqWait {
+		if w == h {
+			x.reqWait = append(x.reqWait[:i], x.reqWait[i+1:]...)
+			return
+		}
+	}
+}
+
+func (x *cdpExchange) takeResponse(id uint64, has *bool) *cdpExtraResponse {
+	if has != nil && !*has {
+		return nil
+	}
+	if len(x.respExtra) > 0 {
+		extra := x.respExtra[0]
+		x.respExtra = x.respExtra[1:]
+		return &extra
+	}
+	if id != 0 {
+		x.respWait = append(x.respWait, cdpAwaited{id: id, sure: has != nil})
+	}
+	return nil
+}
+
+func (d *chromiumDriver) exchangeLocked(key string) *cdpExchange {
+	x := d.extras[key]
+	if x == nil {
+		if len(d.extras) >= maxExchanges {
+			clear(d.extras)
+		}
+		x = &cdpExchange{}
+		d.extras[key] = x
+	}
+	return x
+}
+
+func (d *chromiumDriver) exchangeEnded(key string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	x := d.extras[key]
+	if x == nil {
+		return
+	}
+	kept := x.respWait[:0]
+	for _, w := range x.respWait {
+		if w.sure {
+			kept = append(kept, w)
+		}
+	}
+	x.respWait, x.reqWait, x.reqExtra, x.respExtra, x.hop, x.done = kept, nil, nil, nil, nil, true
+	if len(kept) == 0 {
+		delete(d.extras, key)
+	}
+}
+
 func newChromiumDriver(s *Session) *chromiumDriver {
 	return &chromiumDriver{
-		s:         s,
-		rec:       newRecorder(s.log),
-		sem:       make(chan struct{}, bodyFetchers),
-		targets:   make(map[string]*cdpTarget),
-		initial:   make(map[string]bool),
-		await:     make(map[string]chan *Page),
-		initDone:  make(chan struct{}),
-		extraReq:  make(map[string]map[string]string),
-		extraResp: make(map[string]cdpExtraResponse),
+		s:        s,
+		rec:      netlog.NewRecorder(s.log),
+		sem:      make(chan struct{}, bodyFetchers),
+		targets:  make(map[string]*cdpTarget),
+		initial:  make(map[string]bool),
+		await:    make(map[string]chan *Page),
+		initDone: make(chan struct{}),
+		extras:   make(map[string]*cdpExchange),
 
 		launcherReady: make(chan struct{}),
 		parked:        make(map[string]bool),
@@ -169,33 +230,36 @@ func newChromiumDriver(s *Session) *chromiumDriver {
 
 func (d *chromiumDriver) prepare() ([]string, error) {
 	_ = os.Remove(filepath.Join(d.s.dir, chromiumPortFile))
+	args, err := chromiumArgs(d.s, "--remote-debugging-port=0")
+	if err != nil {
+		return nil, err
+	}
+	if !d.hosted() {
+		return append(args, urlbar.Blank), nil
+	}
+	return append(args, "--window-position="+offscreenPosition, "--window-size=1280,800", "--app="+launcherURL), nil
+}
+
+func chromiumArgs(s *Session, extra ...string) ([]string, error) {
 	args := []string{
-		"--user-data-dir=" + d.s.dir,
-		"--remote-debugging-port=0",
+		"--user-data-dir=" + s.dir,
+	}
+	args = append(args, extra...)
+	args = append(args,
 		"--no-first-run",
 		"--no-default-browser-check",
 		"--disable-background-mode",
 		"--hide-crash-restore-bubble",
 		"--disable-features=CalculateNativeWinOcclusion",
-		"--proxy-server=http://" + d.s.fwd.Addr(),
-	}
-	if d.s.fwd.Isolated() {
-		// A browser reaches this computer directly, proxy or not. For an
-		// isolated profile that goes through the forwarder as well, which
-		// is where pages are kept away from it.
+		"--proxy-server=http://"+s.fwd.Addr(),
+	)
+	if s.fwd.Isolated() {
 		args = append(args, "--proxy-bypass-list=<-loopback>")
 	}
-	if err := writeChromiumPrefs(d.s.dir, d.s.Profile); err != nil {
+	if err := prefs.WriteChromium(s.dir, s.Profile); err != nil {
 		return nil, err
 	}
-	if !d.hosted() {
-		return append(args, BlankURL), nil
-	}
-	// Every window is created outside the desktop and stays there until the
-	// view takes it over, so none is ever displayed on its own. The first
-	// one is the launcher: a window of the kind that has no tab strip, which
-	// the windows of the pages are opened from.
-	return append(args, "--window-position="+offscreenPosition, "--window-size=1280,800", "--app="+launcherURL), nil
+	return args, nil
 }
 
 func (d *chromiumDriver) endpoint(ctx context.Context) (string, error) {
@@ -205,7 +269,7 @@ func (d *chromiumDriver) endpoint(ctx context.Context) (string, error) {
 			lines := strings.Split(strings.TrimSpace(string(data)), "\n")
 			if len(lines) >= 2 {
 				if port, err := strconv.Atoi(strings.TrimSpace(lines[0])); err == nil && port > 0 {
-					return fmt.Sprintf("ws://127.0.0.1:%d%s", port, strings.TrimSpace(lines[1])), nil
+					return "ws://127.0.0.1:" + strconv.Itoa(port) + strings.TrimSpace(lines[1]), nil
 				}
 			}
 		}
@@ -225,28 +289,25 @@ func (d *chromiumDriver) start(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	rpc, err := dialRPC(ctx, url, d.onEvent)
+	conn, err := rpc.Dial(ctx, url, d.onEvent)
 	if err != nil {
-		return fmt.Errorf("connect to the browser: %w", err)
+		return errs.Wrap("connect to the browser", err)
 	}
-	d.rpc = rpc
+	d.rpc = conn
 	go func() {
-		<-rpc.Done()
+		<-conn.Done()
 		d.s.connectionLost()
 	}()
-	if err := rpc.Call(ctx, "", "Target.setDiscoverTargets", map[string]any{"discover": true}, nil); err != nil {
+	if err := conn.Call(ctx, "", "Target.setDiscoverTargets", map[string]any{"discover": true}, nil); err != nil {
 		return err
 	}
 	if d.hosted() {
 		return d.startHosted(ctx)
 	}
-	// The windows the browser came up with are handed out by open. They are
-	// listed before attaching so they are never mistaken for popups, however
-	// the attach events interleave with the first open.
 	var existing struct {
 		TargetInfos []cdpTargetInfo `json:"targetInfos"`
 	}
-	if err := rpc.Call(ctx, "", "Target.getTargets", nil, &existing); err != nil {
+	if err := conn.Call(ctx, "", "Target.getTargets", nil, &existing); err != nil {
 		return err
 	}
 	d.mu.Lock()
@@ -259,7 +320,7 @@ func (d *chromiumDriver) start(ctx context.Context) error {
 		close(d.initDone)
 	}
 	d.mu.Unlock()
-	if err := rpc.Call(ctx, "", "Target.setAutoAttach", map[string]any{
+	if err := conn.Call(ctx, "", "Target.setAutoAttach", map[string]any{
 		"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true,
 	}, nil); err != nil {
 		return err
@@ -269,8 +330,6 @@ func (d *chromiumDriver) start(ctx context.Context) error {
 	case <-ctx.Done():
 		return errors.New("the browser did not report its first window")
 	}
-	// Tabs are told apart from pages living in other browser windows by the
-	// window they belong to.
 	d.mu.Lock()
 	var first *Page
 	if len(d.spare) > 0 {
@@ -295,9 +354,6 @@ func (d *chromiumDriver) windowOf(ctx context.Context, targetID string) (int, er
 	return res.WindowID, err
 }
 
-// classify decides what a page nobody asked for is: a tab the browser opened
-// in the session's window, or a page of a separate browser window. The latter
-// stays a window of its own and is only recorded.
 func (d *chromiumDriver) classify(p *Page) {
 	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
 	id, err := d.windowOf(ctx, p.ID)
@@ -313,9 +369,6 @@ func (d *chromiumDriver) classify(p *Page) {
 	d.s.pageOpened(p)
 }
 
-// surface brings a window the browser opened by itself, such as a popup, onto
-// the desktop. Such a window inherits the off-screen position the browser was
-// started with, unless the page asked for a position of its own.
 func (d *chromiumDriver) surface(windowID int) {
 	if d.s.view == nil {
 		return
@@ -334,7 +387,7 @@ func (d *chromiumDriver) surface(windowID int) {
 	if cur.Bounds.Left > offscreenLimit && cur.Bounds.Top > offscreenLimit {
 		return
 	}
-	left, top := d.s.view.popupOrigin()
+	left, top := d.s.view.PopupOrigin()
 	_ = d.rpc.Call(ctx, "", "Browser.setWindowBounds", map[string]any{
 		"windowId": windowID,
 		"bounds":   map[string]any{"left": left, "top": top},
@@ -346,9 +399,12 @@ func (d *chromiumDriver) open(ctx context.Context) (*Page, error) {
 		return d.openHosted(ctx)
 	}
 	d.mu.Lock()
-	if n := len(d.spare); n > 0 {
+	for len(d.spare) > 0 {
 		p := d.spare[0]
 		d.spare = d.spare[1:]
+		if p.Info().Closed {
+			continue
+		}
 		d.mu.Unlock()
 		return p, nil
 	}
@@ -358,16 +414,17 @@ func (d *chromiumDriver) open(ctx context.Context) (*Page, error) {
 	var res struct {
 		TargetID string `json:"targetId"`
 	}
-	err := d.rpc.Call(ctx, "", "Target.createTarget", map[string]any{"url": BlankURL}, &res)
+	err := d.rpc.Call(ctx, "", "Target.createTarget", map[string]any{"url": urlbar.Blank}, &res)
 
-	// The event announcing the new tab races with the reply: pages that
-	// showed up meanwhile were held back, and one of them may be ours.
 	d.mu.Lock()
 	d.creating--
 	held := d.held
 	d.held = nil
 	var own *Page
 	for _, p := range held {
+		if p.Info().Closed {
+			continue
+		}
 		if err == nil && p.ID == res.TargetID {
 			own = p
 			continue
@@ -404,7 +461,7 @@ func (d *chromiumDriver) activate(ctx context.Context, p *Page) error {
 		d.mu.Lock()
 		frame := d.frames[p.ID]
 		d.mu.Unlock()
-		if frame == 0 || !d.wins().show(frame) {
+		if frame == 0 || !d.wins().Show(frame) {
 			return errors.New("the page has no window")
 		}
 		return nil
@@ -414,7 +471,6 @@ func (d *chromiumDriver) activate(ctx context.Context, p *Page) error {
 
 func (d *chromiumDriver) showing(ctx context.Context, p *Page) (bool, error) {
 	if d.hosted() {
-		// The browser cannot switch between windows the view keeps apart.
 		return true, nil
 	}
 	var res struct {
@@ -451,16 +507,13 @@ type cdpHistory struct {
 	} `json:"entries"`
 }
 
-// history reads the navigation history of a page. While a navigation swaps
-// the renderer process the browser briefly reports the page as inactive, so
-// the read is retried a few times.
 func (d *chromiumDriver) history(ctx context.Context, p *Page) (cdpHistory, error) {
 	var h cdpHistory
 	var err error
 	for attempt := 0; attempt < 6; attempt++ {
 		h = cdpHistory{}
 		err = d.rpc.Call(ctx, p.native, "Page.getNavigationHistory", nil, &h)
-		var rerr *rpcError
+		var rerr *rpc.Error
 		if err == nil || !errors.As(err, &rerr) {
 			return h, err
 		}
@@ -479,7 +532,7 @@ func (d *chromiumDriver) traverse(ctx context.Context, p *Page, delta int) error
 		return err
 	}
 	i := h.CurrentIndex + delta
-	if i < 0 || i >= len(h.Entries) || IsBlank(h.Entries[i].URL) {
+	if i < 0 || i >= len(h.Entries) || urlbar.IsBlank(h.Entries[i].URL) {
 		return nil
 	}
 	return d.rpc.Call(ctx, p.native, "Page.navigateToHistoryEntry", map[string]any{"entryId": h.Entries[i].ID}, nil)
@@ -499,12 +552,9 @@ func (d *chromiumDriver) disconnect() {
 	if d.rpc != nil {
 		d.rpc.Close()
 	}
-	d.rec.drop()
+	d.rec.Drop()
 }
 
-// refreshHistory re-reads the back/forward state of a page. A new window
-// starts on a blank document: the first real navigation drops that entry, and
-// Back never leads to it even if the browser refuses to drop it.
 func (d *chromiumDriver) refreshHistory(p *Page) {
 	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
 	defer cancel()
@@ -515,13 +565,13 @@ func (d *chromiumDriver) refreshHistory(p *Page) {
 	}
 	p.mu.Lock()
 	fresh := p.fresh
-	if fresh && !IsBlank(h.Entries[cur].URL) {
+	if fresh && !urlbar.IsBlank(h.Entries[cur].URL) {
 		p.fresh = false
 	}
 	p.mu.Unlock()
-	back := cur > 0 && !IsBlank(h.Entries[cur-1].URL)
+	back := cur > 0 && !urlbar.IsBlank(h.Entries[cur-1].URL)
 	fwd := cur < len(h.Entries)-1
-	if fresh && cur == 1 && len(h.Entries) == 2 && IsBlank(h.Entries[0].URL) {
+	if fresh && cur == 1 && len(h.Entries) == 2 && urlbar.IsBlank(h.Entries[0].URL) {
 		_ = d.rpc.Call(ctx, p.native, "Page.resetNavigationHistory", nil, nil)
 	}
 	if p.update(func(i *PageInfo) { i.CanBack, i.CanForward = back, fwd }) {
@@ -529,9 +579,6 @@ func (d *chromiumDriver) refreshHistory(p *Page) {
 	}
 }
 
-// refreshTitle re-reads the title of a page once it has loaded. The browser
-// reports title changes as they happen, but not reliably the one a document
-// arrives with.
 func (d *chromiumDriver) refreshTitle(p *Page) {
 	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
 	defer cancel()
@@ -554,14 +601,14 @@ func (d *chromiumDriver) target(session string) *cdpTarget {
 
 func reqKey(session, requestID string) string { return session + "|" + requestID }
 
-func (d *chromiumDriver) onEvent(ev rpcEvent) {
+func (d *chromiumDriver) onEvent(ev rpc.Event) {
 	if ev.Session != "" && d.hold(ev) {
 		return
 	}
 	d.dispatch(ev)
 }
 
-func (d *chromiumDriver) dispatch(ev rpcEvent) {
+func (d *chromiumDriver) dispatch(ev rpc.Event) {
 	switch ev.Method {
 	case "Target.attachedToTarget":
 		d.onAttached(ev)
@@ -569,11 +616,7 @@ func (d *chromiumDriver) dispatch(ev rpcEvent) {
 		var p struct {
 			TargetInfo cdpTargetInfo `json:"targetInfo"`
 		}
-		// Frames and workers are announced the same way and far more often;
-		// only a page comes with a window.
 		if d.hosted() && json.Unmarshal(ev.Params, &p) == nil && p.TargetInfo.Type == "page" {
-			// A window is about to appear: it must be claimed before the
-			// browser shows it.
 			d.expectWindow()
 		}
 	case "Fetch.requestPaused":
@@ -585,6 +628,11 @@ func (d *chromiumDriver) dispatch(ev rpcEvent) {
 		if json.Unmarshal(ev.Params, &p) == nil {
 			d.mu.Lock()
 			delete(d.targets, p.SessionID)
+			for key := range d.extras {
+				if strings.HasPrefix(key, p.SessionID+"|") {
+					delete(d.extras, key)
+				}
+			}
 			d.mu.Unlock()
 		}
 	case "Target.targetInfoChanged":
@@ -679,8 +727,6 @@ func (d *chromiumDriver) dispatch(ev rpcEvent) {
 	}
 }
 
-// internalTarget reports whether a target belongs to the browser itself and
-// has no place in the journal or the tab strip.
 func internalTarget(url string) bool {
 	for _, p := range []string{"chrome-extension://", "devtools://", "chrome-untrusted://", "chrome://omnibox", "edge://omnibox"} {
 		if strings.HasPrefix(url, p) {
@@ -690,7 +736,7 @@ func internalTarget(url string) bool {
 	return false
 }
 
-func (d *chromiumDriver) onAttached(ev rpcEvent) {
+func (d *chromiumDriver) onAttached(ev rpc.Event) {
 	var p struct {
 		SessionID  string        `json:"sessionId"`
 		TargetInfo cdpTargetInfo `json:"targetInfo"`
@@ -761,8 +807,6 @@ func (d *chromiumDriver) onAttached(ev rpcEvent) {
 		d.mu.Unlock()
 	}
 
-	// Every target is held at its first instruction until the domains above
-	// are enabled, so not even its first request is missed.
 	d.rpc.Post(sid, "Runtime.runIfWaitingForDebugger", nil)
 	if !foreign {
 		return
@@ -788,29 +832,35 @@ func wallTime(sec float64) string {
 	return time.Unix(0, int64(sec*1e9)).UTC().Format(time.RFC3339Nano)
 }
 
-func (d *chromiumDriver) applyResponse(key string, e *har.Entry, r *cdpResponse) {
+func applyResponse(e *har.Entry, r *cdpResponse, extra *cdpExtraResponse) {
 	e.Response.Status = r.Status
 	e.Response.StatusText = r.StatusText
 	e.Response.HTTPVersion = r.Protocol
-	e.Response.Headers = sortedHeaders(r.Headers)
+	e.Response.Headers = har.SortedHeaders(r.Headers)
 	e.Response.Content.MimeType = r.MimeType
 	e.ServerIPAddress = r.RemoteIPAddress
 	if e.Request.HTTPVersion == "" {
 		e.Request.HTTPVersion = r.Protocol
 	}
-	d.mu.Lock()
-	extra, ok := d.extraResp[key]
-	delete(d.extraResp, key)
-	d.mu.Unlock()
-	if ok {
-		e.Response.Headers = sortedHeaders(extra.headers)
-		if extra.status > 0 {
-			e.Response.Status = extra.status
-		}
+	if extra == nil {
+		return
+	}
+	if len(extra.headers) > 0 {
+		e.Response.Headers = har.SortedHeaders(extra.headers)
+	}
+	if extra.status > 0 {
+		e.Response.Status = extra.status
 	}
 }
 
-func (d *chromiumDriver) onRequest(ev rpcEvent) {
+func applyRequestHeaders(e *har.Entry, headers []har.Header) {
+	e.Request.Headers = headers
+	if mime := har.HeaderValue(headers, "Content-Type"); mime != "" || e.Request.PostData.Text == "" {
+		e.Request.PostData.MimeType = mime
+	}
+}
+
+func (d *chromiumDriver) onRequest(ev rpc.Event) {
 	var p struct {
 		RequestID string `json:"requestId"`
 		Request   struct {
@@ -821,45 +871,80 @@ func (d *chromiumDriver) onRequest(ev rpcEvent) {
 			PostData    *string    `json:"postData"`
 			HasPostData bool       `json:"hasPostData"`
 		} `json:"request"`
-		WallTime         float64      `json:"wallTime"`
-		RedirectResponse *cdpResponse `json:"redirectResponse"`
+		WallTime             float64      `json:"wallTime"`
+		RedirectResponse     *cdpResponse `json:"redirectResponse"`
+		RedirectHasExtraInfo *bool        `json:"redirectHasExtraInfo"`
 	}
 	if json.Unmarshal(ev.Params, &p) != nil || p.RequestID == "" {
 		return
 	}
 	key := reqKey(ev.Session, p.RequestID)
+	announced := har.SortedHeaders(p.Request.Headers)
+	headers := map[string]string(p.Request.Headers)
+	var redirected *cdpExtraResponse
+	var restore *cdpHop
+	d.mu.Lock()
+	x := d.exchangeLocked(key)
+	if p.RedirectResponse != nil {
+		prev := x.hop
+		if prev != nil && p.RedirectHasExtraInfo != nil && !*p.RedirectHasExtraInfo {
+			x.forgetRequestWait(prev)
+			if prev.extra != nil {
+				x.reqExtra = append([]cdpHeaders{prev.extra}, x.reqExtra...)
+				prev.extra, restore = nil, prev
+			}
+		}
+		var id uint64
+		if prev != nil {
+			id = prev.id
+		}
+		redirected = x.takeResponse(id, p.RedirectHasExtraInfo)
+		x.hop = nil
+	}
+	var extra cdpHeaders
+	if len(x.reqExtra) > 0 {
+		extra, x.reqExtra = x.reqExtra[0], x.reqExtra[1:]
+		headers = extra
+	}
+	d.mu.Unlock()
+	if restore != nil {
+		d.rec.Amend(restore.id, func(e *har.Entry) { applyRequestHeaders(e, restore.headers) })
+	}
 	if p.RedirectResponse != nil {
 		next := p.Request.URL
-		d.rec.end(key, func(e *har.Entry) {
-			d.applyResponse(key, e, p.RedirectResponse)
+		d.rec.End(key, func(e *har.Entry) {
+			applyResponse(e, p.RedirectResponse, redirected)
 			e.Response.RedirectURL = next
 			e.Response.BodySize = int64(p.RedirectResponse.EncodedDataLength)
 		})
 	}
-	headers := map[string]string(p.Request.Headers)
-	d.mu.Lock()
-	if extra, ok := d.extraReq[key]; ok {
-		headers = extra
-		delete(d.extraReq, key)
-	}
-	d.mu.Unlock()
 	e := har.Entry{
 		StartedDateTime: wallTime(p.WallTime),
 		PageRef:         d.ownerPage(ev.Session),
 		Request: har.Request{
 			Method:      p.Request.Method,
 			URL:         p.Request.URL + p.Request.URLFragment,
-			Headers:     sortedHeaders(headers),
-			QueryString: queryOf(p.Request.URL),
+			Headers:     har.SortedHeaders(headers),
+			QueryString: har.QueryOf(p.Request.URL),
 		},
 	}
-	e.Request.PostData.MimeType = headerValue(e.Request.Headers, "Content-Type")
+	e.Request.PostData.MimeType = har.HeaderValue(e.Request.Headers, "Content-Type")
 	if p.Request.PostData != nil {
 		e.Request.PostData.Text = *p.Request.PostData
 		e.Request.BodySize = int64(len(*p.Request.PostData))
 	}
-	d.rec.begin(key, e)
-	if p.Request.HasPostData && p.Request.PostData == nil && d.rec.has(key) {
+	d.rec.Begin(key, e)
+	if id := d.rec.Ref(key); id != 0 {
+		hop := &cdpHop{id: id, headers: announced, extra: extra}
+		d.mu.Lock()
+		x = d.exchangeLocked(key)
+		x.hop = hop
+		if extra == nil {
+			x.reqWait = append(x.reqWait, hop)
+		}
+		d.mu.Unlock()
+	}
+	if p.Request.HasPostData && p.Request.PostData == nil && d.rec.Has(key) {
 		session, id := ev.Session, p.RequestID
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
@@ -873,7 +958,7 @@ func (d *chromiumDriver) onRequest(ev rpcEvent) {
 			if len(res.PostData) > maxPostDataSize {
 				res.PostData = res.PostData[:maxPostDataSize]
 			}
-			d.rec.update(key, func(e *har.Entry) {
+			d.rec.Update(key, func(e *har.Entry) {
 				e.Request.PostData.Text = res.PostData
 				e.Request.BodySize = int64(len(res.PostData))
 			})
@@ -881,73 +966,94 @@ func (d *chromiumDriver) onRequest(ev rpcEvent) {
 	}
 }
 
-func (d *chromiumDriver) onRequestExtra(ev rpcEvent) {
+func (d *chromiumDriver) onRequestExtra(ev rpc.Event) {
 	var p struct {
 		RequestID string     `json:"requestId"`
 		Headers   cdpHeaders `json:"headers"`
 	}
-	if json.Unmarshal(ev.Params, &p) != nil || len(p.Headers) == 0 {
+	if json.Unmarshal(ev.Params, &p) != nil || p.RequestID == "" {
 		return
+	}
+	if p.Headers == nil {
+		p.Headers = cdpHeaders{}
 	}
 	key := reqKey(ev.Session, p.RequestID)
-	if d.rec.has(key) {
-		d.rec.update(key, func(e *har.Entry) {
-			e.Request.Headers = sortedHeaders(p.Headers)
-			if e.Request.PostData.MimeType == "" {
-				e.Request.PostData.MimeType = headerValue(e.Request.Headers, "Content-Type")
-			}
-		})
+	var hop *cdpHop
+	d.mu.Lock()
+	x := d.exchangeLocked(key)
+	if len(x.reqWait) > 0 {
+		hop, x.reqWait = x.reqWait[0], x.reqWait[1:]
+		hop.extra = p.Headers
+	} else {
+		x.reqExtra = append(x.reqExtra, p.Headers)
+	}
+	d.mu.Unlock()
+	if hop == nil || len(p.Headers) == 0 {
 		return
 	}
-	d.mu.Lock()
-	if len(d.extraReq) > 4096 {
-		clear(d.extraReq)
-	}
-	d.extraReq[key] = p.Headers
-	d.mu.Unlock()
+	d.rec.Amend(hop.id, func(e *har.Entry) {
+		e.Request.Headers = har.SortedHeaders(p.Headers)
+		if e.Request.PostData.MimeType == "" {
+			e.Request.PostData.MimeType = har.HeaderValue(e.Request.Headers, "Content-Type")
+		}
+	})
 }
 
-func (d *chromiumDriver) onResponse(ev rpcEvent) {
+func (d *chromiumDriver) onResponse(ev rpc.Event) {
 	var p struct {
-		RequestID string      `json:"requestId"`
-		Response  cdpResponse `json:"response"`
+		RequestID    string      `json:"requestId"`
+		Response     cdpResponse `json:"response"`
+		HasExtraInfo *bool       `json:"hasExtraInfo"`
 	}
 	if json.Unmarshal(ev.Params, &p) != nil {
 		return
 	}
 	key := reqKey(ev.Session, p.RequestID)
-	d.rec.update(key, func(e *har.Entry) { d.applyResponse(key, e, &p.Response) })
+	d.mu.Lock()
+	x := d.exchangeLocked(key)
+	var id uint64
+	if x.hop != nil {
+		id = x.hop.id
+		if p.HasExtraInfo != nil && !*p.HasExtraInfo {
+			x.forgetRequestWait(x.hop)
+		}
+	}
+	extra := x.takeResponse(id, p.HasExtraInfo)
+	d.mu.Unlock()
+	d.rec.Update(key, func(e *har.Entry) { applyResponse(e, &p.Response, extra) })
 }
 
-func (d *chromiumDriver) onResponseExtra(ev rpcEvent) {
+func (d *chromiumDriver) onResponseExtra(ev rpc.Event) {
 	var p struct {
 		RequestID  string     `json:"requestId"`
 		Headers    cdpHeaders `json:"headers"`
 		StatusCode int        `json:"statusCode"`
 	}
-	if json.Unmarshal(ev.Params, &p) != nil || len(p.Headers) == 0 {
+	if json.Unmarshal(ev.Params, &p) != nil || p.RequestID == "" {
 		return
 	}
 	key := reqKey(ev.Session, p.RequestID)
-	applied := false
-	d.rec.update(key, func(e *har.Entry) {
-		if e.Response.Status != 0 {
-			e.Response.Headers = sortedHeaders(p.Headers)
-			applied = true
+	var id uint64
+	d.mu.Lock()
+	x := d.exchangeLocked(key)
+	if len(x.respWait) > 0 {
+		id, x.respWait = x.respWait[0].id, x.respWait[1:]
+		if x.done && len(x.respWait) == 0 {
+			delete(d.extras, key)
 		}
-	})
-	if applied {
+	} else if x.done {
+		delete(d.extras, key)
+	} else {
+		x.respExtra = append(x.respExtra, cdpExtraResponse{headers: p.Headers, status: p.StatusCode})
+	}
+	d.mu.Unlock()
+	if id == 0 || len(p.Headers) == 0 {
 		return
 	}
-	d.mu.Lock()
-	if len(d.extraResp) > 4096 {
-		clear(d.extraResp)
-	}
-	d.extraResp[key] = cdpExtraResponse{headers: p.Headers, status: p.StatusCode}
-	d.mu.Unlock()
+	d.rec.Amend(id, func(e *har.Entry) { e.Response.Headers = har.SortedHeaders(p.Headers) })
 }
 
-func (d *chromiumDriver) onData(ev rpcEvent) {
+func (d *chromiumDriver) onData(ev rpc.Event) {
 	var p struct {
 		RequestID  string  `json:"requestId"`
 		DataLength float64 `json:"dataLength"`
@@ -955,10 +1061,10 @@ func (d *chromiumDriver) onData(ev rpcEvent) {
 	if json.Unmarshal(ev.Params, &p) != nil || p.DataLength <= 0 {
 		return
 	}
-	d.rec.grow(reqKey(ev.Session, p.RequestID), int64(p.DataLength))
+	d.rec.Grow(reqKey(ev.Session, p.RequestID), int64(p.DataLength))
 }
 
-func (d *chromiumDriver) onFinished(ev rpcEvent) {
+func (d *chromiumDriver) onFinished(ev rpc.Event) {
 	var p struct {
 		RequestID         string  `json:"requestId"`
 		EncodedDataLength float64 `json:"encodedDataLength"`
@@ -967,28 +1073,29 @@ func (d *chromiumDriver) onFinished(ev rpcEvent) {
 		return
 	}
 	key := reqKey(ev.Session, p.RequestID)
-	if !d.rec.has(key) {
+	d.exchangeEnded(key)
+	if !d.rec.Has(key) {
 		return
 	}
 	session, id, size := ev.Session, p.RequestID, int64(p.EncodedDataLength)
-	unpacked := d.rec.received(key)
+	unpacked := d.rec.Received(key)
 	go func() {
 		var res struct {
 			Body          string `json:"body"`
 			Base64Encoded bool   `json:"base64Encoded"`
 		}
 		got := false
-		if size <= MaxBodyBytes && unpacked <= MaxBodyBytes {
+		if size <= netlog.MaxBodyBytes && unpacked <= netlog.MaxBodyBytes {
 			d.sem <- struct{}{}
 			ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
 			got = d.rpc.Call(ctx, session, "Network.getResponseBody", map[string]any{"requestId": id}, &res) == nil
 			cancel()
 			<-d.sem
 		}
-		d.rec.end(key, func(e *har.Entry) {
+		d.rec.End(key, func(e *har.Entry) {
 			e.Response.BodySize = size
 			if got {
-				setBodyEncoded(e, res.Body, res.Base64Encoded)
+				har.SetBodyEncoded(e, res.Body, res.Base64Encoded, netlog.MaxBodyBytes)
 			} else if e.Response.Content.Size == 0 {
 				e.Response.Content.Size = max(size, unpacked)
 			}
@@ -996,7 +1103,7 @@ func (d *chromiumDriver) onFinished(ev rpcEvent) {
 	}()
 }
 
-func (d *chromiumDriver) onFailed(ev rpcEvent) {
+func (d *chromiumDriver) onFailed(ev rpc.Event) {
 	var p struct {
 		RequestID string `json:"requestId"`
 		ErrorText string `json:"errorText"`
@@ -1005,7 +1112,8 @@ func (d *chromiumDriver) onFailed(ev rpcEvent) {
 	if json.Unmarshal(ev.Params, &p) != nil {
 		return
 	}
-	d.rec.end(reqKey(ev.Session, p.RequestID), func(e *har.Entry) {
+	d.exchangeEnded(reqKey(ev.Session, p.RequestID))
+	d.rec.End(reqKey(ev.Session, p.RequestID), func(e *har.Entry) {
 		if e.Response.Status == 0 {
 			e.Response.StatusText = p.ErrorText
 			if p.Canceled && p.ErrorText == "" {
@@ -1015,7 +1123,7 @@ func (d *chromiumDriver) onFailed(ev rpcEvent) {
 	})
 }
 
-func (d *chromiumDriver) onWebSocket(ev rpcEvent) {
+func (d *chromiumDriver) onWebSocket(ev rpc.Event) {
 	var p struct {
 		RequestID string  `json:"requestId"`
 		URL       string  `json:"url"`
@@ -1037,28 +1145,28 @@ func (d *chromiumDriver) onWebSocket(ev rpcEvent) {
 	key := reqKey(ev.Session, "ws:"+p.RequestID)
 	switch ev.Method {
 	case "Network.webSocketCreated":
-		d.rec.begin(key, har.Entry{
+		d.rec.Begin(key, har.Entry{
 			PageRef: d.ownerPage(ev.Session),
-			Request: har.Request{Method: "GET", URL: p.URL, QueryString: queryOf(p.URL)},
+			Request: har.Request{Method: "GET", URL: p.URL, QueryString: har.QueryOf(p.URL)},
 		})
 	case "Network.webSocketWillSendHandshakeRequest":
-		d.rec.update(key, func(e *har.Entry) {
-			e.Request.Headers = sortedHeaders(p.Request.Headers)
+		d.rec.Update(key, func(e *har.Entry) {
+			e.Request.Headers = har.SortedHeaders(p.Request.Headers)
 			if ts := wallTime(p.WallTime); ts != "" {
 				e.StartedDateTime = ts
 			}
 		})
 	case "Network.webSocketHandshakeResponseReceived":
-		d.rec.update(key, func(e *har.Entry) {
+		d.rec.Update(key, func(e *har.Entry) {
 			e.Response.Status = p.Response.Status
 			e.Response.StatusText = p.Response.StatusText
-			e.Response.Headers = sortedHeaders(p.Response.Headers)
+			e.Response.Headers = har.SortedHeaders(p.Response.Headers)
 		})
 	case "Network.webSocketFrameSent":
-		d.rec.wsFrame(key, true, int(p.Response.Opcode), p.Response.PayloadData)
+		d.rec.WSFrame(key, true, int(p.Response.Opcode), p.Response.PayloadData)
 	case "Network.webSocketFrameReceived":
-		d.rec.wsFrame(key, false, int(p.Response.Opcode), p.Response.PayloadData)
+		d.rec.WSFrame(key, false, int(p.Response.Opcode), p.Response.PayloadData)
 	case "Network.webSocketClosed":
-		d.rec.end(key, nil)
+		d.rec.End(key, nil)
 	}
 }

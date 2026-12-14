@@ -2,10 +2,11 @@ package mitm
 
 import (
 	"bytes"
-	"fmt"
+	"encoding/hex"
 	"image"
 	"net"
 	"net/url"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -132,8 +133,6 @@ func (s *UIState) inspector(gtx layout.Context) layout.Dimensions {
 			}),
 		)
 	}
-	// widget.Clickable.Layout drains every pending click before it draws, so a
-	// Clicked poll that runs after the button was laid out never sees one.
 	if s.BodyViewer != nil && s.showsTextPane(f) {
 		for s.BodySearchBtn.Clicked(gtx) {
 			s.BodySearch.Toggle(gtx, s.BodyViewer)
@@ -297,12 +296,6 @@ func modeChip(gtx layout.Context, th *material.Theme, clk *widget.Clickable, lab
 	return dims
 }
 
-// ---- panes ----
-
-// textPane renders one of the inspector's scrollable texts through the shared
-// viewer, which is what gives these panes selection, wrapping and Ctrl+F. build
-// only runs when key changes, so switching flows or tabs re-renders but a redraw
-// does not re-derive the text.
 func (s *UIState) textPane(gtx layout.Context, key paneTextKey, lang syntax.Lang, wrap bool, build func() string) layout.Dimensions {
 	if s.BodyViewer == nil {
 		s.BodyViewer = workspace.NewResponseViewer()
@@ -348,8 +341,6 @@ func (s *UIState) textPane(gtx layout.Context, key paneTextKey, lang syntax.Lang
 	)
 }
 
-// HandleSearchShortcut opens Ctrl+F over whichever inspector text pane is on
-// screen. Panes built from key/value rows have nothing for it to search.
 func (s *UIState) HandleSearchShortcut(gtx layout.Context) {
 	if s.host == nil || s.BodyViewer == nil || s.BodyViewer.Len() == 0 || !s.textPaneShowing() {
 		return
@@ -371,7 +362,6 @@ func (s *UIState) showsTextPane(f *Flow) bool {
 	if f == nil || f.Kind == FlowTunnel || s.InspectorCollapsed {
 		return false
 	}
-	// pretty mode splits into Headers / Body / Params / Cookies; only Body is text
 	return s.viewMode(f) != 1 || s.SecTab == 1
 }
 
@@ -577,8 +567,6 @@ func (s *UIState) renderPane(gtx layout.Context, f *Flow) layout.Dimensions {
 	})
 }
 
-// paneKind distinguishes the derived texts the inspector caches, so switching
-// tabs rebuilds instead of reusing the previous pane's lines.
 type paneKind uint8
 
 const (
@@ -597,16 +585,10 @@ type paneTextKey struct {
 	mode binview.Mode
 }
 
-// docKey names the document behind a pane for the search box: the same flow,
-// pane and side keep their search state across store revisions and view modes.
 func (k paneTextKey) docKey() string {
-	return fmt.Sprintf("%d/%d/%t", k.id, k.kind, k.resp)
+	return strconv.FormatUint(k.id, 10) + "/" + strconv.Itoa(int(k.kind)) + "/" + strconv.FormatBool(k.resp)
 }
 
-// paneLines returns the rendered text split into lines, rebuilding only when
-// the flow, its revision or the pane changes. Rebuilding per frame meant a
-// full copy (and for hex, a 4x expansion) of the selected body on every
-// redraw.
 func (s *UIState) paneLines(key paneTextKey, build func() string) []string {
 	if s.paneCache.lines == nil || s.paneCacheKey != key {
 		s.paneCacheKey = key
@@ -616,9 +598,6 @@ func (s *UIState) paneLines(key paneTextKey, build func() string) []string {
 	return s.paneCache.lines
 }
 
-// paneLineChunk bounds how much text one list row carries. Rows are laid out
-// with a wrapping label, so a minified body arriving as a single line would
-// otherwise be shaped in full on every frame.
 const paneLineChunk = 2000
 
 func splitPaneLines(txt string) []string {
@@ -683,8 +662,6 @@ func (s *UIState) inspectorActions(gtx layout.Context) layout.Dimensions {
 	})
 }
 
-// ---- tunnel pane ----
-
 func (s *UIState) tunnelPane(gtx layout.Context, f *Flow) layout.Dimensions {
 	tunnelState := "Active (browser keep-alive)"
 	if f.TunnelClosed {
@@ -741,8 +718,6 @@ func tunnelStatusText(f *Flow) string {
 		return "…"
 	}
 }
-
-// ---- parsing helpers ----
 
 func parseParams(f *Flow) [][2]string {
 	var out [][2]string
@@ -819,14 +794,14 @@ func hexDump(b []byte) string {
 	}
 	var sb strings.Builder
 	for off := 0; off < len(b); off += perLine {
-		fmt.Fprintf(&sb, "%08x  ", off)
+		sb.WriteString(hex.EncodeToString([]byte{byte(off >> 24), byte(off >> 16), byte(off >> 8), byte(off)}) + "  ")
 		end := off + perLine
 		if end > len(b) {
 			end = len(b)
 		}
 		for i := off; i < off+perLine; i++ {
 			if i < end {
-				fmt.Fprintf(&sb, "%02x ", b[i])
+				sb.WriteString(hex.EncodeToString(b[i:i+1]) + " ")
 			} else {
 				sb.WriteString("   ")
 			}

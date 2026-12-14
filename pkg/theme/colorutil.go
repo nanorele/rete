@@ -48,51 +48,72 @@ func RelLuminance(c color.NRGBA) float32 {
 	return 0.2126*chan01(c.R) + 0.7152*chan01(c.G) + 0.0722*chan01(c.B)
 }
 
-// Levels taken from VS Code Dark+, where findMatchBackground (#515C6A) sits a
-// fixed ~2.4:1 above the editor background whatever token it lands on, and
-// findMatchHighlightBackground is the same tone made translucent. Fixing the
-// level against the background rather than against the glyphs is what keeps
-// every match the same brightness; only the hue follows the text.
 const (
 	searchFillBgRatio   = 2.4
 	searchFillMinText   = 2.0
+	searchFillBgFloor   = 1.6
+	searchFillRestFloor = 1.25
 	searchFillDesat     = 0.4
 	searchFillInactiveA = 110
 )
 
-// SearchFill derives a find-match background from the colour of the glyphs it
-// covers instead of from the accent, so a match carries the hue of the token it
-// sits on. active picks the current match's solid fill over the translucent one
-// used for the rest.
 func SearchFill(text, bg color.NRGBA, active bool) color.NRGBA {
 	yb := RelLuminance(bg)
 	dark := yb < 0.5
-
-	var target float32
-	if dark {
-		target = (yb+0.05)*searchFillBgRatio - 0.05
-	} else {
-		target = (yb+0.05)/searchFillBgRatio - 0.05
-	}
-
-	// A token whose own luminance sits on top of that level would disappear
-	// into its highlight, so step the fill further away from the background.
 	yt := RelLuminance(text)
-	for i := 0; i < 8 && contrastOf(yt, target) < searchFillMinText; i++ {
-		if dark {
-			target = (yt+0.05)/searchFillMinText - 0.05
-		} else {
-			target = (yt+0.05)*searchFillMinText - 0.05
+
+	target := clamp01(luminanceAt(yb, searchFillBgRatio, dark))
+	if contrastOf(yt, target) < searchFillMinText {
+		target = clamp01(luminanceAt(yt, searchFillMinText, !dark))
+		if active && contrastOf(target, yb) < searchFillBgFloor {
+			beyond := clamp01(luminanceAt(yt, searchFillMinText, dark))
+			if searchFillScore(beyond, yt, yb) > searchFillScore(target, yt, yb) {
+				target = beyond
+			}
 		}
 	}
-	target = clamp01(target)
 
 	tone := Mix(text, GreyAt(yt), searchFillDesat)
 	fill := toneAtLuminance(tone, target)
 	if !active {
-		fill.A = searchFillInactiveA
+		fill.A = searchFillRestAlpha(fill, bg)
 	}
 	return fill
+}
+
+func luminanceAt(y, ratio float32, lighter bool) float32 {
+	if lighter {
+		return (y+0.05)*ratio - 0.05
+	}
+	return (y+0.05)/ratio - 0.05
+}
+
+func searchFillScore(fill, text, bg float32) float32 {
+	return min(contrastOf(fill, bg)/searchFillBgFloor, contrastOf(fill, text)/searchFillMinText)
+}
+
+func searchFillRestAlpha(fill, bg color.NRGBA) uint8 {
+	bg.A = 255
+	visible := func(a int) bool {
+		fill.A = uint8(a)
+		return ContrastRatio(Composite(fill, bg), bg) >= searchFillRestFloor
+	}
+	lo, hi := searchFillInactiveA, 255
+	if visible(lo) {
+		return uint8(lo)
+	}
+	if !visible(hi) {
+		return uint8(hi)
+	}
+	for hi-lo > 1 {
+		mid := (lo + hi) / 2
+		if visible(mid) {
+			hi = mid
+		} else {
+			lo = mid
+		}
+	}
+	return uint8(hi)
 }
 
 func contrastOf(a, b float32) float32 {
@@ -112,10 +133,6 @@ func clamp01(v float32) float32 {
 	return v
 }
 
-// toneAtLuminance walks c along black → c → white, which is monotone in
-// luminance, until it lands on target. Solving numerically rather than scaling
-// the channels keeps it exact: sRGB mixing shifts luminance enough that a
-// single closed-form scale lands well off the mark for saturated colours.
 func toneAtLuminance(c color.NRGBA, target float32) color.NRGBA {
 	black := color.NRGBA{A: 255}
 	white := color.NRGBA{R: 255, G: 255, B: 255, A: 255}
@@ -139,7 +156,6 @@ func toneAtLuminance(c color.NRGBA, target float32) color.NRGBA {
 	return out
 }
 
-// GreyAt returns the neutral colour with the given relative luminance.
 func GreyAt(y float32) color.NRGBA {
 	var s float64
 	switch {
@@ -187,10 +203,6 @@ func BestTextOn(bgs ...color.NRGBA) color.NRGBA {
 	return white
 }
 
-// Starkest is black or white, whichever keeps the higher contrast across the
-// backgrounds. It is the last resort on mid-tone surfaces, where a colour
-// cannot be made readable by lightening or darkening it alone: one of the two
-// always reaches 4.5:1 on a single background.
 func Starkest(bgs ...color.NRGBA) color.NRGBA {
 	black := color.NRGBA{A: 255}
 	white := color.NRGBA{R: 255, G: 255, B: 255, A: 255}
@@ -208,10 +220,6 @@ func Starkest(bgs ...color.NRGBA) color.NRGBA {
 	return white
 }
 
-// Legible returns fg, moved as little as needed to keep minRatio against
-// every background it may be drawn on. A colour that already is readable is
-// returned unchanged, so a well-tuned theme keeps its exact colours; one that
-// cannot be made readable by shifting it becomes black or white.
 func Legible(fg color.NRGBA, minRatio float32, bgs ...color.NRGBA) color.NRGBA {
 	fg.A = 255
 	for _, bg := range bgs {

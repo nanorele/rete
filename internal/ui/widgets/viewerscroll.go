@@ -13,16 +13,12 @@ import (
 	"github.com/nanorele/gio/unit"
 )
 
-// ScrollableViewer is the part of a text viewer a scrollbar needs.
 type ScrollableViewer interface {
 	GetScrollBounds() image.Rectangle
 	GetScrollY() int
 	SetScrollY(int)
 }
 
-// ViewerScrollbar draws the draggable track a text viewer is scrolled by, and
-// reports whether the drag moved it so the caller can invalidate. It fills the
-// constraints, so stack it over the viewer rather than beside it.
 func ViewerScrollbar(gtx layout.Context, v ScrollableViewer, drag *gesture.Drag, dragY *float32) (layout.Dimensions, bool) {
 	dims := layout.Dimensions{Size: gtx.Constraints.Max}
 	totalH := float32(v.GetScrollBounds().Max.Y)

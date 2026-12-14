@@ -13,14 +13,18 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
 	"rete/internal/model"
 	"rete/internal/ui/binview"
 	"rete/internal/ui/settings"
-	"rete/internal/utils"
+	"rete/pkg/charset"
+	"rete/pkg/httpbody"
 	"rete/pkg/syntax"
-	"strings"
-	"time"
-	"unicode/utf8"
+	"rete/pkg/textutil"
 
 	"github.com/nanorele/gio/app"
 )
@@ -33,30 +37,88 @@ type Timings struct {
 	Transfer time.Duration
 }
 
-func attachTrace(ctx context.Context, timings *Timings, firstByteAt *time.Time) context.Context {
-	var dnsStart, connStart, tlsStart time.Time
+type requestTrace struct {
+	mu         sync.Mutex
+	timings    Timings
+	dnsStart   time.Time
+	tlsStart   time.Time
+	firstByte  time.Time
+	connStarts map[string]time.Time
+	connected  bool
+}
+
+func newRequestTrace() *requestTrace {
+	return &requestTrace{connStarts: map[string]time.Time{}}
+}
+
+func (tr *requestTrace) attach(ctx context.Context) context.Context {
 	trace := &httptrace.ClientTrace{
-		DNSStart: func(httptrace.DNSStartInfo) { dnsStart = time.Now() },
+		GetConn: func(string) {
+			tr.mu.Lock()
+			tr.connected = false
+			clear(tr.connStarts)
+			tr.dnsStart = time.Time{}
+			tr.tlsStart = time.Time{}
+			tr.mu.Unlock()
+		},
+		DNSStart: func(httptrace.DNSStartInfo) {
+			tr.mu.Lock()
+			tr.dnsStart = time.Now()
+			tr.mu.Unlock()
+		},
 		DNSDone: func(httptrace.DNSDoneInfo) {
-			if !dnsStart.IsZero() {
-				timings.DNS = time.Since(dnsStart)
+			tr.mu.Lock()
+			if !tr.dnsStart.IsZero() {
+				tr.timings.DNS += time.Since(tr.dnsStart)
+				tr.dnsStart = time.Time{}
 			}
+			tr.mu.Unlock()
 		},
-		ConnectStart: func(string, string) { connStart = time.Now() },
-		ConnectDone: func(string, string, error) {
-			if !connStart.IsZero() {
-				timings.Connect = time.Since(connStart)
+		ConnectStart: func(network, addr string) {
+			tr.mu.Lock()
+			tr.connStarts[network+" "+addr] = time.Now()
+			tr.mu.Unlock()
+		},
+		ConnectDone: func(network, addr string, err error) {
+			tr.mu.Lock()
+			started, ok := tr.connStarts[network+" "+addr]
+			if ok && err == nil && !tr.connected {
+				tr.connected = true
+				tr.timings.Connect += time.Since(started)
 			}
+			tr.mu.Unlock()
 		},
-		TLSHandshakeStart: func() { tlsStart = time.Now() },
-		TLSHandshakeDone: func(tls.ConnectionState, error) {
-			if !tlsStart.IsZero() {
-				timings.TLS = time.Since(tlsStart)
+		TLSHandshakeStart: func() {
+			tr.mu.Lock()
+			tr.tlsStart = time.Now()
+			tr.mu.Unlock()
+		},
+		TLSHandshakeDone: func(_ tls.ConnectionState, err error) {
+			tr.mu.Lock()
+			if !tr.tlsStart.IsZero() && err == nil {
+				tr.timings.TLS += time.Since(tr.tlsStart)
 			}
+			tr.tlsStart = time.Time{}
+			tr.mu.Unlock()
 		},
-		GotFirstResponseByte: func() { *firstByteAt = time.Now() },
+		GotFirstResponseByte: func() {
+			tr.mu.Lock()
+			tr.firstByte = time.Now()
+			tr.mu.Unlock()
+		},
 	}
 	return httptrace.WithClientTrace(ctx, trace)
+}
+
+func (tr *requestTrace) snapshot(start time.Time) Timings {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	t := tr.timings
+	if !tr.firstByte.IsZero() {
+		t.TTFB = tr.firstByte.Sub(start)
+		t.Transfer = time.Since(tr.firstByte)
+	}
+	return t
 }
 
 func formatTimings(t Timings) string {
@@ -75,7 +137,7 @@ func formatTimings(t Timings) string {
 }
 
 func decompressBody(resp *http.Response) io.ReadCloser {
-	return utils.DecompressBody(resp)
+	return httpbody.DecompressBody(resp)
 }
 
 func (t *RequestTab) CancelRequest() {
@@ -157,6 +219,10 @@ func (t *RequestTab) MarkClosed() {
 	t.Closed.Store(true)
 	t.FileSaveMu.Unlock()
 	t.cleanupRespFile()
+	if t.BaseState.valid && t.BaseState.respFile != "" {
+		_ = os.Remove(t.BaseState.respFile)
+		t.BaseState.respFile = ""
+	}
 	if t.WS != nil {
 		t.WS.markClosed()
 	}
@@ -174,38 +240,13 @@ func (t *RequestTab) buildBody(ctx context.Context, env map[string]string) (io.R
 		return nil, "", nil
 
 	case model.BodyURLEncoded:
-		vals := url.Values{}
-		for _, p := range t.URLEncoded {
-			if p.Disabled {
-				continue
-			}
-			k := strings.TrimSpace(processTemplate(p.Key.Text(), env))
-			if k == "" {
-				continue
-			}
-			v := processTemplate(p.Value.Text(), env)
-			vals.Add(k, v)
-		}
-		return strings.NewReader(vals.Encode()), "application/x-www-form-urlencoded", nil
+		return strings.NewReader(urlEncodedBody(t.urlEncodedSnapshot(), env)), "application/x-www-form-urlencoded", nil
 
 	case model.BodyFormData:
-		type formSnap struct {
-			kind     model.FormPartKind
-			key      string
-			value    string
-			filePath string
-		}
-		snap := make([]formSnap, 0, len(t.FormParts))
-		for _, p := range t.FormParts {
-			if p.Disabled {
-				continue
-			}
-			snap = append(snap, formSnap{
-				kind:     p.Kind,
-				key:      strings.TrimSpace(processTemplate(p.Key.Text(), env)),
-				value:    processTemplate(p.Value.Text(), env),
-				filePath: p.FilePath,
-			})
+		snap := t.formSnapshot()
+		for i := range snap {
+			snap[i].key = strings.TrimSpace(processTemplate(snap[i].key, env))
+			snap[i].value = processTemplate(snap[i].value, env)
 		}
 		pr, pw := io.Pipe()
 		mw := multipart.NewWriter(pw)
@@ -250,7 +291,7 @@ func (t *RequestTab) buildBody(ctx context.Context, env map[string]string) (io.R
 					_ = f.Close()
 					continue
 				}
-				if err := mw.WriteField(p.key, p.value); err != nil {
+				if err := writeFormField(mw, p.key, p.value, p.contentType); err != nil {
 					pw.CloseWithError(err)
 					return
 				}
@@ -270,6 +311,56 @@ func (t *RequestTab) buildBody(ctx context.Context, env map[string]string) (io.R
 	}
 
 	return strings.NewReader(renderRawBody(t.ReqEditor.Text(), env, currentRawBodyOpts())), "", nil
+}
+
+type formPartSnap struct {
+	kind     model.FormPartKind
+	key      string
+	value    string
+	filePath string
+	data     []byte
+
+	contentType string
+}
+
+func (t *RequestTab) formSnapshot() []formPartSnap {
+	snap := make([]formPartSnap, 0, len(t.FormParts))
+	for _, p := range t.FormParts {
+		if p.Disabled {
+			continue
+		}
+		snap = append(snap, formPartSnap{
+			kind:        p.Kind,
+			key:         p.Key.Text(),
+			value:       p.Value.Text(),
+			filePath:    p.FilePath,
+			contentType: p.ContentType,
+		})
+	}
+	return snap
+}
+
+func (t *RequestTab) urlEncodedSnapshot() [][2]string {
+	out := make([][2]string, 0, len(t.URLEncoded))
+	for _, p := range t.URLEncoded {
+		if p.Disabled {
+			continue
+		}
+		out = append(out, [2]string{p.Key.Text(), p.Value.Text()})
+	}
+	return out
+}
+
+func urlEncodedBody(pairs [][2]string, env map[string]string) string {
+	vals := url.Values{}
+	for _, p := range pairs {
+		k := strings.TrimSpace(processTemplate(p[0], env))
+		if k == "" {
+			continue
+		}
+		vals.Add(k, processTemplate(p[1], env))
+	}
+	return vals.Encode()
 }
 
 func binaryContentType(path string) string {
@@ -323,7 +414,7 @@ func renderRawBody(raw string, env map[string]string, o rawBodyOpts) string {
 		reqBody = trimTrailingWhitespace(reqBody)
 	}
 	if o.stripComments {
-		strippedBody := utils.StripJSONComments(reqBody)
+		strippedBody := textutil.StripJSONComments(reqBody)
 		if json.Valid([]byte(strippedBody)) {
 			reqBody = strippedBody
 		}
@@ -380,7 +471,7 @@ func (p *requestPlan) attachBody() {
 }
 
 func trimTrailingWhitespace(s string) string {
-	return utils.TrimTrailingWhitespace(s)
+	return textutil.TrimTrailingWhitespace(s)
 }
 
 func (t *RequestTab) prepareRequest(parent context.Context, env map[string]string) (*http.Request, context.Context, context.CancelFunc, error) {
@@ -395,7 +486,7 @@ func (t *RequestTab) prepareRequest(parent context.Context, env map[string]strin
 func (t *RequestTab) planRequest(parent context.Context, env map[string]string) (*requestPlan, error) {
 	urlRaw := strings.ReplaceAll(t.URLInput.Text(), "\n", "")
 	urlRaw = strings.ReplaceAll(urlRaw, "\t", "")
-	urlRaw = strings.TrimSpace(utils.SanitizeText(urlRaw))
+	urlRaw = strings.TrimSpace(textutil.SanitizeText(urlRaw))
 	rawURL := processTemplate(urlRaw, env)
 
 	if rawURL == "" {
@@ -406,6 +497,9 @@ func (t *RequestTab) planRequest(parent context.Context, env map[string]string) 
 
 	if parent == nil {
 		parent = context.Background()
+	}
+	if _, err := http.NewRequestWithContext(parent, t.httpMethod(), rawURL, nil); err != nil {
+		return nil, err
 	}
 	ctx, cancel := context.WithCancel(parent)
 
@@ -425,6 +519,7 @@ func (t *RequestTab) planRequest(parent context.Context, env map[string]string) 
 	}
 	req, err := http.NewRequestWithContext(ctx, t.httpMethod(), rawURL, bodyReader)
 	if err != nil {
+		closeBodyReader(bodyReader)
 		cancel()
 		return nil, err
 	}
@@ -435,7 +530,7 @@ func (t *RequestTab) planRequest(parent context.Context, env map[string]string) 
 		k := strings.TrimSpace(processTemplate(h.Key.Text(), env))
 		v := strings.TrimSpace(processTemplate(h.Value.Text(), env))
 		if k != "" {
-			req.Header.Add(k, v)
+			addRequestHeader(req, k, v)
 		}
 	}
 	if av := t.authHeaderValue(env); av != "" {
@@ -444,13 +539,7 @@ func (t *RequestTab) planRequest(parent context.Context, env map[string]string) 
 	if cv := t.cookieHeaderValue(env); cv != "" {
 		req.Header.Set("Cookie", cv)
 	}
-	for _, dh := range settings.DefaultHeaders {
-		k := strings.TrimSpace(dh.Key)
-		if k == "" || req.Header.Get(k) != "" {
-			continue
-		}
-		req.Header.Set(k, processTemplate(dh.Value, env))
-	}
+	applyDefaultHeaders(req, env)
 	if ct := t.forcedContentType(explicitContentType); ct != "" {
 		req.Header.Set("Content-Type", ct)
 	}
@@ -461,11 +550,46 @@ func (t *RequestTab) planRequest(parent context.Context, env map[string]string) 
 	return plan, nil
 }
 
+func addRequestHeader(req *http.Request, k, v string) {
+	if strings.EqualFold(k, "Host") {
+		if v != "" {
+			req.Host = v
+		}
+		return
+	}
+	req.Header.Add(k, v)
+}
+
+func applyDefaultHeaders(req *http.Request, env map[string]string) {
+	for _, dh := range settings.Request().DefaultHeaders {
+		k := strings.TrimSpace(dh.Key)
+		if k == "" {
+			continue
+		}
+		if strings.EqualFold(k, "Host") {
+			if v := strings.TrimSpace(processTemplate(dh.Value, env)); v != "" && req.URL != nil && req.Host == req.URL.Host {
+				req.Host = v
+			}
+			continue
+		}
+		if req.Header.Get(k) != "" {
+			continue
+		}
+		req.Header.Set(k, processTemplate(dh.Value, env))
+	}
+}
+
+func closeBodyReader(r io.Reader) {
+	if c, ok := r.(io.Closer); ok {
+		_ = c.Close()
+	}
+}
+
 func applyTransportSettings(req *http.Request) {
-	if ae := strings.TrimSpace(settings.AcceptEncoding); ae != "" && req.Header.Get("Accept-Encoding") == "" {
+	if ae := strings.TrimSpace(settings.Request().AcceptEncoding); ae != "" && req.Header.Get("Accept-Encoding") == "" {
 		req.Header.Set("Accept-Encoding", ae)
 	}
-	if settings.SendConnClose {
+	if settings.Request().SendConnClose {
 		req.Close = true
 		if req.Header.Get("Connection") == "" {
 			req.Header.Set("Connection", "close")
@@ -483,27 +607,30 @@ func (t *RequestTab) drainAppendChan() {
 	}
 }
 
-func (t *RequestTab) streamToEditor(reqID uint64, text string, win *app.Window) {
-	t.appendChan <- appendChunk{requestID: reqID, text: text}
-	win.Invalidate()
+func (t *RequestTab) advanceRequestID() (tabResponse, bool) {
+	t.respMu.Lock()
+	defer t.respMu.Unlock()
+	t.requestID.Add(1)
+	select {
+	case prev := <-t.responseChan:
+		return prev, true
+	default:
+	}
+	return tabResponse{}, false
 }
 
 func (t *RequestTab) beginRequest() {
 	t.CancelRequest()
-	t.requestID.Add(1)
-	t.drainAppendChan()
-	select {
-	case prev := <-t.responseChan:
-		if prev.respFile != "" {
-			_ = os.Remove(prev.respFile)
-		}
-	default:
+	if prev, ok := t.advanceRequestID(); ok && prev.respFile != "" {
+		_ = os.Remove(prev.respFile)
 	}
+	t.drainAppendChan()
 	select {
 	case <-t.previewChan:
 	default:
 	}
 	t.previewLoading.Store(false)
+	t.resetCopy()
 	t.jsonFmtState = &JSONFormatterState{}
 	t.Status = "Sending..."
 	t.ErrDetailsOpen = false
@@ -518,6 +645,7 @@ func (t *RequestTab) beginRequest() {
 	t.cleanupRespFile()
 	t.PreviewEnabled = true
 	t.SaveToFilePath = ""
+	t.SuggestedFile = ""
 	t.previewLoaded.Store(0)
 }
 
@@ -557,13 +685,13 @@ func (t *RequestTab) streamResponse(ctx context.Context, reqID uint64, body io.R
 	var previewSent int64
 	var previewTail []byte
 
-	decoder := utils.CharsetDecoder(contentType)
+	decoder := charset.CharsetDecoder(contentType)
 	var decodeBuf []byte
 	if decoder != nil {
 		decodeBuf = make([]byte, 0, maxStreamPreview)
 	}
 
-	sniffPending := decoder == nil && utils.CharsetFromContentType(contentType) == ""
+	sniffPending := decoder == nil && charset.CharsetFromContentType(contentType) == ""
 	var sniffBuf []byte
 	isBinary := false
 
@@ -610,7 +738,7 @@ func (t *RequestTab) streamResponse(ctx context.Context, reqID uint64, body io.R
 				previewTail = append(previewTail[:0], data[end:]...)
 			}
 		}
-		chunk := formatLive(utils.SanitizeBytes(data[:end]))
+		chunk := formatLive(textutil.SanitizeBytes(data[:end]))
 		select {
 		case t.appendChan <- appendChunk{requestID: reqID, text: chunk}:
 		default:
@@ -622,7 +750,7 @@ func (t *RequestTab) streamResponse(ctx context.Context, reqID uint64, body io.R
 		if len(sniffBuf) == 0 {
 			return
 		}
-		dec := utils.CharsetDecoderForBody(sniffBuf, contentType)
+		dec := charset.CharsetDecoderForBody(sniffBuf, contentType)
 		if dec == nil && binview.IsBinary(sniffBuf, contentType) {
 			isBinary = true
 			sniffBuf = nil
@@ -695,7 +823,7 @@ func (t *RequestTab) streamResponse(ctx context.Context, reqID uint64, body io.R
 
 	if decoder != nil && len(decodeBuf) > 0 {
 		decoded, _ := decoder.Bytes(decodeBuf)
-		chunk := formatLive(utils.SanitizeBytes(decoded))
+		chunk := formatLive(textutil.SanitizeBytes(decoded))
 		select {
 		case t.appendChan <- appendChunk{requestID: reqID, text: chunk}:
 		default:
@@ -715,9 +843,8 @@ func (t *RequestTab) ExecuteRequest(parent context.Context, win *app.Window, env
 		return
 	}
 	ctx, cancel := plan.ctx, plan.cancel
-	var timings Timings
-	var firstByteAt time.Time
-	plan.req = plan.req.WithContext(attachTrace(plan.req.Context(), &timings, &firstByteAt))
+	trace := newRequestTrace()
+	plan.req = plan.req.WithContext(trace.attach(plan.req.Context()))
 	t.cancelFn = cancel
 	reqID := t.requestID.Load()
 	fmtState := t.jsonFmtState
@@ -736,7 +863,7 @@ func (t *RequestTab) ExecuteRequest(parent context.Context, win *app.Window, env
 		plan.attachBody()
 		req := plan.req
 		start := time.Now()
-		resp, err := settings.HTTPClient.Do(req)
+		resp, err := settings.Request().Client.Do(req)
 		if err != nil {
 			status := "Error: " + err.Error()
 			if ctx.Err() == context.Canceled {
@@ -744,9 +871,6 @@ func (t *RequestTab) ExecuteRequest(parent context.Context, win *app.Window, env
 			}
 			t.sendResponse(ctx, tabResponse{requestID: reqID, status: status})
 			return
-		}
-		if !firstByteAt.IsZero() {
-			timings.TTFB = firstByteAt.Sub(start)
 		}
 		body := decompressBody(resp)
 		defer func() { _ = body.Close() }()
@@ -761,9 +885,7 @@ func (t *RequestTab) ExecuteRequest(parent context.Context, win *app.Window, env
 		contentType := resp.Header.Get("Content-Type")
 		total, sErr := t.streamResponse(ctx, reqID, body, tmpFile, win, true, contentType)
 		_ = tmpFile.Close()
-		if !firstByteAt.IsZero() {
-			timings.Transfer = time.Since(firstByteAt)
-		}
+		timings := trace.snapshot(start)
 
 		if sErr != nil {
 			status := "Error: " + sErr.Error()
@@ -777,7 +899,7 @@ func (t *RequestTab) ExecuteRequest(parent context.Context, win *app.Window, env
 		duration := time.Since(start)
 		display, loaded, isJSON, isBin := loadPreviewFromFile(tmpPath, total, fmtState, contentType, binMode)
 		statusText := resp.Status + "  " + duration.Round(time.Millisecond).String() + "  " + formatSize(total)
-		filename := utils.ParseContentDispositionFilename(resp.Header.Get("Content-Disposition"))
+		filename := httpbody.ParseContentDispositionFilename(resp.Header.Get("Content-Disposition"))
 
 		if t.sendResponse(ctx, tabResponse{
 			requestID:     reqID,
@@ -813,9 +935,8 @@ func (t *RequestTab) ExecuteRequestToFile(parent context.Context, win *app.Windo
 		t.SaveToFilePath = f.Name()
 	}
 	ctx, cancel := plan.ctx, plan.cancel
-	var timings Timings
-	var firstByteAt time.Time
-	plan.req = plan.req.WithContext(attachTrace(plan.req.Context(), &timings, &firstByteAt))
+	trace := newRequestTrace()
+	plan.req = plan.req.WithContext(trace.attach(plan.req.Context()))
 	t.cancelFn = cancel
 	reqID := t.requestID.Load()
 
@@ -833,7 +954,7 @@ func (t *RequestTab) ExecuteRequestToFile(parent context.Context, win *app.Windo
 		plan.attachBody()
 		req := plan.req
 		start := time.Now()
-		resp, err := settings.HTTPClient.Do(req)
+		resp, err := settings.Request().Client.Do(req)
 		if err != nil {
 			status := "Error: " + err.Error()
 			if ctx.Err() == context.Canceled {
@@ -841,9 +962,6 @@ func (t *RequestTab) ExecuteRequestToFile(parent context.Context, win *app.Windo
 			}
 			t.sendResponse(ctx, tabResponse{requestID: reqID, status: status})
 			return
-		}
-		if !firstByteAt.IsZero() {
-			timings.TTFB = firstByteAt.Sub(start)
 		}
 		body := decompressBody(resp)
 		defer func() { _ = body.Close() }()
@@ -855,9 +973,7 @@ func (t *RequestTab) ExecuteRequestToFile(parent context.Context, win *app.Windo
 		}
 
 		total, sErr := t.streamResponse(ctx, reqID, body, writer, win, false, resp.Header.Get("Content-Type"))
-		if !firstByteAt.IsZero() {
-			timings.Transfer = time.Since(firstByteAt)
-		}
+		timings := trace.snapshot(start)
 
 		if tmpFile != nil {
 			_ = tmpFile.Close()
@@ -879,7 +995,7 @@ func (t *RequestTab) ExecuteRequestToFile(parent context.Context, win *app.Windo
 
 		duration := time.Since(start)
 		statusText := resp.Status + "  " + duration.Round(time.Millisecond).String() + "  " + formatSize(total) + "  Saved to file"
-		filename := utils.ParseContentDispositionFilename(resp.Header.Get("Content-Disposition"))
+		filename := httpbody.ParseContentDispositionFilename(resp.Header.Get("Content-Disposition"))
 		if t.sendResponse(ctx, tabResponse{
 			requestID:   reqID,
 			status:      statusText,

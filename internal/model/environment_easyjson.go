@@ -10,7 +10,6 @@ import (
 	strings "strings"
 )
 
-// suppress unused package warning
 var (
 	_ *json.RawMessage
 	_ *jlexer.Lexer
@@ -52,7 +51,7 @@ func easyjson59dfaf49DecodeReteInternalModel(in *jlexer.Lexer, out *ParsedEnviro
 				in.Delim('[')
 				if out.Vars == nil {
 					if !in.IsDelim(']') {
-						out.Vars = make([]EnvVar, 0, 2)
+						out.Vars = make([]EnvVar, 0, 1)
 					} else {
 						out.Vars = []EnvVar{}
 					}
@@ -99,7 +98,7 @@ func easyjson59dfaf49DecodeReteInternalModel(in *jlexer.Lexer, out *ParsedEnviro
 					in.Delim('[')
 					if out.Vars == nil {
 						if !in.IsDelim(']') {
-							out.Vars = make([]EnvVar, 0, 2)
+							out.Vars = make([]EnvVar, 0, 1)
 						} else {
 							out.Vars = []EnvVar{}
 						}
@@ -173,26 +172,22 @@ func easyjson59dfaf49EncodeReteInternalModel(out *jwriter.Writer, in ParsedEnvir
 	out.RawByte('}')
 }
 
-// MarshalJSON supports json.Marshaler interface
 func (v ParsedEnvironment) MarshalJSON() ([]byte, error) {
 	w := jwriter.Writer{}
 	easyjson59dfaf49EncodeReteInternalModel(&w, v)
 	return w.Buffer.BuildBytes(), w.Error
 }
 
-// MarshalEasyJSON supports easyjson.Marshaler interface
 func (v ParsedEnvironment) MarshalEasyJSON(w *jwriter.Writer) {
 	easyjson59dfaf49EncodeReteInternalModel(w, v)
 }
 
-// UnmarshalJSON supports json.Unmarshaler interface
 func (v *ParsedEnvironment) UnmarshalJSON(data []byte) error {
 	r := jlexer.Lexer{Data: data}
 	easyjson59dfaf49DecodeReteInternalModel(&r, v)
 	return r.Error()
 }
 
-// UnmarshalEasyJSON supports easyjson.Unmarshaler interface
 func (v *ParsedEnvironment) UnmarshalEasyJSON(l *jlexer.Lexer) {
 	easyjson59dfaf49DecodeReteInternalModel(l, v)
 }
@@ -224,7 +219,7 @@ func easyjson59dfaf49DecodeReteInternalModel1(in *jlexer.Lexer, out *ExtEnvironm
 				in.Delim('[')
 				if out.Values == nil {
 					if !in.IsDelim(']') {
-						out.Values = make([]ExtEnvVar, 0, 2)
+						out.Values = make([]ExtEnvVar, 0, 0)
 					} else {
 						out.Values = []ExtEnvVar{}
 					}
@@ -265,7 +260,7 @@ func easyjson59dfaf49DecodeReteInternalModel1(in *jlexer.Lexer, out *ExtEnvironm
 					in.Delim('[')
 					if out.Values == nil {
 						if !in.IsDelim(']') {
-							out.Values = make([]ExtEnvVar, 0, 2)
+							out.Values = make([]ExtEnvVar, 0, 0)
 						} else {
 							out.Values = []ExtEnvVar{}
 						}
@@ -334,26 +329,22 @@ func easyjson59dfaf49EncodeReteInternalModel1(out *jwriter.Writer, in ExtEnviron
 	out.RawByte('}')
 }
 
-// MarshalJSON supports json.Marshaler interface
 func (v ExtEnvironment) MarshalJSON() ([]byte, error) {
 	w := jwriter.Writer{}
 	easyjson59dfaf49EncodeReteInternalModel1(&w, v)
 	return w.Buffer.BuildBytes(), w.Error
 }
 
-// MarshalEasyJSON supports easyjson.Marshaler interface
 func (v ExtEnvironment) MarshalEasyJSON(w *jwriter.Writer) {
 	easyjson59dfaf49EncodeReteInternalModel1(w, v)
 }
 
-// UnmarshalJSON supports json.Unmarshaler interface
 func (v *ExtEnvironment) UnmarshalJSON(data []byte) error {
 	r := jlexer.Lexer{Data: data}
 	easyjson59dfaf49DecodeReteInternalModel1(&r, v)
 	return r.Error()
 }
 
-// UnmarshalEasyJSON supports easyjson.Unmarshaler interface
 func (v *ExtEnvironment) UnmarshalEasyJSON(l *jlexer.Lexer) {
 	easyjson59dfaf49DecodeReteInternalModel1(l, v)
 }
@@ -383,6 +374,30 @@ func easyjson59dfaf49DecodeReteInternalModel2(in *jlexer.Lexer, out *ExtEnvVar) 
 			} else {
 				out.Value = string(in.String())
 			}
+		case "type":
+			if m, ok := out.Type.(easyjson.Unmarshaler); ok {
+				m.UnmarshalEasyJSON(in)
+			} else if m, ok := out.Type.(json.Unmarshaler); ok {
+				_ = m.UnmarshalJSON(in.Raw())
+			} else {
+				out.Type = in.Interface()
+			}
+		case "enabled":
+			if m, ok := out.Enabled.(easyjson.Unmarshaler); ok {
+				m.UnmarshalEasyJSON(in)
+			} else if m, ok := out.Enabled.(json.Unmarshaler); ok {
+				_ = m.UnmarshalJSON(in.Raw())
+			} else {
+				out.Enabled = in.Interface()
+			}
+		case "disabled":
+			if m, ok := out.Disabled.(easyjson.Unmarshaler); ok {
+				m.UnmarshalEasyJSON(in)
+			} else if m, ok := out.Disabled.(json.Unmarshaler); ok {
+				_ = m.UnmarshalJSON(in.Raw())
+			} else {
+				out.Disabled = in.Interface()
+			}
 		default:
 			switch strings.ToLower(key) {
 			case "key":
@@ -396,6 +411,30 @@ func easyjson59dfaf49DecodeReteInternalModel2(in *jlexer.Lexer, out *ExtEnvVar) 
 					in.Skip()
 				} else {
 					out.Value = string(in.String())
+				}
+			case "type":
+				if m, ok := out.Type.(easyjson.Unmarshaler); ok {
+					m.UnmarshalEasyJSON(in)
+				} else if m, ok := out.Type.(json.Unmarshaler); ok {
+					_ = m.UnmarshalJSON(in.Raw())
+				} else {
+					out.Type = in.Interface()
+				}
+			case "enabled":
+				if m, ok := out.Enabled.(easyjson.Unmarshaler); ok {
+					m.UnmarshalEasyJSON(in)
+				} else if m, ok := out.Enabled.(json.Unmarshaler); ok {
+					_ = m.UnmarshalJSON(in.Raw())
+				} else {
+					out.Enabled = in.Interface()
+				}
+			case "disabled":
+				if m, ok := out.Disabled.(easyjson.Unmarshaler); ok {
+					m.UnmarshalEasyJSON(in)
+				} else if m, ok := out.Disabled.(json.Unmarshaler); ok {
+					_ = m.UnmarshalJSON(in.Raw())
+				} else {
+					out.Disabled = in.Interface()
 				}
 			default:
 				in.SkipRecursive()
@@ -422,29 +461,70 @@ func easyjson59dfaf49EncodeReteInternalModel2(out *jwriter.Writer, in ExtEnvVar)
 		out.RawString(prefix)
 		out.String(string(in.Value))
 	}
+	if in.Type != nil {
+		const prefix string = ",\"type\":"
+		out.RawString(prefix)
+		if easyjson.IsNilInterface(in.Type) {
+			out.RawString(`null`)
+		} else {
+			if m, ok := in.Type.(easyjson.Marshaler); ok {
+				m.MarshalEasyJSON(out)
+			} else if m, ok := in.Type.(json.Marshaler); ok {
+				out.Raw(m.MarshalJSON())
+			} else {
+				out.Raw(json.Marshal(in.Type))
+			}
+		}
+	}
+	if in.Enabled != nil {
+		const prefix string = ",\"enabled\":"
+		out.RawString(prefix)
+		if easyjson.IsNilInterface(in.Enabled) {
+			out.RawString(`null`)
+		} else {
+			if m, ok := in.Enabled.(easyjson.Marshaler); ok {
+				m.MarshalEasyJSON(out)
+			} else if m, ok := in.Enabled.(json.Marshaler); ok {
+				out.Raw(m.MarshalJSON())
+			} else {
+				out.Raw(json.Marshal(in.Enabled))
+			}
+		}
+	}
+	if in.Disabled != nil {
+		const prefix string = ",\"disabled\":"
+		out.RawString(prefix)
+		if easyjson.IsNilInterface(in.Disabled) {
+			out.RawString(`null`)
+		} else {
+			if m, ok := in.Disabled.(easyjson.Marshaler); ok {
+				m.MarshalEasyJSON(out)
+			} else if m, ok := in.Disabled.(json.Marshaler); ok {
+				out.Raw(m.MarshalJSON())
+			} else {
+				out.Raw(json.Marshal(in.Disabled))
+			}
+		}
+	}
 	out.RawByte('}')
 }
 
-// MarshalJSON supports json.Marshaler interface
 func (v ExtEnvVar) MarshalJSON() ([]byte, error) {
 	w := jwriter.Writer{}
 	easyjson59dfaf49EncodeReteInternalModel2(&w, v)
 	return w.Buffer.BuildBytes(), w.Error
 }
 
-// MarshalEasyJSON supports easyjson.Marshaler interface
 func (v ExtEnvVar) MarshalEasyJSON(w *jwriter.Writer) {
 	easyjson59dfaf49EncodeReteInternalModel2(w, v)
 }
 
-// UnmarshalJSON supports json.Unmarshaler interface
 func (v *ExtEnvVar) UnmarshalJSON(data []byte) error {
 	r := jlexer.Lexer{Data: data}
 	easyjson59dfaf49DecodeReteInternalModel2(&r, v)
 	return r.Error()
 }
 
-// UnmarshalEasyJSON supports easyjson.Unmarshaler interface
 func (v *ExtEnvVar) UnmarshalEasyJSON(l *jlexer.Lexer) {
 	easyjson59dfaf49DecodeReteInternalModel2(l, v)
 }
@@ -474,6 +554,18 @@ func easyjson59dfaf49DecodeReteInternalModel3(in *jlexer.Lexer, out *EnvVar) {
 			} else {
 				out.Value = string(in.String())
 			}
+		case "type":
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.Type = string(in.String())
+			}
+		case "disabled":
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.Disabled = bool(in.Bool())
+			}
 		default:
 			switch strings.ToLower(key) {
 			case "key":
@@ -487,6 +579,18 @@ func easyjson59dfaf49DecodeReteInternalModel3(in *jlexer.Lexer, out *EnvVar) {
 					in.Skip()
 				} else {
 					out.Value = string(in.String())
+				}
+			case "type":
+				if in.IsNull() {
+					in.Skip()
+				} else {
+					out.Type = string(in.String())
+				}
+			case "disabled":
+				if in.IsNull() {
+					in.Skip()
+				} else {
+					out.Disabled = bool(in.Bool())
 				}
 			default:
 				in.SkipRecursive()
@@ -513,29 +617,35 @@ func easyjson59dfaf49EncodeReteInternalModel3(out *jwriter.Writer, in EnvVar) {
 		out.RawString(prefix)
 		out.String(string(in.Value))
 	}
+	if in.Type != "" {
+		const prefix string = ",\"type\":"
+		out.RawString(prefix)
+		out.String(string(in.Type))
+	}
+	if in.Disabled {
+		const prefix string = ",\"disabled\":"
+		out.RawString(prefix)
+		out.Bool(bool(in.Disabled))
+	}
 	out.RawByte('}')
 }
 
-// MarshalJSON supports json.Marshaler interface
 func (v EnvVar) MarshalJSON() ([]byte, error) {
 	w := jwriter.Writer{}
 	easyjson59dfaf49EncodeReteInternalModel3(&w, v)
 	return w.Buffer.BuildBytes(), w.Error
 }
 
-// MarshalEasyJSON supports easyjson.Marshaler interface
 func (v EnvVar) MarshalEasyJSON(w *jwriter.Writer) {
 	easyjson59dfaf49EncodeReteInternalModel3(w, v)
 }
 
-// UnmarshalJSON supports json.Unmarshaler interface
 func (v *EnvVar) UnmarshalJSON(data []byte) error {
 	r := jlexer.Lexer{Data: data}
 	easyjson59dfaf49DecodeReteInternalModel3(&r, v)
 	return r.Error()
 }
 
-// UnmarshalEasyJSON supports easyjson.Unmarshaler interface
 func (v *EnvVar) UnmarshalEasyJSON(l *jlexer.Lexer) {
 	easyjson59dfaf49DecodeReteInternalModel3(l, v)
 }

@@ -7,7 +7,6 @@ import (
 	"rete/internal/ui/theme"
 
 	"github.com/nanorele/gio-x/component"
-
 	"github.com/nanorele/gio/io/event"
 	"github.com/nanorele/gio/layout"
 	"github.com/nanorele/gio/widget/material"
@@ -28,10 +27,6 @@ type MenuItem = component.MenuEntry
 
 type MenuAnchor = component.MenuAnchor
 
-// menuColors are the colours of a popup menu. A menu has a fill of its own
-// and a second one under the pointer; whatever the theme, or the caller,
-// gives as text colours is made readable on both, so no menu ever shows dark
-// text on a dark surface or light on light.
 func menuColors(th *material.Theme) component.MenuColors {
 	fg := theme.FgMuted
 	if th != nil {
@@ -51,8 +46,6 @@ func menuColors(th *material.Theme) component.MenuColors {
 	}
 }
 
-// The contrast menu text keeps against the menu: the level for body text,
-// and the lower one for entries that cannot be chosen.
 const (
 	menuTextContrast     = 4.5
 	menuDisabledContrast = 3

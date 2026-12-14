@@ -6,11 +6,15 @@ import (
 	"testing"
 	"time"
 
-	"rete/internal/har"
+	"rete/pkg/har"
 
+	"github.com/nanorele/gio/app"
 	"github.com/nanorele/gio/f32"
+	"github.com/nanorele/gio/font/gofont"
 	"github.com/nanorele/gio/io/input"
 	"github.com/nanorele/gio/io/pointer"
+	"github.com/nanorele/gio/text"
+	"github.com/nanorele/gio/widget/material"
 )
 
 func pointerPress(x, y float32) pointer.Event {
@@ -89,7 +93,6 @@ func TestSyncLiveRefreshesTheInspectorWhenItsEntryChanges(t *testing.T) {
 	if got := rig.s.ReqViewer.Text(); got != `{"i":0}` {
 		t.Fatalf("viewer shows %q", got)
 	}
-	// The response of the selected request arrives later.
 	rig.doc.Entries[0].Response.Content.Text = `{"late":true}`
 	rig.doc.Entries[0].Response.Content.Size = 13
 	rig.s.SyncLive(rig.doc, false, 0, []int{0})
@@ -101,7 +104,6 @@ func TestSyncLiveRefreshesTheInspectorWhenItsEntryChanges(t *testing.T) {
 		t.Fatalf("row size = %q", rig.s.rowCache[0].size)
 	}
 
-	// A change to another entry leaves the viewer alone.
 	key := rig.s.ReqViewerKey
 	rig.doc.Entries[1].Response.Status = 500
 	rig.s.SyncLive(rig.doc, false, 0, []int{1, 99, -1})
@@ -116,7 +118,6 @@ func TestSyncLiveResetFollowsTheShift(t *testing.T) {
 	rig.s.SelReq = 7
 	rig.frame()
 
-	// Three entries were trimmed from the front.
 	rig.doc.Entries = append(rig.doc.Entries[:0:0], rig.doc.Entries[3:]...)
 	rig.s.SyncLive(rig.doc, true, 3, nil)
 	if rig.s.SelReq != 4 {
@@ -127,14 +128,12 @@ func TestSyncLiveResetFollowsTheShift(t *testing.T) {
 	}
 	rig.frame()
 
-	// The selected entry itself is trimmed away.
 	rig.doc.Entries = append(rig.doc.Entries[:0:0], rig.doc.Entries[5:]...)
 	rig.s.SyncLive(rig.doc, true, 5, nil)
 	if rig.s.SelReq != -1 {
 		t.Fatalf("selection of a trimmed entry = %d", rig.s.SelReq)
 	}
 
-	// A cleared journal.
 	rig.s.SelReq = 0
 	rig.doc.Entries = nil
 	rig.s.SyncLive(rig.doc, true, -1, nil)
@@ -181,13 +180,11 @@ func TestLiveFilter(t *testing.T) {
 	if rig.s.Filter() != "login" {
 		t.Fatalf("Filter() = %q", rig.s.Filter())
 	}
-	// New requests are matched against the active filter.
 	rig.doc.Entries = append(rig.doc.Entries, liveEntry("GET", "https://example.com/login/2fa", 200, "text/html", ""))
 	rig.s.SyncLive(rig.doc, false, 0, nil)
 	if got := rig.s.VisibleCount(); got != 2 {
 		t.Fatalf("filter shows %d requests after an append, want 2", got)
 	}
-	// An entry that starts matching once its response arrives shows up.
 	rig.doc.Entries[0].Request.URL = "https://example.com/login-redirect"
 	rig.s.SyncLive(rig.doc, false, 0, []int{0})
 	if got := rig.s.VisibleCount(); got != 3 {
@@ -208,7 +205,6 @@ func TestLiveClickSelectsAndRunsAnEntry(t *testing.T) {
 		rig.frame()
 		rig.frame()
 	}
-	// Rows start below the 25px table header and are 28px tall.
 	click(120, 25+28+14)
 	if rig.s.SelReq != 1 {
 		t.Fatalf("clicking the second row selected %d", rig.s.SelReq)
@@ -244,7 +240,6 @@ func TestLiveFollowsTheNewestRequest(t *testing.T) {
 	if rig.s.ReqList.Position.BeforeEnd {
 		t.Fatalf("the list stopped following new requests")
 	}
-	// Once the person scrolls up, new requests no longer pull the list down.
 	rig.s.ReqList.ScrollTo(10)
 	rig.frame()
 	first := rig.s.ReqList.Position.First
@@ -272,5 +267,50 @@ func TestContainsFold(t *testing.T) {
 		if got := containsFold(c.s, c.needle); got != c.want {
 			t.Errorf("containsFold(%q, %q) = %v", c.s, c.needle, got)
 		}
+	}
+}
+
+func testTheme() *material.Theme {
+	th := material.NewTheme()
+	th.Shaper = text.NewShaper(text.NoSystemFonts(), text.WithCollection(gofont.Collection()))
+	return th
+}
+
+func testHost() *Host {
+	return &Host{Theme: testTheme(), Window: new(app.Window)}
+}
+
+func TestLayout_PageFilterWithNoMatches(t *testing.T) {
+	rig := newRig(t, harBigDoc, image.Pt(1000, 600))
+	rig.s.TopTab = TabRequests
+	rig.s.selectPage("nonexistent-page")
+	if got := rig.s.visibleIndices(); len(got) != 0 {
+		t.Fatalf("expected no visible entries, got %v", got)
+	}
+	if rig.s.SelReq != -1 {
+		t.Errorf("SelReq = %d, want -1 when the page filter matches nothing", rig.s.SelReq)
+	}
+	if d := rig.frames(2); d.Size.Y <= 0 {
+		t.Fatal("empty-filter view produced no dimensions")
+	}
+}
+
+func TestHarPages_FilterByPage(t *testing.T) {
+	st := harPagesState(t)
+
+	if got := st.visibleIndices(); len(got) != 3 {
+		t.Fatalf("no filter must show all 3 entries, got %v", got)
+	}
+	st.selectPage("page_1")
+	if got := st.visibleIndices(); len(got) != 2 || got[0] != 0 || got[1] != 1 {
+		t.Errorf("page_1 filter = %v, want [0 1]", got)
+	}
+	st.selectPage("page_2")
+	if got := st.visibleIndices(); len(got) != 1 || got[0] != 2 {
+		t.Errorf("page_2 filter = %v, want [2]", got)
+	}
+	st.selectPage("")
+	if got := st.visibleIndices(); len(got) != 3 {
+		t.Errorf("cleared filter = %v, want all 3", got)
 	}
 }

@@ -1,8 +1,8 @@
 package mitm
 
 import (
-	"fmt"
 	"image"
+	"strconv"
 
 	"rete/internal/ui/theme"
 	"rete/internal/ui/widgets"
@@ -19,7 +19,6 @@ import (
 	"github.com/nanorele/gio/widget/material"
 )
 
-// overlayCatcher closes overlays on a click outside them.
 func (s *UIState) overlayCatcher(gtx layout.Context, dim bool, onClose func()) {
 	for {
 		ev, ok := gtx.Event(pointer.Filter{Target: &s.OverlayCatch, Kinds: pointer.Press})
@@ -96,7 +95,7 @@ func (s *UIState) clearConfirm(gtx layout.Context) {
 	dims := s.modalCard(cardGtx, func(gtx layout.Context) layout.Dimensions {
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				lbl := material.Label(s.host.Theme, unit.Sp(13), fmt.Sprintf("Clear %d flows?", s.Store.Len()))
+				lbl := material.Label(s.host.Theme, unit.Sp(13), "Clear "+strconv.Itoa(s.Store.Len())+" flows?")
 				lbl.Font.Weight = font.Bold
 				return lbl.Layout(gtx)
 			}),
@@ -187,7 +186,6 @@ func (s *UIState) annotateSwatches(gtx layout.Context) []layout.FlexChild {
 				sz := gtx.Dp(unit.Dp(22))
 				col := highlightColor(keys[i])
 				if keys[i] == "" {
-					// "none" swatch
 					paint.FillShape(gtx.Ops, theme.BgField, clip.Rect{Max: image.Pt(sz, sz)}.Op())
 					widgets.PaintBorder1px(gtx, image.Pt(sz, sz), theme.Border)
 					cgtx := gtx

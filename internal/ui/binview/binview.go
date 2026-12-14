@@ -6,7 +6,8 @@ import (
 	"strconv"
 	"strings"
 
-	"rete/internal/utils"
+	"rete/pkg/charset"
+	"rete/pkg/textutil"
 )
 
 type Mode uint8
@@ -41,7 +42,7 @@ func IsBinary(b []byte, mime string) bool {
 	if len(sample) > sniffWindow {
 		sample = sample[:sniffWindow]
 	}
-	if utils.SniffCharsetBOM(sample) != "" {
+	if charset.SniffCharsetBOM(sample) != "" {
 		return false
 	}
 	switch mimeClass(mime) {
@@ -106,8 +107,6 @@ func Format(b []byte, m Mode) string {
 	return FormatTotal(b, m, len(b))
 }
 
-// FormatTotal renders at most MaxRender bytes of b and, when total says the
-// source is longer than what was rendered, ends with a line saying so.
 func FormatTotal(b []byte, m Mode, total int) string {
 	if len(b) > MaxRender {
 		b = b[:MaxRender]
@@ -124,7 +123,7 @@ func FormatTotal(b []byte, m Mode, total int) string {
 	case ModeBits:
 		out = bits(b)
 	case ModeText:
-		out = utils.SanitizeBytes(b)
+		out = textutil.SanitizeBytes(b)
 	default:
 		out = HexDump(b)
 	}

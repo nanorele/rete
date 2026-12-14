@@ -3,8 +3,9 @@ package persist
 import (
 	"os"
 	"path/filepath"
-	"rete/internal/model"
 	"strings"
+
+	"rete/internal/model"
 )
 
 type CollectionFile struct {
@@ -71,7 +72,7 @@ func EnvironmentBytes(env *model.ParsedEnvironment) (string, []byte, error) {
 		HighlightColor: env.HighlightColor,
 	}
 	for _, v := range env.Vars {
-		ext.Values = append(ext.Values, model.ExtEnvVar(v))
+		ext.Values = append(ext.Values, v.Ext())
 	}
 	data, err := MarshalIndentEasy(ext, "  ")
 	if err != nil {

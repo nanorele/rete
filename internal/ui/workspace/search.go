@@ -75,10 +75,6 @@ type SearchBox struct {
 	docs   map[string]searchDocState
 }
 
-// searchDocState is what one document keeps of the box while another is
-// shown through the same viewer: whether its panel was open, what it looked
-// for and which match it was on. Case/whole-word are preferences, not
-// document state, so they stay on the box.
 type searchDocState struct {
 	open    bool
 	query   string
@@ -87,11 +83,6 @@ type searchDocState struct {
 
 const maxSearchDocs = 256
 
-// SetDocument switches the box to the document identified by key. Hosts that
-// show several documents through one viewer call it every frame before
-// Process; a repeated key is free. The previous document's state is parked and
-// the new one's restored, so leaving a file on its third match and coming back
-// lands on that match, while a file never searched starts closed.
 func (s *SearchBox) SetDocument(key string, ed SearchableEditor) {
 	if key == s.docKey {
 		return
@@ -141,8 +132,6 @@ func (s *SearchBox) parkDoc() {
 
 func (s *SearchBox) invalidate() { s.cacheDirty = true }
 
-// Position reports the 1-based active match and the match count, as the
-// panel's counter shows them (0/0 when nothing matches).
 func (s *SearchBox) Position() (current, total int) {
 	if len(s.spans) == 0 || s.current < 0 {
 		return 0, len(s.spans)
@@ -152,9 +141,6 @@ func (s *SearchBox) Position() (current, total int) {
 
 func (s *SearchBox) Invalidate() { s.invalidate() }
 
-// Close dismisses the panel and clears ed's match highlights. Hosts that stop
-// drawing a viewer must call it, otherwise the box stays open on a pane that
-// can neither show it nor take the Escape that would dismiss it.
 func (s *SearchBox) Close(ed SearchableEditor) {
 	if !s.Open {
 		return
@@ -162,9 +148,6 @@ func (s *SearchBox) Close(ed SearchableEditor) {
 	s.closeOn(ed)
 }
 
-// foldForSearch lowercases s without ever changing its byte length, so match
-// offsets found in the folded copy address the original text unchanged. Runes
-// whose lowercase form has a different UTF-8 size (İ, K, …) are left as-is.
 func foldForSearch(s string) string {
 	asciiOnly := true
 	hasUpper := false
@@ -292,10 +275,6 @@ func (s *SearchBox) recompute(text string) {
 	s.clampCurrent()
 }
 
-// wholeWordAt mirrors VS Code's whole-word test: a match is whole when the
-// rune before it (and the rune after it) is a separator or the edge of the
-// text, or when the match itself starts (ends) with a separator. The folded
-// haystack keeps byte offsets, so checking it instead of the original is safe.
 func wholeWordAt(hay string, start, end int) bool {
 	if start > 0 {
 		prev, _ := utf8.DecodeLastRuneInString(hay[:start])
@@ -332,8 +311,6 @@ func (s *SearchBox) apply(ed searchableEditor) {
 	s.settle = true
 	ed.SetSearchSpans(s.spans)
 	if s.current < 0 || s.current >= len(s.spans) {
-		// typing past the last match that existed must not leave that match
-		// highlighted next to a 0/0 counter
 		ed.ClearSearchCaret()
 		return
 	}
@@ -506,8 +483,6 @@ func (s *SearchBox) Process(gtx layout.Context, ed SearchableEditor) {
 		}
 	}
 
-	// A ChangeEvent alone is not a query change: SetDocument's SetText also
-	// raises one, and that must resume the restored match, not reset to #1.
 	widgets.HandleEditorShortcuts(gtx, &box.Editor)
 	for {
 		ev, ok := box.Editor.Update(gtx)
@@ -534,9 +509,6 @@ func (t *RequestTab) layoutSearchOverlay(gtx layout.Context, th *material.Theme,
 	return SearchOverlay(gtx, th, box)
 }
 
-// SearchOverlay draws the panel in the top-right of the pane. It stays there
-// unless the current match sits under it and the document has no room to
-// scroll the match clear; only then it drops to the bottom-right corner.
 func SearchOverlay(gtx layout.Context, th *material.Theme, box *SearchBox) layout.Dimensions {
 	if !box.Open {
 		return layout.Dimensions{}
@@ -696,9 +668,6 @@ func searchPanelBackground(gtx layout.Context, tag event.Tag, w layout.Widget) l
 	return dims
 }
 
-// searchToggleButton draws the Aa / ab toggles. The whole-word one sits the
-// letters on VS Code's bracket underline so it reads as a different option
-// from match-case at a glance.
 func searchToggleButton(gtx layout.Context, th *material.Theme, clk *widget.Clickable, label string, ticks bool, active bool) layout.Dimensions {
 	return clk.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		size := gtx.Dp(unit.Dp(26))

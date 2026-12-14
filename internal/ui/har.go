@@ -4,10 +4,10 @@ import (
 	"io"
 	"strings"
 
-	"rete/internal/har"
 	"rete/internal/model"
 	harui "rete/internal/ui/har"
 	"rete/internal/ui/workspace"
+	"rete/pkg/har"
 	"rete/pkg/syntax"
 
 	"github.com/nanorele/gio/layout"

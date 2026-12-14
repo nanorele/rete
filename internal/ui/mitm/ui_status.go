@@ -185,8 +185,8 @@ func installTrustJob(certPath, okBanner string) caJobResult {
 	return caJobResult{banner: okBanner, help: true}
 }
 
-func removeTrustJob(okBanner string) caJobResult {
-	if err := uninstallTrustFn(); err != nil {
+func removeTrustJob(ca *CA, okBanner string) caJobResult {
+	if err := uninstallTrustFn(ca); err != nil {
 		return caJobResult{banner: "Remove failed: " + err.Error()}
 	}
 	return caJobResult{banner: okBanner}

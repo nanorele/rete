@@ -180,6 +180,17 @@ type stickyBandGeom struct {
 
 var lastStickyBand stickyBandGeom
 
+var colsFrame []*collections.CollectionNode
+
+func snapshotCols(host *Host) []*collections.CollectionNode {
+	stale := colsFrame[:cap(colsFrame)]
+	colsFrame = append(colsFrame[:0], *host.VisibleCols...)
+	if len(stale) > len(colsFrame) {
+		clear(stale[len(colsFrame):])
+	}
+	return colsFrame
+}
+
 func resetStickyBand(list *widget.List) {
 	if lastStickyBand.list != list {
 		lastStickyBand = stickyBandGeom{list: list}
@@ -759,7 +770,6 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 	}
 
 	colsBody := func(gtx layout.Context) layout.Dimensions {
-
 		defer clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops).Pop()
 		pointer.CursorDefault.Add(gtx.Ops)
 		host.ColsBodyHover.Add(gtx.Ops)
@@ -975,7 +985,7 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 			}
 		}
 
-		colsSnapshot := *host.VisibleCols
+		colsSnapshot := snapshotCols(host)
 
 		revealRow := func(idx int, node *collections.CollectionNode, y int, laidOut bool) {
 			rowH := stickyBandRowH(host.ColList)
@@ -1183,12 +1193,10 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 			}
 		}
 
+		var pendingDrop *collections.CollectionNode
 		listMenuNode = nil
 		listFirst := host.ColList.Position.First
 		trackY := -host.ColList.Position.Offset
-		// Only laid-out rows write here, so the map is reused rather than
-		// sized to the whole tree every frame: a large collection allocated
-		// hundreds of kilobytes per redraw for entries it never filled.
 		if *host.ColRowYs == nil {
 			*host.ColRowYs = make(map[int]int, 64)
 		} else {
@@ -1249,7 +1257,7 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 								*host.DragNodeWinPos = host.DragNodeWinOrig.Add(e.Position)
 							}
 							if (host.DropNodeExternal == nil || !host.DropNodeExternal(node)) && !flowsMode {
-								commitNodeDrop(host, node, gtx.Metric)
+								pendingDrop = node
 							}
 							updateCols = true
 						} else {
@@ -1510,17 +1518,18 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 			return rowDim
 		})
 
+		if pendingDrop != nil {
+			*host.DraggedNode, *host.DragNodeActive = pendingDrop, true
+			commitNodeDrop(host, pendingDrop, gtx.Metric)
+			*host.DraggedNode, *host.DragNodeActive = nil, false
+		}
+
+		var dragYs []int
 		rowYAt := func(idx int) int {
-			if y, ok := (*host.ColRowYs)[idx]; ok {
-				return y
+			if dragYs == nil {
+				dragYs = rowYTable(host, colsSnapshot)
 			}
-			if idx >= len(colsSnapshot) {
-				return *host.ColAfterLastY
-			}
-			if firstY, ok := (*host.ColRowYs)[listFirst]; ok {
-				return firstY + (idx-listFirst)**host.ColRowH
-			}
-			return idx * *host.ColRowH
+			return dragYs[min(max(idx, 0), len(colsSnapshot))]
 		}
 		overlayTop := *host.StickyBandH
 
@@ -2264,7 +2273,6 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 	}
 
 	envsBody := func(gtx layout.Context) layout.Dimensions {
-
 		defer clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops).Pop()
 		pointer.CursorDefault.Add(gtx.Ops)
 		host.EnvsBodyHover.Add(gtx.Ops)
@@ -2477,7 +2485,7 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 						if *host.EditingEnv == e {
 							e.NameEditor.SetText(name)
 						}
-						_ = persist.SaveEnvironment(e.Data)
+						_ = e.Save()
 					}
 					e.IsRenaming = false
 					e.RenamingFocused = false
@@ -3185,8 +3193,6 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 		}
 	}
 
-	// The Explorer owns the whole sidebar body too: it lists session
-	// profiles instead of collections, scripts and variables.
 	explorerMode := host.SidebarSection != nil && *host.SidebarSection == "explorer" && host.LayoutExplorerBody != nil
 	if explorerMode {
 		children = []layout.FlexChild{

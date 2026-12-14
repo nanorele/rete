@@ -14,7 +14,6 @@ import (
 	"github.com/nanorele/gio/widget"
 )
 
-// View identifiers for the central area (zone C).
 const (
 	ViewIntercept  = "intercept"
 	ViewHistory    = "history"
@@ -32,7 +31,6 @@ type UIState struct {
 	AutoInstallCA bool
 	AutoRemoveCA  bool
 
-	// ---- runtime / sub-header ----
 	StartBtn   widget.Clickable
 	ClearBtn   widget.Clickable
 	View       string
@@ -42,12 +40,10 @@ type UIState struct {
 	Filter     widget.Editor
 	FilterClr  widget.Clickable
 
-	// clear confirmation modal
 	ClearConfirmOpen bool
 	ClearYesBtn      widget.Clickable
 	ClearNoBtn       widget.Clickable
 
-	// ---- history (zone C) ----
 	List         widget.List
 	RowClicks    []*widget.Clickable
 	RowMore      []*widget.Clickable
@@ -57,7 +53,6 @@ type UIState struct {
 	SortAsc      bool
 	SortClicks   [len(histCols)]widget.Clickable
 	HideNoiseSw  widget.Bool
-	// row context menu
 	CtxOpen      bool
 	CtxFlowID    uint64
 	CtxPos       struct{ X, Y int }
@@ -68,14 +63,12 @@ type UIState struct {
 	ctxMenuTag   int
 	CtxCopyURL, CtxCopyCurl, CtxCopyReq, CtxAddScope,
 	CtxDelete, CtxAnnotate widget.Clickable
-	// annotate popup
 	AnnotateOpen    bool
 	AnnotateFlowID  uint64
 	AnnotateComment widget.Editor
 	AnnotateColors  [6]widget.Clickable
 	AnnotateSave    widget.Clickable
 
-	// ---- inspector (zone D) ----
 	SplitRatio float32
 	SplitDrag  gesture.Drag
 	SplitDragX float32
@@ -95,13 +88,13 @@ type UIState struct {
 
 	TabReq  widget.Clickable
 	TabResp widget.Clickable
-	ActTab  int // 0=request 1=response
+	ActTab  int
 
 	ViewRaw, ViewPretty, ViewHex, ViewRender widget.Clickable
-	RenderMode                               int // 0=raw 1=pretty 2=hex 3=render
+	RenderMode                               int
 
 	SecHeaders, SecBody, SecParams, SecCookies widget.Clickable
-	SecTab                                     int // 0=headers 1=body 2=params 3=cookies
+	SecTab                                     int
 
 	ReqHeadersList  widget.List
 	RespHeadersList widget.List
@@ -110,9 +103,6 @@ type UIState struct {
 	BodyList        widget.List
 	InspCopy        widget.Clickable
 
-	// The inspector's text panes (raw / body / hex / render) share one viewer:
-	// only one of them is on screen at a time, and the pane key below tells the
-	// viewer when the text under it actually changed.
 	BodyViewer    *workspace.ResponseViewer
 	BodyViewerKey paneTextKey
 	BodySearch    workspace.SearchBox
@@ -122,7 +112,6 @@ type UIState struct {
 	BodyDragY     float32
 	WSBin         binview.Picker
 
-	// ---- websockets (zone C) ----
 	WSList   widget.List
 	WSRowClk []*widget.Clickable
 
@@ -140,9 +129,6 @@ type UIState struct {
 	filterTag     int
 	WSSelected    uint64
 
-	// Reused across frames so filtering does not allocate a result slice per
-	// redraw, and does not write over the stores' cached snapshots. Each
-	// result is only valid until the next rebuild.
 	histVis         [len(histCols)]bool
 	wsVis           [len(wsColWidths)]bool
 	flowFilterBuf   []*Flow
@@ -168,7 +154,6 @@ type UIState struct {
 		lines []string
 	}
 
-	// ---- intercept (zone C) ----
 	InterceptSwitch widget.Bool
 	InterceptRespSw widget.Bool
 	HeldEditor      widget.Editor
@@ -182,7 +167,6 @@ type UIState struct {
 	BindAddr   widget.Editor
 	bindSeeded bool
 
-	// ---- TLS / CA (zone B) ----
 	GenCABtn        widget.Clickable
 	InstallCABtn    widget.Clickable
 	RemoveCABtn     widget.Clickable
@@ -202,7 +186,6 @@ type UIState struct {
 	TrustNotifySet  bool
 	NotifySet       bool
 
-	// ---- accordion section expand state (zone B) ----
 	SecTargetsOpen bool
 	SecTLSOpen     bool
 	SecIRulesOpen  bool
@@ -228,16 +211,14 @@ type UIState struct {
 	sbThumbHover   widgets.Hover
 	sbFade         widgets.Fade
 
-	// ---- Targets section (zone B) ----
 	TargetInput  widget.Editor
 	TargetAddBtn widget.Clickable
 	TargetBanner string
 	TargetRows   map[string]*TargetRow
 
-	// ---- Intercept rules section (zone B) ----
 	IRulesReqTab   widget.Clickable
 	IRulesRespTab  widget.Clickable
-	IRulesActive   string // HeldRequest | HeldResponse
+	IRulesActive   string
 	IRuleFieldBtn  widget.Clickable
 	IRuleFieldSel  int
 	IRuleValInput  widget.Editor
@@ -248,7 +229,6 @@ type UIState struct {
 	IRulePresetImg widget.Clickable
 	IRuleRows      []*CondRow
 
-	// ---- Match & Replace section (zone B) ----
 	MRTypeBtn   widget.Clickable
 	MRTypeSel   int
 	MRAreaBtn   widget.Clickable
@@ -261,7 +241,6 @@ type UIState struct {
 	MRPresetCSP widget.Clickable
 	MRRows      []*MRRow
 
-	// ---- Scope section (zone B) ----
 	ScopeKindBtn  widget.Clickable
 	ScopeKindSel  int
 	ScopeFieldBtn widget.Clickable
@@ -270,7 +249,6 @@ type UIState struct {
 	ScopeAddBtn   widget.Clickable
 	ScopeRows     []*ScopeRow
 
-	// ---- persistence ----
 	Config       Config
 	configLoaded bool
 	dirty        bool
@@ -377,7 +355,6 @@ func (s *UIState) Ensure() {
 				s.Proxy.SetCA(ca)
 			}
 		}
-		// Restore the decrypt toggle now that a CA may be loaded.
 		if s.DecryptSwitch.Value && s.Proxy.CA() != nil {
 			s.Proxy.SetIntercept(true)
 		} else {
@@ -395,10 +372,8 @@ func (s *UIState) applyLoadedConfig() {
 		s.View = c.View
 	}
 	if c.InspectorWidthPx > 0 {
-		// stored as ratio elsewhere; width handled by shell
 	}
 	s.InspectorCollapsed = c.InspectorCollapsed
-	// Sections default to Targets + TLS open; a stored value always wins.
 	s.SecTargetsOpen = boolOr(c.SecTargetsOpen, true)
 	s.SecTLSOpen = boolOr(c.SecTLSOpen, true)
 	s.SecIRulesOpen = boolOr(c.SecIRulesOpen, false)
@@ -410,31 +385,26 @@ func (s *UIState) applyLoadedConfig() {
 	}
 	c.ApplyTo(s.Proxy)
 	if c.Decrypt {
-		// applied by shell once a CA is present
 		s.DecryptSwitch.Value = true
 	}
 	s.InterceptRespSw.Value = c.InterceptResponses
 	s.Proxy.Manual.SetInterceptResponses(c.InterceptResponses)
 }
 
-// MarkDirty flags the config for a debounced save.
 func (s *UIState) MarkDirty() { s.dirty = true }
 
-// Dirty reports and clears the dirty flag.
 func (s *UIState) Dirty() bool {
 	d := s.dirty
 	s.dirty = false
 	return d
 }
 
-// SnapshotConfig captures the current proxy + UI state into the config.
 func (s *UIState) SnapshotConfig() Config {
 	c := s.Config
 	c.BindAddr = s.BindAddr.Text()
 	c.View = s.View
 	c.Decrypt = s.DecryptSwitch.Value
 	c.InspectorCollapsed = s.InspectorCollapsed
-	// Copies, not &s.Sec*Open: the snapshot is marshalled on another goroutine.
 	targets, tls, irules, mr, scope := s.SecTargetsOpen, s.SecTLSOpen, s.SecIRulesOpen, s.SecMROpen, s.SecScopeOpen
 	c.SecTargetsOpen, c.SecTLSOpen, c.SecIRulesOpen, c.SecMROpen, c.SecScopeOpen = &targets, &tls, &irules, &mr, &scope
 	c.SortColumn = s.SortColumn

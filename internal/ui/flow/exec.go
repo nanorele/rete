@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -16,17 +15,19 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"rete/internal/faker"
 	"rete/internal/model"
 	"rete/internal/ui/settings"
 	"rete/internal/ui/widgets"
-	"rete/internal/utils"
-	"rete/internal/ws"
+	"rete/pkg/faker"
+	"rete/pkg/httpbody"
+	"rete/pkg/textutil"
+	"rete/pkg/ws"
 
 	"github.com/nanorele/gio/app"
 	"github.com/nanorele/gio/widget"
@@ -45,6 +46,8 @@ const (
 	maxHistoryBody = 64 << 10
 	maxHistoryRuns = 20
 )
+
+const envMissingMsg = "environment not found"
 
 type execEdge struct {
 	id     string
@@ -87,12 +90,15 @@ type execNode struct {
 	insecure  bool
 	keepOpen  bool
 	wsClose   bool
+
+	envMissing bool
 }
 
 type stepResult struct {
 	hasResp    bool
 	status     int
 	body       []byte
+	msgs       [][]byte
 	headers    http.Header
 	failed     bool
 	errMsg     string
@@ -239,26 +245,38 @@ func (r *Runner) Paused() bool {
 
 func (r *Runner) SetStepMode(on bool) {
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.stepMode = on
-	ch := r.stepCh
-	r.mu.Unlock()
-	if !on && ch != nil {
-		select {
-		case ch <- struct{}{}:
-		default:
-		}
+	if on {
+		r.drainStepLocked()
+		return
 	}
+	r.releaseStepLocked()
 }
 
 func (r *Runner) Step() {
 	r.mu.Lock()
-	ch := r.stepCh
-	r.mu.Unlock()
-	if ch != nil {
-		select {
-		case ch <- struct{}{}:
-		default:
-		}
+	defer r.mu.Unlock()
+	r.releaseStepLocked()
+}
+
+func (r *Runner) releaseStepLocked() {
+	if r.stepCh == nil || !r.paused {
+		return
+	}
+	select {
+	case r.stepCh <- struct{}{}:
+	default:
+	}
+}
+
+func (r *Runner) drainStepLocked() {
+	if r.stepCh == nil {
+		return
+	}
+	select {
+	case <-r.stepCh:
+	default:
 	}
 }
 
@@ -320,9 +338,13 @@ func buildPlan(s *Scenario, activeEnv map[string]string, envVars func(id string)
 	startID := ""
 	for _, n := range s.Nodes {
 		env := activeEnv
+		envMissing := false
 		if n.EnvID != "" && envVars != nil {
 			if m := envVars(n.EnvID); m != nil {
 				env = m
+			} else if n.Kind.IsRequest() {
+				env = nil
+				envMissing = true
 			}
 		}
 		en := &execNode{
@@ -349,6 +371,7 @@ func buildPlan(s *Scenario, activeEnv map[string]string, envVars func(id string)
 			keepOpen:  n.KeepOpen,
 			wsClose:   n.WSClose,
 		}
+		en.envMissing = envMissing
 		for _, line := range strings.Split(n.HeadersEd.Text(), "\n") {
 			k, v, ok := strings.Cut(line, ":")
 			k = strings.TrimSpace(k)
@@ -370,11 +393,7 @@ func buildPlan(s *Scenario, activeEnv map[string]string, envVars func(id string)
 				en.subprotos = append(en.subprotos, sp)
 			}
 		}
-		if c := parseEditorInt(n.CountEd.Text(), 1); c > 0 {
-			en.count = c
-		} else {
-			en.count = 1
-		}
+		en.count, _ = loopIterations(n.CountEd.Text())
 		if ms := parseEditorInt(n.DelayEd.Text(), 0); ms > 0 {
 			en.delay = time.Duration(ms) * time.Millisecond
 		}
@@ -417,29 +436,38 @@ func buildPlan(s *Scenario, activeEnv map[string]string, envVars func(id string)
 		})
 	}
 
-	for loopID, members := range loopMembers {
-		loop := plan[loopID]
-		for id := range members {
+	for _, loopNode := range s.Nodes {
+		members := loopMembers[loopNode.ID]
+		if len(members) == 0 {
+			continue
+		}
+		var entries []*Node
+		for _, n := range s.Nodes {
+			if !members[n.ID] {
+				continue
+			}
 			hasInternalIn := false
 			for _, e := range s.Edges {
-				if e.To == id && members[e.From] {
+				if e.To == n.ID && members[e.From] {
 					hasInternalIn = true
 					break
 				}
 			}
 			if !hasInternalIn {
-				loop.entries = append(loop.entries, id)
+				entries = append(entries, n)
 			}
 		}
-		entries := loop.entries
-		for i := 0; i < len(entries); i++ {
-			for j := i + 1; j < len(entries); j++ {
-				a := s.NodeByID(entries[i])
-				b := s.NodeByID(entries[j])
-				if a != nil && b != nil && (b.Y < a.Y || (b.Y == a.Y && b.X < a.X)) {
-					entries[i], entries[j] = entries[j], entries[i]
-				}
+		sort.SliceStable(entries, func(i, j int) bool {
+			a, b := entries[i], entries[j]
+			if a.Y != b.Y {
+				return a.Y < b.Y
 			}
+			return a.X < b.X
+		})
+		loop := plan[loopNode.ID]
+		loop.entries = loop.entries[:0]
+		for _, n := range entries {
+			loop.entries = append(loop.entries, n.ID)
 		}
 	}
 
@@ -501,7 +529,7 @@ func (r *Runner) Start(parent context.Context, win *app.Window, s *Scenario, act
 	r.runSeq++
 	clock := time.Now().Format("15:04:05")
 	rec := &RunRecord{
-		Label: fmt.Sprintf("Run %d · %s", r.runSeq, clock),
+		Label: "Run " + strconv.Itoa(r.runSeq) + " · " + clock,
 		Seq:   r.runSeq,
 		Clock: clock,
 	}
@@ -546,13 +574,12 @@ func (r *Runner) Start(parent context.Context, win *app.Window, s *Scenario, act
 
 		waitStep := func(n *execNode) {
 			r.mu.Lock()
-			step := r.stepMode
 			ch := r.stepCh
-			r.mu.Unlock()
-			if !step || n.kind == KindStart {
+			if !r.stepMode || n.kind == KindStart {
+				r.mu.Unlock()
 				return
 			}
-			r.mu.Lock()
+			r.drainStepLocked()
 			r.paused = true
 			r.status = "Paused · " + n.name
 			r.mu.Unlock()
@@ -614,18 +641,21 @@ func (r *Runner) Start(parent context.Context, win *app.Window, s *Scenario, act
 				reqStart := time.Now()
 				var rr stepResult
 				var detail string
-				switch n.kind {
-				case KindWSRequest:
+				switch {
+				case n.envMissing:
+					rr = stepResult{failed: true, errMsg: envMissingMsg}
+					detail = strings.TrimSpace(n.url)
+				case n.kind == KindWSRequest:
 					var sock *liveWS
 					rr, sock = runWSOpen(ctx, n, vars)
 					if sock != nil {
 						wsSocks = append(wsSocks, sock)
 					}
 					detail = "WS " + expandVars(n.url, n.env, vars)
-				case KindWSSend:
+				case n.kind == KindWSSend:
 					rr = runWSSend(ctx, n, vars, curSock())
 					detail = "WS send"
-				case KindGQLRequest:
+				case n.kind == KindGQLRequest:
 					rr = runGQL(ctx, n, vars)
 					detail = "GraphQL " + expandVars(n.url, n.env, vars)
 				default:
@@ -658,7 +688,7 @@ func (r *Runner) Start(parent context.Context, win *app.Window, s *Scenario, act
 					if len(body) > maxHistoryBody {
 						body = body[:maxHistoryBody]
 					}
-					ent.Body = utils.SanitizeText(string(body))
+					ent.Body = textutil.SanitizeText(string(body))
 				case rr.errMsg != "":
 					ent.Status = rr.errMsg
 				default:
@@ -694,8 +724,8 @@ func (r *Runner) Start(parent context.Context, win *app.Window, s *Scenario, act
 							vars[name] = ""
 							r.setNodeInfo(id, "no response for $status")
 						}
-					case strings.HasPrefix(raw, "$."):
-						if v, ok := jsonPath(in, strings.TrimPrefix(raw, "$.")); ok {
+					case raw == "$" || strings.HasPrefix(raw, "$."):
+						if v, ok := jsonPath(in, raw); ok {
 							vars[name] = stringifyJSON(v)
 							r.setNodeInfo(id, name+" set")
 						} else {
@@ -735,7 +765,7 @@ func (r *Runner) Start(parent context.Context, win *app.Window, s *Scenario, act
 				var items []interface{}
 				useSrc := false
 				if n.loopSrc != "" {
-					if v, found := jsonPath(in, strings.TrimPrefix(n.loopSrc, "$.")); found {
+					if v, found := jsonPath(in, n.loopSrc); found {
 						if arr, isArr := v.([]interface{}); isArr {
 							items = arr
 							iters = len(arr)
@@ -755,7 +785,7 @@ func (r *Runner) Start(parent context.Context, win *app.Window, s *Scenario, act
 						return
 					}
 					if iters > 1 || useSrc {
-						r.setNodeInfo(id, fmt.Sprintf("iteration %d / %d", it+1, iters))
+						r.setNodeInfo(id, "iteration "+strconv.Itoa(it+1)+" / "+strconv.Itoa(iters))
 						win.Invalidate()
 					}
 					vars["loop.index"] = strconv.Itoa(it)
@@ -787,8 +817,8 @@ func (r *Runner) Start(parent context.Context, win *app.Window, s *Scenario, act
 						visit(en, in)
 					}
 				}
-				if (iters > 1 || useSrc) && ctx.Err() == nil {
-					r.setNodeInfo(id, fmt.Sprintf("done ×%d", iters))
+				if (iters > 1 || useSrc || (iters == 0 && n.loopSrc == "")) && ctx.Err() == nil {
+					r.setNodeInfo(id, "done ×"+strconv.Itoa(iters))
 				}
 			}
 			followOuts(n, res)
@@ -803,7 +833,7 @@ func (r *Runner) Start(parent context.Context, win *app.Window, s *Scenario, act
 		r.stepCh = nil
 		rec.Done = true
 		rec.Dur = time.Since(started)
-		counts := fmt.Sprintf(" · %d ok · %d failed", okReq, failReq)
+		counts := " · " + strconv.Itoa(okReq) + " ok · " + strconv.Itoa(failReq) + " failed"
 		switch {
 		case ctx.Err() != nil:
 			r.status = "Stopped" + counts
@@ -854,7 +884,7 @@ func describeNetErr(ctx context.Context, err error) string {
 func resolveURL(n *execNode, vars map[string]string) (string, string) {
 	raw := strings.ReplaceAll(n.url, "\n", "")
 	raw = strings.ReplaceAll(raw, "\t", "")
-	raw = strings.TrimSpace(utils.SanitizeText(raw))
+	raw = strings.TrimSpace(textutil.SanitizeText(raw))
 	rawURL := strings.TrimSpace(expandVars(raw, n.env, vars))
 	if rawURL == "" {
 		return "", "empty URL"
@@ -913,7 +943,7 @@ func (n *execNode) applyHeaders(h http.Header, vars map[string]string) {
 }
 
 func flowUserAgent() string {
-	if ua := strings.TrimSpace(settings.UserAgent); ua != "" {
+	if ua := strings.TrimSpace(settings.Request().UserAgent); ua != "" {
 		return ua
 	}
 	return model.DefaultSettings().UserAgent
@@ -927,7 +957,7 @@ func (n *execNode) applySystemHeaders(req *http.Request, vars map[string]string,
 	if contentType != "" && !ctExplicit && h.Get("Content-Type") == "" {
 		h.Set("Content-Type", contentType)
 	}
-	for _, dh := range settings.DefaultHeaders {
+	for _, dh := range settings.Request().DefaultHeaders {
 		k := strings.TrimSpace(dh.Key)
 		if k == "" || h.Get(k) != "" {
 			continue
@@ -937,10 +967,10 @@ func (n *execNode) applySystemHeaders(req *http.Request, vars map[string]string,
 	if contentType != "" && ctExplicit {
 		h.Set("Content-Type", contentType)
 	}
-	if ae := strings.TrimSpace(settings.AcceptEncoding); ae != "" && h.Get("Accept-Encoding") == "" {
+	if ae := strings.TrimSpace(settings.Request().AcceptEncoding); ae != "" && h.Get("Accept-Encoding") == "" {
 		h.Set("Accept-Encoding", ae)
 	}
-	if settings.SendConnClose {
+	if settings.Request().SendConnClose {
 		req.Close = true
 		if h.Get("Connection") == "" {
 			h.Set("Connection", "close")
@@ -953,10 +983,10 @@ var bodyReplacer = strings.NewReplacer("\u2003", "\t", "\uFEFF", "")
 func prepareRawBody(body string) string {
 	body = bodyReplacer.Replace(body)
 	if settings.TrimTrailingWS {
-		body = utils.TrimTrailingWhitespace(body)
+		body = textutil.TrimTrailingWhitespace(body)
 	}
 	if settings.StripJSONComments {
-		if stripped := utils.StripJSONComments(body); json.Valid([]byte(stripped)) {
+		if stripped := textutil.StripJSONComments(body); json.Valid([]byte(stripped)) {
 			body = stripped
 		}
 	}
@@ -1036,6 +1066,9 @@ func (n *execNode) buildBody(vars map[string]string) (io.Reader, string, bool, s
 		return bytes.NewReader(data), ct, true, ""
 	default:
 		body := prepareRawBody(expandVars(n.body, n.env, vars))
+		if body == "" {
+			return strings.NewReader(body), "", false, ""
+		}
 		return strings.NewReader(body), sniffContentType(body), false, ""
 	}
 }
@@ -1047,12 +1080,12 @@ func doHTTP(ctx context.Context, n *execNode, vars map[string]string, method, ra
 	}
 	n.applyHeaders(req.Header, vars)
 	n.applySystemHeaders(req, vars, contentType, ctExplicit)
-	resp, err := settings.HTTPClient.Do(req)
+	resp, err := settings.Request().Client.Do(req)
 	if err != nil {
 		return stepResult{failed: true, errMsg: describeNetErr(ctx, err)}
 	}
 	defer func() { _ = resp.Body.Close() }()
-	stream := utils.DecompressBody(resp)
+	stream := httpbody.DecompressBody(resp)
 	defer func() { _ = stream.Close() }()
 	body, rerr := io.ReadAll(io.LimitReader(stream, maxBodyBytes))
 	res := stepResult{
@@ -1112,16 +1145,24 @@ func runGQL(ctx context.Context, n *execNode, vars map[string]string) stepResult
 	return doHTTP(ctx, n, vars, http.MethodPost, rawURL, bytes.NewReader(data), "application/json", true)
 }
 
+var wsHexEscape = strings.NewReplacer(`\x`, " ", `\X`, " ")
+
 func parseWSHexBody(s string) ([]byte, error) {
-	clean := strings.Map(func(r rune) rune {
+	tokens := strings.FieldsFunc(wsHexEscape.Replace(s), func(r rune) bool {
 		switch r {
 		case ' ', '\t', '\n', '\r', ',', ':', '-':
-			return -1
+			return true
 		}
-		return r
-	}, s)
-	clean = strings.TrimPrefix(clean, "0x")
-	return hex.DecodeString(clean)
+		return false
+	})
+	var clean strings.Builder
+	for _, tok := range tokens {
+		if len(tok) >= 2 && tok[0] == '0' && (tok[1] == 'x' || tok[1] == 'X') {
+			tok = tok[2:]
+		}
+		clean.WriteString(tok)
+	}
+	return hex.DecodeString(clean.String())
 }
 
 type liveWS struct {
@@ -1130,6 +1171,128 @@ type liveWS struct {
 	headers http.Header
 	stop    func() bool
 	closed  bool
+
+	mu         sync.Mutex
+	queue      [][]byte
+	queued     int
+	notify     chan struct{}
+	done       chan struct{}
+	readErr    error
+	peerClosed bool
+}
+
+func newLiveWS(conn *ws.Conn, status int, headers http.Header, stop func() bool) *liveWS {
+	l := &liveWS{
+		conn:    conn,
+		status:  status,
+		headers: headers,
+		stop:    stop,
+		notify:  make(chan struct{}, 1),
+		done:    make(chan struct{}),
+	}
+	go l.readLoop()
+	return l
+}
+
+func (l *liveWS) readLoop() {
+	defer close(l.done)
+	for {
+		op, payload, err := l.conn.ReadMessage()
+		if err != nil {
+			l.readErr = err
+			_ = l.conn.Close()
+			return
+		}
+		switch op {
+		case ws.OpPing:
+			_ = l.conn.WriteMessage(ws.OpPong, payload)
+		case ws.OpClose:
+			l.peerClosed = true
+			if len(payload) > 2 {
+				payload = payload[:2]
+			}
+			_ = l.conn.WriteMessage(ws.OpClose, payload)
+			_ = l.conn.Close()
+			return
+		case ws.OpText, ws.OpBinary:
+			l.push(payload)
+		}
+	}
+}
+
+func (l *liveWS) push(payload []byte) {
+	l.mu.Lock()
+	if l.queued < maxBodyBytes {
+		l.queue = append(l.queue, payload)
+		l.queued += len(payload) + 1
+	}
+	l.mu.Unlock()
+	select {
+	case l.notify <- struct{}{}:
+	default:
+	}
+}
+
+func (l *liveWS) take() ([][]byte, int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	q, n := l.queue, l.queued
+	l.queue, l.queued = nil, 0
+	return q, n
+}
+
+func (l *liveWS) lost() string {
+	select {
+	case <-l.done:
+	default:
+		return ""
+	}
+	if l.peerClosed {
+		return "WebSocket closed by server"
+	}
+	if l.readErr != nil {
+		return "WebSocket connection lost: " + l.readErr.Error()
+	}
+	return "WebSocket connection lost"
+}
+
+func (l *liveWS) collect(ctx context.Context, waitMs int) [][]byte {
+	wait := time.Duration(waitMs) * time.Millisecond
+	if wait <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	var collected [][]byte
+	total := 0
+	for {
+		batch, size := l.take()
+		collected = append(collected, batch...)
+		total += size
+		if total >= maxBodyBytes {
+			return collected
+		}
+		select {
+		case <-l.notify:
+			continue
+		case <-l.done:
+		case <-timer.C:
+		case <-ctx.Done():
+		}
+		batch, _ = l.take()
+		return append(collected, batch...)
+	}
+}
+
+func (l *liveWS) finishStep(ctx context.Context, out *stepResult, waitMs int) {
+	out.msgs = l.collect(ctx, waitMs)
+	out.body = bytes.Join(out.msgs, []byte("\n"))
+	if ctx.Err() != nil || out.errMsg != "" {
+		return
+	}
+	if msg := l.lost(); msg != "" && !l.peerClosed {
+		out.errMsg = msg
+	}
 }
 
 func (l *liveWS) close() {
@@ -1142,6 +1305,7 @@ func (l *liveWS) close() {
 	if l.stop != nil {
 		l.stop()
 	}
+	<-l.done
 }
 
 func wsSendPayload(opcode, msg string) (ws.Opcode, []byte, string) {
@@ -1153,30 +1317,6 @@ func wsSendPayload(opcode, msg string) (ws.Opcode, []byte, string) {
 		return ws.OpBinary, decoded, ""
 	}
 	return ws.OpText, []byte(msg), ""
-}
-
-func collectWSReplies(ctx context.Context, conn *ws.Conn, waitMs int) []byte {
-	wait := time.Duration(waitMs) * time.Millisecond
-	if wait <= 0 {
-		return nil
-	}
-	deadline := time.Now().Add(wait)
-	_ = conn.Underlying().SetReadDeadline(deadline)
-	var collected [][]byte
-	total := 0
-	for time.Now().Before(deadline) && ctx.Err() == nil && total < maxBodyBytes {
-		op, payload, rerr := conn.ReadMessage()
-		if rerr != nil {
-			break
-		}
-		if op != ws.OpText && op != ws.OpBinary {
-			continue
-		}
-		collected = append(collected, payload)
-		total += len(payload) + 1
-	}
-	_ = conn.Underlying().SetReadDeadline(time.Time{})
-	return bytes.Join(collected, []byte("\n"))
 }
 
 func runWS(ctx context.Context, n *execNode, vars map[string]string) stepResult {
@@ -1228,12 +1368,7 @@ func runWSOpen(ctx context.Context, n *execNode, vars map[string]string) (stepRe
 	}
 	conn := res.Conn
 	stopWatch := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	sock := &liveWS{
-		conn:    conn,
-		status:  res.Response.StatusCode,
-		headers: res.Response.Header,
-		stop:    stopWatch,
-	}
+	sock := newLiveWS(conn, res.Response.StatusCode, res.Response.Header, stopWatch)
 
 	out := stepResult{
 		hasResp: true,
@@ -1255,7 +1390,7 @@ func runWSOpen(ctx context.Context, n *execNode, vars map[string]string) (stepRe
 		}
 	}
 
-	out.body = collectWSReplies(ctx, conn, n.waitMs)
+	sock.finishStep(ctx, &out, n.waitMs)
 	if !n.keepOpen {
 		sock.close()
 		return out, nil
@@ -1266,6 +1401,9 @@ func runWSOpen(ctx context.Context, n *execNode, vars map[string]string) (stepRe
 func runWSSend(ctx context.Context, n *execNode, vars map[string]string, sock *liveWS) stepResult {
 	if sock == nil || sock.closed {
 		return stepResult{failed: true, errMsg: "no open WebSocket — put a WebSocket node with 'keep socket open' before this step"}
+	}
+	if lost := sock.lost(); lost != "" {
+		return stepResult{failed: true, errMsg: lost}
 	}
 	out := stepResult{hasResp: true, status: sock.status, headers: sock.headers}
 	msg := expandVars(n.body, n.env, vars)
@@ -1281,7 +1419,7 @@ func runWSSend(ctx context.Context, n *execNode, vars map[string]string, sock *l
 			return out
 		}
 	}
-	out.body = collectWSReplies(ctx, sock.conn, n.waitMs)
+	sock.finishStep(ctx, &out, n.waitMs)
 	if n.wsClose {
 		sock.close()
 	}
@@ -1383,19 +1521,47 @@ func matchStatus(pattern string, status int) bool {
 	return true
 }
 
+func (res *stepResult) parseJSON() interface{} {
+	if len(res.msgs) > 1 {
+		all := make([]interface{}, 0, len(res.msgs))
+		for _, m := range res.msgs {
+			var v interface{}
+			if json.Unmarshal(m, &v) != nil {
+				all = nil
+				break
+			}
+			all = append(all, v)
+		}
+		if all != nil {
+			return all
+		}
+	}
+	var v interface{}
+	_ = json.Unmarshal(res.body, &v)
+	return v
+}
+
+func normalizeJSONPath(path string) string {
+	path = strings.TrimSpace(path)
+	if path == "$" {
+		return ""
+	}
+	return strings.TrimPrefix(path, "$.")
+}
+
 func jsonPath(res *stepResult, path string) (interface{}, bool) {
-	if !res.hasResp || len(res.body) == 0 {
+	if res == nil || !res.hasResp || len(res.body) == 0 {
 		return nil, false
 	}
 	if !res.jsonParsed {
 		res.jsonParsed = true
-		_ = json.Unmarshal(res.body, &res.jsonVal)
+		res.jsonVal = res.parseJSON()
 	}
 	if res.jsonVal == nil {
 		return nil, false
 	}
 	cur := res.jsonVal
-	path = strings.TrimSpace(path)
+	path = normalizeJSONPath(path)
 	if path == "" {
 		return cur, true
 	}
@@ -1432,9 +1598,10 @@ func compareInt(a int, op string, b int) bool {
 		return a <= b
 	case "!=":
 		return a != b
-	default:
+	case "==", "":
 		return a == b
 	}
+	return false
 }
 
 func expandHome(path string) string {

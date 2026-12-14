@@ -2,7 +2,24 @@ package sidebar
 
 import (
 	"encoding/json"
-	"fmt"
+	"image"
+	"image/color"
+	"os"
+	"reflect"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"rete/internal/model"
+	"rete/internal/persist"
+	"rete/internal/ui/collections"
+	"rete/internal/ui/colorpicker"
+	"rete/internal/ui/environments"
+	"rete/internal/ui/theme"
+	"rete/internal/ui/widgets"
+	"rete/internal/ui/workspace"
+
 	"github.com/nanorele/gio/app"
 	"github.com/nanorele/gio/f32"
 	"github.com/nanorele/gio/font/gofont"
@@ -16,21 +33,6 @@ import (
 	"github.com/nanorele/gio/unit"
 	"github.com/nanorele/gio/widget"
 	"github.com/nanorele/gio/widget/material"
-	"image"
-	"image/color"
-	"os"
-	"reflect"
-	"rete/internal/model"
-	"rete/internal/persist"
-	"rete/internal/ui/collections"
-	"rete/internal/ui/colorpicker"
-	"rete/internal/ui/environments"
-	"rete/internal/ui/theme"
-	"rete/internal/ui/widgets"
-	"rete/internal/ui/workspace"
-	"strings"
-	"testing"
-	"time"
 )
 
 func (rig *sideRig) rightClick(x, y float32) {
@@ -209,9 +211,6 @@ func TestNodeRightClickOpensMenu(t *testing.T) {
 	}
 }
 
-// A node menu is an overlay above the list; the scrollbar overlay must not
-// cover it, so a press on the menu surface where the bar runs must reach the
-// menu (and not start a scrollbar drag).
 func TestNodeMenuAboveScrollbar(t *testing.T) {
 	host, nodes, cleanup := setupScrollableHost(t)
 	defer cleanup()
@@ -284,8 +283,6 @@ func TestNodeMenuAboveScrollbar(t *testing.T) {
 	_ = nodes
 }
 
-// f1 and f2 are expanded sibling folders; f3 is dragged from below into the
-// gap between them, grabbed by its label (cursor X well right of the indent).
 func expandedSiblingFolders() (host *Host, cleanup func(), root, f1, f2, f3 *collections.CollectionNode) {
 	host, cleanup = newTestHost()
 
@@ -321,9 +318,6 @@ func TestDropBetweenExpandedFolders(t *testing.T) {
 	host, cleanup, root, _, f2, f3 := expandedSiblingFolders()
 	defer cleanup()
 
-	// f3 sits at row 5 (y=100); the gap between f1's subtree and f2 is y=60.
-	// The pointer grabbed the row at its label, 60px from the row's left edge,
-	// and never moved horizontally.
 	*host.DraggedNode = f3
 	*host.DragNodeActive = true
 	*host.DragNodeOriginX = 60
@@ -356,7 +350,6 @@ func TestDropBetweenExpandedFolders(t *testing.T) {
 	}
 }
 
-// Moving the pointer right by one indent step still nests into the folder above.
 func TestDropIntoFolderWithHorizontalIntent(t *testing.T) {
 	host, cleanup, _, f1, _, f3 := expandedSiblingFolders()
 	defer cleanup()
@@ -407,7 +400,6 @@ func TestDragChildStaysInCollectionWhenOtherRootOffscreen(t *testing.T) {
 	visible := []*collections.CollectionNode{rB, rA, a0, a1}
 	*host.VisibleCols = visible
 	*host.ColRowH = 20
-	// rB(0) and rA(1) are scrolled above the viewport: only a0(2) and a1(3) laid out.
 	(*host.ColRowYs)[2] = 0
 	(*host.ColRowYs)[3] = 20
 	*host.ColAfterLastY = 40
@@ -600,8 +592,8 @@ func TestRealLayoutColHoverScroll(t *testing.T) {
 	nodes := make([]*collections.CollectionNode, 0, N)
 	for i := 0; i < N; i++ {
 		n := &collections.CollectionNode{
-			Name:    fmt.Sprintf("req-%d", i),
-			Request: &model.ParsedRequest{Name: fmt.Sprintf("req-%d", i), Method: "GET"},
+			Name:    "req-" + strconv.Itoa(i),
+			Request: &model.ParsedRequest{Name: "req-" + strconv.Itoa(i), Method: "GET"},
 		}
 		root.Children = append(root.Children, n)
 		nodes = append(nodes, n)
@@ -697,7 +689,7 @@ func TestRealLayoutEnvHoverScroll(t *testing.T) {
 	envs := make([]*environments.EnvironmentUI, N)
 	for i := range envs {
 		envs[i] = &environments.EnvironmentUI{
-			Data: &model.ParsedEnvironment{ID: fmt.Sprintf("e%d", i), Name: fmt.Sprintf("env-%d", i)},
+			Data: &model.ParsedEnvironment{ID: "e" + strconv.Itoa(i), Name: "env-" + strconv.Itoa(i)},
 		}
 		envs[i].InlineNameEd.SingleLine = true
 	}
@@ -2867,8 +2859,8 @@ func setupScrollableHost(t *testing.T) (*Host, []*collections.CollectionNode, fu
 	nodes := make([]*collections.CollectionNode, 0, N)
 	for i := 0; i < N; i++ {
 		n := &collections.CollectionNode{
-			Name:    fmt.Sprintf("req-%d", i),
-			Request: &model.ParsedRequest{Name: fmt.Sprintf("req-%d", i), Method: "GET"},
+			Name:    "req-" + strconv.Itoa(i),
+			Request: &model.ParsedRequest{Name: "req-" + strconv.Itoa(i), Method: "GET"},
 		}
 		root.Children = append(root.Children, n)
 		nodes = append(nodes, n)
@@ -2882,15 +2874,10 @@ func setupScrollableHost(t *testing.T) (*Host, []*collections.CollectionNode, fu
 	return host, nodes, cleanup
 }
 
-// The scrollbar thumb must stay visible on top of the sticky band, own its
-// cursor (no text I-beam bleeding up from a renaming row's editor beneath it),
-// and dragging it must scroll the list.
 func TestSidebarScrollbarOverlay(t *testing.T) {
 	host, nodes, cleanup := setupScrollableHost(t)
 	defer cleanup()
 
-	// A renaming node lays out an inline text field (CursorText) beneath the
-	// scrollbar; the overlay must mask it.
 	for _, n := range nodes {
 		n.IsRenaming = true
 		n.NameEditor.SingleLine = true
@@ -2911,7 +2898,6 @@ func TestSidebarScrollbarOverlay(t *testing.T) {
 		r.Frame(gtx.Ops)
 	}
 
-	// Scroll down so a sticky band exists.
 	host.ColList.Position.First = 8
 	host.ColList.Position.Offset = 0
 	frame()
@@ -2922,8 +2908,6 @@ func TestSidebarScrollbarOverlay(t *testing.T) {
 
 	barX := float32(winW - 2)
 
-	// Find the list body's top (the cols header sits above it): the smallest y
-	// where a press+drag on the bar engages the scrollbar drag.
 	bodyTop := -1
 	for y := 0; y < winH-40 && bodyTop < 0; y += 2 {
 		r.Queue(pointer.Event{Kind: pointer.Press, Position: f32.Pt(barX, float32(y)), Buttons: pointer.ButtonPrimary, Source: pointer.Mouse})
@@ -2939,7 +2923,6 @@ func TestSidebarScrollbarOverlay(t *testing.T) {
 	if bodyTop < 0 {
 		t.Fatal("could not locate the scrollbar drag area")
 	}
-	// Re-establish the scrolled state + band after the probing above.
 	*host.ColsMenuOpen = false
 	host.ColList.Position.First = 8
 	host.ColList.Position.Offset = 0
@@ -2949,8 +2932,6 @@ func TestSidebarScrollbarOverlay(t *testing.T) {
 		t.Fatalf("expected a sticky band, got %d", band)
 	}
 
-	// Inside the sticky-band region, over the scrollbar: cursor must not be the
-	// text I-beam and the thumb overlay must be reachable (on top of the band).
 	bandY := float32(bodyTop + band/2)
 	r.Queue(pointer.Event{Kind: pointer.Move, Position: f32.Pt(barX, bandY), Source: pointer.Mouse})
 	frame()
@@ -2958,9 +2939,6 @@ func TestSidebarScrollbarOverlay(t *testing.T) {
 		t.Errorf("scrollbar over sticky band shows I-beam (CursorText)")
 	}
 
-	// Press inside the band region and drag down: only works if the scrollbar
-	// overlay is on top of the sticky band. The list must scroll and the cursor
-	// must never become the text I-beam.
 	before := host.ColList.Position.First
 	r.Queue(pointer.Event{Kind: pointer.Press, Position: f32.Pt(barX, bandY), Buttons: pointer.ButtonPrimary, Source: pointer.Mouse})
 	frame()
@@ -2979,10 +2957,6 @@ func TestSidebarScrollbarOverlay(t *testing.T) {
 	}
 }
 
-// A bare material.NewTheme has no font collection, so text falls back to the
-// OS fonts and measures zero width on a machine without any installed — which
-// collapses every label-sized hit area and the measured node-name width.
-// Pin the embedded Go fonts so layout matches on every platform.
 func testTheme() *material.Theme {
 	th := material.NewTheme()
 	th.Shaper = text.NewShaper(text.NoSystemFonts(), text.WithCollection(gofont.Collection()))
@@ -3532,7 +3506,6 @@ func TestCommitNodeDropNilSrc(t *testing.T) {
 }
 
 func TestDragChildDropExcludesAncestors(t *testing.T) {
-
 	host, cleanup := newTestHost()
 	defer cleanup()
 
@@ -3756,7 +3729,7 @@ func stickyAnchorHost(t *testing.T, n int) (*Host, func(), []*collections.Collec
 	root.Children = append(root.Children, fld)
 	reqs := make([]*collections.CollectionNode, 0, n)
 	for i := 0; i < n; i++ {
-		req := &collections.CollectionNode{Name: fmt.Sprintf("req-%d", i), Request: &model.ParsedRequest{Method: "GET"}}
+		req := &collections.CollectionNode{Name: "req-" + strconv.Itoa(i), Request: &model.ParsedRequest{Method: "GET"}}
 		fld.Children = append(fld.Children, req)
 		reqs = append(reqs, req)
 	}
@@ -3806,7 +3779,7 @@ func TestStickyBandStableAcrossOffset(t *testing.T) {
 			baseH = *host.StickyBandH
 			continue
 		}
-		if fmt.Sprint(rows) != fmt.Sprint(baseRows) {
+		if "["+strings.Join(rows, " ")+"]" != "["+strings.Join(baseRows, " ")+"]" {
 			t.Errorf("offset %d: sticky rows changed with offset: %v vs %v", off, rows, baseRows)
 		}
 		if *host.StickyBandH != baseH {
@@ -3832,7 +3805,7 @@ func TestStickyBandComposition(t *testing.T) {
 			got[i] = n.Name
 		}
 		want := []string{"root", "fld"}
-		if fmt.Sprint(got) != fmt.Sprint(want) {
+		if "["+strings.Join(got, " ")+"]" != "["+strings.Join(want, " ")+"]" {
 			t.Errorf("First=%d: sticky band = %v, want %v", first, got, want)
 		}
 		if len(host.StickyRows) > 0 {
@@ -3857,7 +3830,7 @@ func TestStickyMaxRowsKeepsInnermost(t *testing.T) {
 	const depth = 20
 	cur := root
 	for i := 0; i < depth; i++ {
-		f := mkNode(fmt.Sprintf("f%d", i), true)
+		f := mkNode("f"+strconv.Itoa(i), true)
 		f.Expanded = true
 		cur.Children = append(cur.Children, f)
 		cur = f
@@ -3918,7 +3891,7 @@ func TestStickyBandTracksScopeBoundary(t *testing.T) {
 	for fi, fld := range []*collections.CollectionNode{fldA, fldB} {
 		visible = append(visible, fld)
 		for i := 0; i < perFolder; i++ {
-			req := mkReq(fmt.Sprintf("%c%d", 'a'+fi, i))
+			req := mkReq(string(rune('a'+fi)) + strconv.Itoa(i))
 			fld.Children = append(fld.Children, req)
 			visible = append(visible, req)
 		}
@@ -3989,7 +3962,7 @@ func TestStickyHeaderClick(t *testing.T) {
 	const N = 40
 	reqs := make([]*collections.CollectionNode, 0, N)
 	for i := 0; i < N; i++ {
-		n := &collections.CollectionNode{Name: fmt.Sprintf("req-%d", i), Request: &model.ParsedRequest{Method: "GET"}}
+		n := &collections.CollectionNode{Name: "req-" + strconv.Itoa(i), Request: &model.ParsedRequest{Method: "GET"}}
 		fld.Children = append(fld.Children, n)
 		reqs = append(reqs, n)
 	}
@@ -4070,7 +4043,7 @@ func buildStickyInteractHost(t *testing.T) (*Host, func(), *input.Router, *colle
 	col := &collections.ParsedCollection{ID: "c1", Name: "root", Root: root}
 	root.Children = append(root.Children, fld)
 	for i := 0; i < 40; i++ {
-		n := &collections.CollectionNode{Name: fmt.Sprintf("req-%d", i), Request: &model.ParsedRequest{Method: "GET"}}
+		n := &collections.CollectionNode{Name: "req-" + strconv.Itoa(i), Request: &model.ParsedRequest{Method: "GET"}}
 		fld.Children = append(fld.Children, n)
 	}
 	collections.AssignParents(root, nil, col)
@@ -4216,8 +4189,8 @@ func buildStickyMenuHost(t *testing.T) (host *Host, frame func(), r *input.Route
 	col := &collections.ParsedCollection{ID: "c1", Name: "root", Root: root}
 	root.Children = []*collections.CollectionNode{fld, fld2}
 	for i := 0; i < 40; i++ {
-		fld.Children = append(fld.Children, &collections.CollectionNode{Name: fmt.Sprintf("a-%d", i), Request: &model.ParsedRequest{Method: "GET"}})
-		fld2.Children = append(fld2.Children, &collections.CollectionNode{Name: fmt.Sprintf("b-%d", i), Request: &model.ParsedRequest{Method: "GET"}})
+		fld.Children = append(fld.Children, &collections.CollectionNode{Name: "a-" + strconv.Itoa(i), Request: &model.ParsedRequest{Method: "GET"}})
+		fld2.Children = append(fld2.Children, &collections.CollectionNode{Name: "b-" + strconv.Itoa(i), Request: &model.ParsedRequest{Method: "GET"}})
 	}
 	collections.AssignParents(root, nil, col)
 	recalcDepth(root, 0)
@@ -4373,7 +4346,7 @@ func TestStickyHeaderMenuButton(t *testing.T) {
 	root.Children = append(root.Children, fld)
 	const N = 40
 	for i := 0; i < N; i++ {
-		n := &collections.CollectionNode{Name: fmt.Sprintf("req-%d", i), Request: &model.ParsedRequest{Method: "GET"}}
+		n := &collections.CollectionNode{Name: "req-" + strconv.Itoa(i), Request: &model.ParsedRequest{Method: "GET"}}
 		fld.Children = append(fld.Children, n)
 	}
 	collections.AssignParents(root, nil, col)
@@ -4452,13 +4425,13 @@ func buildDeepFolderHost(t *testing.T) (*Host, func(), *input.Router, *collectio
 	root.Expanded = true
 	col := &collections.ParsedCollection{ID: "c1", Name: "root", Root: root}
 	for i := 0; i < 10; i++ {
-		root.Children = append(root.Children, &collections.CollectionNode{Name: fmt.Sprintf("top-%d", i), Request: &model.ParsedRequest{Method: "GET"}})
+		root.Children = append(root.Children, &collections.CollectionNode{Name: "top-" + strconv.Itoa(i), Request: &model.ParsedRequest{Method: "GET"}})
 	}
 	fld := mkNode("fld", true)
 	fld.Expanded = true
 	root.Children = append(root.Children, fld)
 	for i := 0; i < 40; i++ {
-		fld.Children = append(fld.Children, &collections.CollectionNode{Name: fmt.Sprintf("req-%d", i), Request: &model.ParsedRequest{Method: "GET"}})
+		fld.Children = append(fld.Children, &collections.CollectionNode{Name: "req-" + strconv.Itoa(i), Request: &model.ParsedRequest{Method: "GET"}})
 	}
 	collections.AssignParents(root, nil, col)
 	recalcDepth(root, 0)
@@ -4534,5 +4507,468 @@ func TestStickyCollectionCollapsesImmediately(t *testing.T) {
 	}
 	if !fld.Expanded {
 		t.Fatal("collapsing the collection should not collapse the inner folder")
+	}
+}
+
+func TestSidebarFrameCostLargeCollection(t *testing.T) {
+	rig := newSideRig(t, image.Pt(260, 800))
+	*rig.host.EnvsExpanded = false
+	methods := []string{"GET", "POST", "PUT", "DELETE", "PATCH"}
+	for c := 0; c < 4; c++ {
+		root := rig.addCollection("col" + strconv.Itoa(c))
+		root.Expanded = false
+		for i := 0; i < 5000; i++ {
+			n := mkNode("r"+strconv.Itoa(i), false)
+			n.Request = rig.addRequest(root, "seed", methods[i%len(methods)]).Request
+			_ = n
+		}
+		root.Expanded = false
+	}
+	rig.rebuildVisible()
+	rig.frames(3)
+	const n = 200
+	start := time.Now()
+	for i := 0; i < n; i++ {
+		rig.frame()
+	}
+	per := time.Since(start) / n
+	t.Logf("sidebar frame with 4x5000 collapsed nodes: %v/frame", per)
+}
+
+func (rig *sideRig) addFolder(parent *collections.CollectionNode, name string) *collections.CollectionNode {
+	n := mkNode(name, true)
+	n.Expanded = true
+	n.Parent = parent
+	n.Collection = parent.Collection
+	parent.Children = append(parent.Children, n)
+	recalcDepth(parent.Collection.Root, 0)
+	rig.rebuildVisible()
+	return n
+}
+
+func (rig *sideRig) visibleIdx(n *collections.CollectionNode) int {
+	for i, v := range *rig.host.VisibleCols {
+		if v == n {
+			return i
+		}
+	}
+	return -1
+}
+
+func (rig *sideRig) dragTo(x0, y0, x1, y1 float32) {
+	rig.moveTo(x0, y0)
+	rig.r.Queue(pointer.Event{Kind: pointer.Press, Position: f32.Pt(x0, y0), Source: pointer.Mouse, Buttons: pointer.ButtonPrimary})
+	rig.frame()
+	rig.r.Queue(pointer.Event{Kind: pointer.Move, Position: f32.Pt(x1, y1), Source: pointer.Mouse, Buttons: pointer.ButtonPrimary})
+	rig.frame()
+	rig.r.Queue(pointer.Event{Kind: pointer.Release, Position: f32.Pt(x1, y1), Source: pointer.Mouse})
+	rig.frames(2)
+}
+
+func (rig *sideRig) renameFieldReachable(t *testing.T, band *bandProbe, n *collections.CollectionNode) {
+	t.Helper()
+	idx := rig.visibleIdx(n)
+	y, ok := (*rig.host.ColRowYs)[idx]
+	if !ok {
+		t.Fatalf("the renamed row %q is not laid out (First=%d)", n.Name, rig.host.ColList.Position.First)
+	}
+	if y < 0 {
+		t.Fatalf("the renamed row %q starts above the list (y=%d)", n.Name, y)
+	}
+	h := n.RowHeightPx
+	for i, name := range band.names {
+		if *rig.host.StickyBandH == 0 {
+			break
+		}
+		by := band.ys[i]
+		if by < y+h && by+h > y {
+			t.Fatalf("band row %q at y=%d covers the row being renamed (%q at y=%d h=%d); band=%v %v", name, by, n.Name, y, h, band.names, band.ys)
+		}
+	}
+	x := nodeNameX(n) + 6
+	rig.moveTo(x, float32(colsBodyTopPx+y+h/2))
+	if n.StickyClick.Hovered() {
+		t.Fatalf("a pinned copy of %q sits on top of the rename field", n.Name)
+	}
+	if c := rig.r.Cursor(); c != pointer.CursorText {
+		t.Fatalf("pointer over the rename field of %q shows cursor %v, want the text cursor", n.Name, c)
+	}
+}
+
+func TestSectionGripLeavesNeighboursClickable(t *testing.T) {
+	t.Run("collapsed scripts header above the environments grip", func(t *testing.T) {
+		rig := newSideRig(t, image.Pt(260, 700))
+		*rig.host.EnvsExpanded = true
+		*rig.host.ScriptsExpanded = false
+		root := rig.addCollection("Col")
+		rig.addRequest(root, "r", "GET")
+		rig.addScript("s1", "One")
+		for i := 0; i < 3; i++ {
+			rig.addEnv("e"+strconv.Itoa(i), "Env "+strconv.Itoa(i))
+		}
+		rig.frames(3)
+		y := float32(*rig.host.EnvDividerY - 4)
+		rig.pressAt(260-39, y)
+		if rig.newCalls != 1 {
+			t.Fatalf("a click 4px above the divider, on the Scripts header \"+\" button, created %d scripts: the resize grip covers the button", rig.newCalls)
+		}
+		rig.moveTo(100, y)
+		if !rig.host.ScriptsHeaderClick.Hovered() {
+			t.Fatal("the lower part of the Scripts header is covered by the resize grip")
+		}
+	})
+	t.Run("last script row above the environments grip", func(t *testing.T) {
+		rig := newSideRig(t, image.Pt(260, 700))
+		*rig.host.EnvsExpanded = true
+		*rig.host.ScriptsExpanded = true
+		*rig.host.SidebarSection = "flows"
+		root := rig.addCollection("Col")
+		rig.addRequest(root, "r", "GET")
+		rig.addScript("s1", "One")
+		rig.addScript("s2", "Two")
+		for i := 0; i < 3; i++ {
+			rig.addEnv("e"+strconv.Itoa(i), "Env "+strconv.Itoa(i))
+		}
+		rig.frames(3)
+		rig.pressAt(100, float32(*rig.host.EnvDividerY-4))
+		if len(rig.opened) != 1 || rig.opened[0] != "s2" {
+			t.Fatalf("a click 4px above the divider, on the last script row, opened %v", rig.opened)
+		}
+	})
+	t.Run("grip still resizes on the line", func(t *testing.T) {
+		rig := newSideRig(t, image.Pt(260, 700))
+		*rig.host.EnvsExpanded = true
+		root := rig.addCollection("Col")
+		for i := 0; i < 10; i++ {
+			rig.addRequest(root, "r"+strconv.Itoa(i), "GET")
+		}
+		for i := 0; i < 6; i++ {
+			rig.addEnv("e"+strconv.Itoa(i), "Env "+strconv.Itoa(i))
+		}
+		rig.frames(3)
+		for _, dy := range []float32{-1, 0, 1} {
+			before := *rig.host.SidebarEnvHeight
+			y := float32(*rig.host.EnvDividerY) + dy
+			rig.moveTo(120, y)
+			if c := rig.r.Cursor(); c != pointer.CursorRowResize {
+				t.Fatalf("cursor %v at %v px from the divider line, want the row-resize cursor", c, dy)
+			}
+			rig.dragTo(120, y, 120, y+40)
+			if got := *rig.host.SidebarEnvHeight; got >= before {
+				t.Fatalf("dragging the grip from %v px off the line down by 40 did not shrink the section: %d -> %d", dy, before, got)
+			}
+		}
+	})
+}
+
+func TestFolderNameDoubleClickZoneStartsAtLabel(t *testing.T) {
+	rig := newSideRig(t, image.Pt(260, 700))
+	root := rig.addCollection("Col")
+	fld := rig.addFolder(root, "Folder")
+	rig.frames(2)
+	labelX := float32(gutterPx + fld.Depth*12 + 18)
+	pressReleaseNode(rig, fld, labelX+1)
+	pressReleaseNode(rig, fld, labelX+1)
+	if !fld.IsRenaming {
+		t.Fatalf("double click on the first pixel of a folder label did not start renaming (zone starts at %d, label at %v)", gutterPx+fld.NameLeftPx, labelX)
+	}
+}
+
+func TestActiveRowShowsHover(t *testing.T) {
+	active, _ := rowFill(true, false, false)
+	hovered, ok := rowFill(true, true, false)
+	if !ok {
+		t.Fatal("an active hovered row has no fill")
+	}
+	if hovered == active {
+		t.Fatalf("an active row looks the same hovered and not hovered (%v)", active)
+	}
+	plain, _ := rowFill(false, true, false)
+	if hovered == plain {
+		t.Fatalf("a hovered active row must stay distinguishable from a hovered inactive row (%v)", plain)
+	}
+}
+
+func TestDragGhostFillIsOpaque(t *testing.T) {
+	old := theme.BgDragGhost
+	defer func() { theme.BgDragGhost = old }()
+	for _, c := range []color.NRGBA{old, {R: 40, G: 60, B: 80, A: 96}} {
+		theme.BgDragGhost = c
+		if got := ghostFill(); got.A != 255 {
+			t.Errorf("ghost fill for palette colour %v is %v: the rows beneath show through", c, got)
+		}
+	}
+	theme.BgDragGhost = color.NRGBA{R: 40, G: 60, B: 80, A: 255}
+	if got := ghostFill(); got != theme.BgDragGhost {
+		t.Errorf("an opaque palette colour must be kept as is, got %v", got)
+	}
+}
+
+func TestContextMenuPlacementIsUniform(t *testing.T) {
+	t.Run("environment menu opens at the pointer and may leave the column", func(t *testing.T) {
+		rig := newSideRig(t, image.Pt(260, 700))
+		*rig.host.WindowSize = image.Pt(900, 700)
+		*rig.host.EnvsExpanded = true
+		env := rig.addEnv("e1", "Dev")
+		rig.frames(3)
+		x, y := float32(180), float32(rig.envRowY(0))
+		rig.rightClick(x, y)
+		if !env.MenuOpen {
+			t.Fatal("setup: context menu did not open")
+		}
+		probeX := x + widgets.MenuMinWidthDp - 10
+		hit := false
+		for dy := float32(4); dy < 60 && !hit; dy += 4 {
+			rig.moveTo(probeX, y+dy)
+			hit = env.EditBtn.Hovered() || env.RenameBtn.Hovered() || env.DupBtn.Hovered()
+		}
+		if !hit {
+			t.Fatalf("the menu does not extend from the pointer (x=%v) to x=%v: it was shifted left to fit the sidebar column", x, probeX)
+		}
+	})
+	t.Run("script menu opens at the pointer and may leave the column", func(t *testing.T) {
+		rig := newSideRig(t, image.Pt(260, 700))
+		*rig.host.WindowSize = image.Pt(900, 700)
+		*rig.host.ScriptsExpanded = true
+		scr := rig.addScript("s1", "One")
+		rig.frames(3)
+		x, y := float32(180), float32(rig.scriptRowY(0))
+		rig.rightClick(x, y)
+		if !scr.MenuOpen {
+			t.Fatal("setup: context menu did not open")
+		}
+		probeX := x + widgets.MenuMinWidthDp - 10
+		hit := false
+		for dy := float32(4); dy < 60 && !hit; dy += 4 {
+			rig.moveTo(probeX, y+dy)
+			hit = scr.RenameBtn.Hovered() || scr.DupBtn.Hovered()
+		}
+		if !hit {
+			t.Fatalf("the menu does not extend from the pointer (x=%v) to x=%v: it was shifted left to fit the sidebar column", x, probeX)
+		}
+	})
+	t.Run("collection button menu flips above its row near the bottom", func(t *testing.T) {
+		rig := newSideRig(t, image.Pt(260, 400))
+		*rig.host.EnvsExpanded = false
+		root := rig.addCollection("Col")
+		var last *collections.CollectionNode
+		for i := 0; i < 12; i++ {
+			last = rig.addRequest(root, "r"+strconv.Itoa(i), "GET")
+		}
+		rig.frames(3)
+		if listScrollable(rig.host.ColList) {
+			t.Fatal("setup: the list must fit without scrolling")
+		}
+		y := nodeY(rig, last) - rowProbeInsetY + float32(last.RowHeightPx)/2
+		if bottom := float32(*rig.host.ScriptsDividerY); bottom-y > 60 {
+			t.Fatalf("setup: the last row (y=%v) is not near the list bottom (%v)", y, bottom)
+		}
+		rig.click(&last.MenuBtn)
+		rig.frames(2)
+		if !last.MenuOpen {
+			t.Fatal("setup: menu did not open")
+		}
+		rig.moveTo(260-19, y)
+		if !last.MenuBtn.Hovered() {
+			t.Fatal("the menu opened from the \"...\" button slid up over its own row and button instead of flipping above the row")
+		}
+	})
+}
+
+func TestDeletingAnEmptyFolderDoesNotAsk(t *testing.T) {
+	rig := newSideRig(t, image.Pt(260, 900))
+	root := rig.addCollection("Col")
+	folder := rig.addFolder(root, "empty")
+	var ask askProbe
+	ask.install(rig)
+	rig.frames(2)
+	rig.click(&folder.MenuBtn)
+	rig.click(&folder.DelBtn)
+	rig.frames(2)
+	if len(ask.do) != 0 {
+		t.Fatal("an empty folder has nothing to lose: no question expected")
+	}
+	if len(root.Children) != 0 {
+		t.Fatal("the empty folder was not deleted")
+	}
+}
+
+func TestDeletingARequestWithContentAsks(t *testing.T) {
+	rig := newSideRig(t, image.Pt(260, 900))
+	root := rig.addCollection("Col")
+	blank := rig.addRequest(root, "blank", "GET")
+	blank.Request.URL = ""
+	full := rig.addRequest(root, "full", "GET")
+	full.Request.URL = "https://example.test/a"
+	var ask askProbe
+	ask.install(rig)
+	rig.frames(2)
+	rig.click(&blank.MenuBtn)
+	rig.click(&blank.DelBtn)
+	rig.frames(2)
+	if len(ask.do) != 0 || len(root.Children) != 1 {
+		t.Fatalf("a request without content must go at once (asked=%d children=%d)", len(ask.do), len(root.Children))
+	}
+	rig.click(&full.MenuBtn)
+	rig.click(&full.DelBtn)
+	rig.frames(2)
+	if len(ask.do) != 1 || len(root.Children) != 1 {
+		t.Fatalf("a request with a URL must be confirmed first (asked=%d children=%d)", len(ask.do), len(root.Children))
+	}
+	ask.do[0]()
+	if len(root.Children) != 0 {
+		t.Fatal("confirming did not delete the request")
+	}
+}
+
+func TestSidebarRowsAreReadableOnEveryTheme(t *testing.T) {
+	t.Cleanup(func() { theme.Apply(theme.Dark) })
+	var fails []string
+	for _, def := range theme.Registry {
+		theme.Apply(theme.PaletteFor(def.ID, nil))
+		check := func(what string, fg, bg color.NRGBA, min float32) {
+			bg.A = 255
+			if got := theme.ContrastRatio(fg, bg); got < min {
+				fails = append(fails, padRight(def.ID, 20)+" "+padRight(what, 52)+" "+strconv.FormatFloat(float64(got), 'f', 2, 32)+" < "+strconv.FormatFloat(float64(min), 'f', 1, 32)+" ("+nrgbaText(fg)+" on "+nrgbaText(bg)+")")
+			}
+		}
+		states := []string{"plain", "selected+hover", "selected", "hover", "menu open"}
+		for i, fill := range rowStateFills(theme.BgDark) {
+			st := states[i]
+			check("row name on "+st, theme.Fg, fill, theme.TextContrast)
+			check("row icon on "+st, theme.FgMuted, fill, theme.IconContrast)
+			check("section title and count on "+st, theme.FgHint, fill, theme.TextContrast)
+			for _, m := range []string{"GET", "POST", "PUT", "DELETE", "HEAD", "PATCH", "OPTIONS", "QUERY", "WS"} {
+				check("method "+m+" on "+st, theme.MethodColor(m), fill, theme.TextContrast)
+			}
+			over := theme.Composite(rowBtnHover, fill)
+			check("hovered row button icon on "+st, theme.Fg, over, theme.IconContrast)
+			check("active script icon on "+st, activeRowIconColor(), fill, theme.IconContrast)
+		}
+		for i, fill := range rowStateFills(theme.Bg) {
+			check("active environment name on "+states[i], theme.Fg, fill, theme.TextContrast)
+			check("active environment icon on "+states[i], theme.FgMuted, fill, theme.IconContrast)
+		}
+		ghost := ghostFill()
+		check("drag ghost name", theme.Fg, ghost, theme.TextContrast)
+		check("drag ghost method", theme.MethodColor("DELETE"), ghost, theme.TextContrast)
+		check("drag ghost outline", dropLineColor(), ghost, theme.IconContrast)
+		for name, bg := range map[string]color.NRGBA{"BgDark": theme.BgDark, "BgHover": theme.BgHover, "Bg": theme.Bg} {
+			check("drop line on "+name, dropLineColor(), bg, theme.IconContrast)
+		}
+	}
+	if len(fails) > 0 {
+		t.Errorf("%d unreadable pairs:\n%s", len(fails), strings.Join(fails, "\n"))
+	}
+}
+
+func padRight(s string, n int) string {
+	if len(s) >= n {
+		return s
+	}
+	return s + strings.Repeat(" ", n-len(s))
+}
+
+func nrgbaText(c color.NRGBA) string {
+	return "{" + strconv.Itoa(int(c.R)) + " " + strconv.Itoa(int(c.G)) + " " + strconv.Itoa(int(c.B)) + " " + strconv.Itoa(int(c.A)) + "}"
+}
+
+func (rig *sideRig) rebuildVisibleInPlace() {
+	out := (*rig.host.VisibleCols)[:0]
+	var walk func(n *collections.CollectionNode)
+	walk = func(n *collections.CollectionNode) {
+		out = append(out, n)
+		if n.IsFolder && !n.Expanded {
+			return
+		}
+		for _, c := range n.Children {
+			walk(c)
+		}
+	}
+	for _, cu := range *rig.host.Collections {
+		walk(cu.Data.Root)
+	}
+	*rig.host.VisibleCols = out
+}
+
+func TestColsSnapshotStableAcrossDeleteNode(t *testing.T) {
+	rig := newSideRig(t, image.Pt(260, 900))
+	*rig.host.EnvsExpanded = false
+	root := rig.addCollection("Col")
+	rig.addRequest(root, "r1", "GET")
+	rig.addRequest(root, "r2", "GET")
+	folder := rig.addFolder(root, "F")
+	r3 := rig.addRequest(root, "r3", "GET")
+	rig.addRequest(root, "r4", "GET")
+	rig.addRequest(root, "r5", "GET")
+	rig.host.UpdateVisibleCols = rig.rebuildVisibleInPlace
+	rig.frames(2)
+
+	y := rig.scanY(80, func() bool { return folder.RowHovered })
+	if !folder.RowHovered {
+		t.Fatal("setup: the folder row was never hovered")
+	}
+	before := append([]*collections.CollectionNode(nil), *rig.host.VisibleCols...)
+
+	folder.MenuOpen = true
+	rig.click(&folder.DelBtn)
+	if got := len(*rig.host.VisibleCols); got != len(before)-1 {
+		t.Fatalf("setup: the empty folder must be deleted without a prompt, %d rows left of %d (pointer at y=%v)", got, len(before), y)
+	}
+	if r3.RowHovered {
+		t.Error("the frame that deletes a row was laid out from the rebuilt list: the row after the deleted one is treated as the row under the pointer before it has moved there")
+	}
+	rig.frame()
+	if !r3.RowHovered {
+		t.Error("one frame later the next row has moved under the pointer and must be hovered")
+	}
+}
+
+func TestSnapshotColsDoesNotShareVisibleColsArray(t *testing.T) {
+	host, cleanup := newTestHost()
+	defer cleanup()
+	a, b, c := mkNode("a", false), mkNode("b", false), mkNode("c", false)
+	*host.VisibleCols = []*collections.CollectionNode{a, b, c}
+	snap := snapshotCols(host)
+	rebuilt := append((*host.VisibleCols)[:0], a, c)
+	*host.VisibleCols = rebuilt
+	if len(snap) != 3 || snap[0] != a || snap[1] != b || snap[2] != c {
+		t.Fatalf("the frame snapshot must keep the list it was taken from after an in-place rebuild")
+	}
+	if got := snapshotCols(host); len(got) != 2 || got[1] != c {
+		t.Fatalf("the next frame must see the rebuilt list, got %d rows", len(got))
+	}
+}
+
+func TestDragReleasedWithinOneFrameStillDrops(t *testing.T) {
+	rig := newSideRig(t, image.Pt(260, 900))
+	*rig.host.EnvsExpanded = false
+	root := rig.addCollection("Col")
+	var reqs []*collections.CollectionNode
+	for i := 1; i <= 5; i++ {
+		reqs = append(reqs, rig.addRequest(root, "r"+strconv.Itoa(i), "GET"))
+	}
+	rig.frames(2)
+	y1 := rig.scanY(80, func() bool { return reqs[0].RowHovered })
+	y4 := rig.scanY(80, func() bool { return reqs[3].RowHovered })
+	if !(y4 > y1) {
+		t.Fatalf("setup: rows not found, y1=%v y4=%v", y1, y4)
+	}
+	rig.moveTo(80, y1+4)
+	rig.r.Queue(
+		pointer.Event{Kind: pointer.Press, Position: f32.Pt(80, y1+4), Source: pointer.Mouse, Buttons: pointer.ButtonPrimary},
+		pointer.Event{Kind: pointer.Move, Position: f32.Pt(80, y4+4), Source: pointer.Mouse, Buttons: pointer.ButtonPrimary},
+		pointer.Event{Kind: pointer.Release, Position: f32.Pt(80, y4+4), Source: pointer.Mouse},
+	)
+	rig.frames(3)
+	if *rig.host.DraggedNode != nil || *rig.host.DragNodeActive {
+		t.Fatal("the drag must be over after the release")
+	}
+	got := make([]string, 0, len(root.Children))
+	for _, c := range root.Children {
+		got = append(got, c.Name)
+	}
+	if strings.Join(got, " ") != "r2 r3 r1 r4 r5" {
+		t.Errorf("a press, drag and release delivered in one frame must still move the row above the one under the pointer, children %v", got)
 	}
 }

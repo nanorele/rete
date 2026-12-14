@@ -7,9 +7,9 @@ import (
 	"strconv"
 	"strings"
 
-	"rete/internal/har"
 	"rete/internal/ui/theme"
 	"rete/internal/ui/widgets"
+	"rete/pkg/har"
 
 	"github.com/nanorele/gio/font"
 	"github.com/nanorele/gio/gesture"

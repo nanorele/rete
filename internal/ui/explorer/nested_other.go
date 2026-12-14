@@ -5,13 +5,13 @@ package explorer
 import (
 	"image"
 
-	"rete/internal/browser"
+	"rete/internal/browser/embed"
 
 	"github.com/nanorele/gio/layout"
 )
 
 type nestedState struct{}
 
-func (s *Section) layoutNested(layout.Context, *browser.View, image.Point) bool { return false }
+func (s *Section) layoutNested(layout.Context, *embed.View, image.Point) bool { return false }
 
-func drawnView(*browser.View) bool { return false }
+func drawnView(*embed.View) bool { return false }

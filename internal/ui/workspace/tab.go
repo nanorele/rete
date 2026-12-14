@@ -17,15 +17,16 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"rete/internal/faker"
 	"rete/internal/model"
 	"rete/internal/ui/binview"
 	"rete/internal/ui/collections"
 	"rete/internal/ui/settings"
 	"rete/internal/ui/theme"
 	"rete/internal/ui/widgets"
-	"rete/internal/utils"
+	"rete/pkg/charset"
+	"rete/pkg/faker"
 	"rete/pkg/syntax"
+	"rete/pkg/textutil"
 
 	"github.com/nanorele/gio-x/explorer"
 	"github.com/nanorele/gio/app"
@@ -116,6 +117,8 @@ type previewResult struct {
 type appendChunk struct {
 	requestID uint64
 	text      string
+	loadMore  bool
+	consumed  int64
 }
 
 type RequestTab struct {
@@ -242,13 +245,14 @@ type RequestTab struct {
 	Cookies     []*HeaderItem
 	CookiesList widget.List
 
-	AuthType        int
-	AuthTypeBtn     widget.Clickable
-	AuthTypeOpen    bool
-	AuthTypeChoices [3]widget.Clickable
-	AuthToken       widget.Editor
-	AuthUser        widget.Editor
-	AuthPass        widget.Editor
+	AuthType         int
+	AuthExplicitNone bool
+	AuthTypeBtn      widget.Clickable
+	AuthTypeOpen     bool
+	AuthTypeChoices  [3]widget.Clickable
+	AuthToken        widget.Editor
+	AuthUser         widget.Editor
+	AuthPass         widget.Editor
 
 	RespCtxOpen       bool
 	RespCtxCopyBtn    widget.Clickable
@@ -278,6 +282,9 @@ type RequestTab struct {
 	visibleHeadersBuf []*HeaderItem
 
 	appendChan       chan appendChunk
+	copyChan         chan copyResult
+	copySeq          uint64
+	copyNote         string
 	window           *app.Window
 	pendingRespWidth int
 	pendingReqWidth  int
@@ -381,6 +388,7 @@ func NewRequestTab(title string) *RequestTab {
 		previewChan:      make(chan previewResult, 1),
 		FileSaveChan:     make(chan io.WriteCloser, 1),
 		appendChan:       make(chan appendChunk, 1024),
+		copyChan:         make(chan copyResult, 1),
 		SplitRatio:       splitRatio,
 		VStackRatio:      0.5,
 		HeadersAbsHeight: 0,
@@ -514,8 +522,6 @@ func (t *RequestTab) stackedSplitExtent(gtx layout.Context) float32 {
 	return float32(ext)
 }
 
-// TakeLayoutSaveRequest reports and clears a pending request to persist the
-// pane collapse/expand state changed by this frame's toggles.
 func (t *RequestTab) TakeLayoutSaveRequest() bool {
 	if t == nil || !t.layoutSaveNeeded {
 		return false
@@ -926,7 +932,7 @@ func (t *RequestTab) GetCleanTitle() string {
 	if t.cleanTitleSrc == t.Title && t.cleanTitle != "" {
 		return t.cleanTitle
 	}
-	s := utils.SanitizeText(t.Title)
+	s := textutil.SanitizeText(t.Title)
 	s = strings.ReplaceAll(s, "\n", " ")
 	if strings.TrimSpace(s) == "" {
 		s = "New request"
@@ -1014,10 +1020,7 @@ func (t *RequestTab) formPartsDirty(req *model.ParsedRequest) bool {
 		if p.Key.Text() == "" {
 			continue
 		}
-		parts = append(parts, model.ParsedFormPart{
-			Key: p.Key.Text(), Value: p.Value.Text(), Kind: p.Kind,
-			FilePath: p.FilePath, Disabled: p.Disabled,
-		})
+		parts = append(parts, p.Model())
 	}
 	if len(parts) != len(req.FormParts) {
 		return true
@@ -1036,7 +1039,7 @@ func (t *RequestTab) urlEncodedDirty(req *model.ParsedRequest) bool {
 		if p.Key.Text() == "" {
 			continue
 		}
-		parts = append(parts, model.ParsedKV{Key: p.Key.Text(), Value: p.Value.Text(), Disabled: p.Disabled})
+		parts = append(parts, p.Model())
 	}
 	if len(parts) != len(req.URLEncoded) {
 		return true
@@ -1060,15 +1063,15 @@ func (t *RequestTab) SaveToCollection() *collections.ParsedCollection {
 	req.Body = src.body
 	req.Name = t.Title
 	req.Headers = make(map[string]string, len(src.headers))
-	rawArr := make([]map[string]string, 0, len(src.headers))
+	rows := make([][2]string, 0, len(src.headers))
 	for _, h := range src.headers {
 		if h[0] == "" {
 			continue
 		}
 		req.Headers[h[0]] = h[1]
-		rawArr = append(rawArr, map[string]string{"key": h[0], "value": h[1]})
+		rows = append(rows, h)
 	}
-	if data, err := json.Marshal(rawArr); err == nil {
+	if data, err := json.Marshal(mergeHeaderRows(req.RawHeaders, rows)); err == nil {
 		req.RawHeaders = data
 	} else {
 		req.RawHeaders = nil
@@ -1098,6 +1101,97 @@ func (t *RequestTab) SaveToCollection() *collections.ParsedCollection {
 	}
 	t.IsDirty = false
 	return t.LinkedNode.Collection
+}
+
+type savedHeader struct {
+	fields   map[string]json.RawMessage
+	key      string
+	value    string
+	disabled bool
+	used     bool
+}
+
+func parseSavedHeaders(raw json.RawMessage) []savedHeader {
+	if len(raw) == 0 {
+		return nil
+	}
+	var arr []map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &arr); err != nil {
+		return nil
+	}
+	out := make([]savedHeader, 0, len(arr))
+	for _, fields := range arr {
+		if fields == nil {
+			continue
+		}
+		h := savedHeader{fields: fields}
+		_ = json.Unmarshal(fields["key"], &h.key)
+		_ = json.Unmarshal(fields["value"], &h.value)
+		_ = json.Unmarshal(fields["disabled"], &h.disabled)
+		h.key = strings.TrimSpace(textutil.SanitizeText(h.key))
+		h.value = strings.TrimSpace(textutil.SanitizeText(h.value))
+		out = append(out, h)
+	}
+	return out
+}
+
+func matchSavedHeader(old []savedHeader, key, value string) int {
+	byKey := -1
+	for i := range old {
+		h := &old[i]
+		if h.disabled || h.used || h.key != key {
+			continue
+		}
+		if h.value == value {
+			return i
+		}
+		if byKey < 0 {
+			byKey = i
+		}
+	}
+	return byKey
+}
+
+func mergeHeaderRows(raw json.RawMessage, rows [][2]string) []map[string]json.RawMessage {
+	old := parseSavedHeaders(raw)
+	out := make([]map[string]json.RawMessage, 0, len(rows)+len(old))
+	flushDisabled := func(from, to int, run bool) {
+		for i := from; i < to; i++ {
+			h := &old[i]
+			if !h.disabled {
+				if run {
+					return
+				}
+				continue
+			}
+			if !h.used {
+				h.used = true
+				out = append(out, h.fields)
+			}
+		}
+	}
+	flushDisabled(0, len(old), true)
+	for _, row := range rows {
+		fields := map[string]json.RawMessage{}
+		if i := matchSavedHeader(old, row[0], row[1]); i >= 0 {
+			old[i].used = true
+			flushDisabled(0, i, false)
+			for k, v := range old[i].fields {
+				fields[k] = v
+			}
+			if old[i].value != row[1] {
+				fields["value"], _ = json.Marshal(row[1])
+			}
+			out = append(out, fields)
+			flushDisabled(i+1, len(old), true)
+			continue
+		}
+		fields["key"], _ = json.Marshal(row[0])
+		fields["value"], _ = json.Marshal(row[1])
+		out = append(out, fields)
+	}
+	flushDisabled(0, len(old), false)
+	return out
 }
 
 func processTemplate(input string, env map[string]string) string {
@@ -1161,10 +1255,10 @@ func (t *RequestTab) persistedFields() requestFields {
 		}
 	}
 	for _, p := range t.FormParts {
-		f.formParts = append(f.formParts, model.ParsedFormPart{Key: p.Key.Text(), Value: p.Value.Text(), Kind: p.Kind, FilePath: p.FilePath, Disabled: p.Disabled})
+		f.formParts = append(f.formParts, p.Model())
 	}
 	for _, p := range t.URLEncoded {
-		f.urlEncoded = append(f.urlEncoded, model.ParsedKV{Key: p.Key.Text(), Value: p.Value.Text(), Disabled: p.Disabled})
+		f.urlEncoded = append(f.urlEncoded, p.Model())
 	}
 	return f
 }
@@ -1227,11 +1321,11 @@ func (t *RequestTab) baseDirty(req *model.ParsedRequest) bool {
 }
 
 func normHeaderRow(k, v string) ([2]string, bool) {
-	k = strings.TrimSpace(utils.SanitizeText(k))
+	k = strings.TrimSpace(textutil.SanitizeText(k))
 	if k == "" {
 		return [2]string{}, false
 	}
-	return [2]string{k, strings.TrimSpace(utils.SanitizeText(v))}, true
+	return [2]string{k, strings.TrimSpace(textutil.SanitizeText(v))}, true
 }
 
 func headerRowsDiffer(rows [][2]string, req *model.ParsedRequest) bool {
@@ -1367,7 +1461,7 @@ func (t *RequestTab) UpdateSystemHeaders() {
 		}
 	}
 
-	ua := settings.UserAgent
+	ua := settings.Request().UserAgent
 	if ua == "" {
 		ua = model.DefaultSettings().UserAgent
 	}
@@ -1748,36 +1842,130 @@ func (t *RequestTab) handleURLWordDelete(gtx layout.Context) {
 	}
 }
 
+const respCopyMaxBytes = 64 << 20
+
+type copyResult struct {
+	seq  uint64
+	data []byte
+	err  error
+}
+
+func (t *RequestTab) statusLine() string {
+	if t.copyNote == "" {
+		return t.Status
+	}
+	return t.Status + "  " + t.copyNote
+}
+
+func (t *RequestTab) resetCopy() {
+	t.copySeq++
+	t.copyNote = ""
+}
+
+func writeClipboardText(gtx layout.Context, data []byte) {
+	gtx.Execute(clipboard.WriteCmd{
+		Type: "application/text",
+		Data: io.NopCloser(bytes.NewReader(data)),
+	})
+}
+
+func (t *RequestTab) copyResponse(gtx layout.Context) {
+	t.resetCopy()
+	var size int64
+	if t.respFile != "" && !t.respBinary {
+		if fi, err := os.Stat(t.respFile); err == nil {
+			size = fi.Size()
+		}
+	}
+	if size == 0 {
+		writeClipboardText(gtx, t.RespEditor.Bytes())
+		return
+	}
+	if size > respCopyMaxBytes {
+		t.copyNote = "Too large to copy (" + formatSize(size) + "): use Save to file"
+		return
+	}
+	t.copyNote = "Copying…"
+	seq := t.copySeq
+	respFile := t.respFile
+	contentType := t.respContentType
+	isJSON := t.respIsJSON
+	win := t.window
+	go func() {
+		res := copyResult{seq: seq}
+		data, err := os.ReadFile(respFile)
+		if err != nil {
+			res.err = err
+		} else {
+			decoded := charset.DecodeBody(data, contentType)
+			if isJSON {
+				res.data = []byte(formatJSON(decoded, &JSONFormatterState{}))
+			} else {
+				res.data = decoded
+			}
+		}
+		select {
+		case <-t.copyChan:
+		default:
+		}
+		select {
+		case t.copyChan <- res:
+		default:
+		}
+		if win != nil {
+			win.Invalidate()
+		}
+	}()
+}
+
+func (t *RequestTab) pumpCopyChan(gtx layout.Context) {
+	select {
+	case res := <-t.copyChan:
+		if res.seq != t.copySeq {
+			return
+		}
+		if res.err != nil {
+			t.copyNote = "Copy failed: " + res.err.Error()
+			return
+		}
+		t.copyNote = ""
+		writeClipboardText(gtx, res.data)
+	default:
+	}
+}
+
+func (t *RequestTab) pumpAppendChan() {
+	curID := t.requestID.Load()
+	var buf strings.Builder
+	for {
+		select {
+		case chunk := <-t.appendChan:
+			if chunk.requestID != curID {
+				continue
+			}
+			buf.WriteString(chunk.text)
+			if chunk.loadMore {
+				t.previewLoaded.Add(chunk.consumed)
+				t.previewLoading.Store(false)
+			}
+			continue
+		default:
+		}
+		break
+	}
+	if appended := buf.String(); appended != "" {
+		t.RespEditor.Append(appended)
+		t.invalidateSearchCache()
+	}
+}
+
 func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Window, exp *explorer.Explorer, activeEnv map[string]string, isAppDragging bool, onSave func(), onCollectionDirty func(*collections.ParsedCollection)) layout.Dimensions {
 	t.window = win
 	visibleTab.Store(t)
 	t.pumpFocus(gtx)
 	t.kvRowExtraDp = kvRowExtraDp(gtx, th)
 
-	select {
-	case chunk := <-t.appendChan:
-		curID := t.requestID.Load()
-		var buf strings.Builder
-		if chunk.requestID == curID {
-			buf.WriteString(chunk.text)
-		}
-	drainLoop:
-		for {
-			select {
-			case more := <-t.appendChan:
-				if more.requestID == curID {
-					buf.WriteString(more.text)
-				}
-			default:
-				break drainLoop
-			}
-		}
-		if appended := buf.String(); appended != "" {
-			t.RespEditor.Append(appended)
-			t.invalidateSearchCache()
-		}
-	default:
-	}
+	t.pumpAppendChan()
 
 	t.handleURLWordJump(gtx)
 	t.handleURLWordDelete(gtx)
@@ -1824,9 +2012,7 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 			t.respIsJSON = res.isJSON
 			t.respBinary = res.binary
 			t.respContentType = res.contentType
-			if res.filename != "" {
-				t.SuggestedFile = res.filename
-			}
+			t.SuggestedFile = res.filename
 			t.LastTimings = res.timings
 			t.isRequesting = false
 			if t.cancelFn != nil {
@@ -1842,14 +2028,16 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 				t.RespEditor.SetText("")
 			}
 			th.Shaper.ResetLayoutCache()
+		} else {
+			t.discardResponseFile(res.respFile)
 		}
 	default:
 	}
 
 	select {
 	case pr := <-t.previewChan:
-		t.previewLoading.Store(false)
 		if pr.requestID == t.requestID.Load() {
+			t.previewLoading.Store(false)
 			t.previewLoaded.Store(pr.previewLoaded)
 			t.respIsJSON = pr.isJSON
 			t.respBinary = pr.binary
@@ -2032,38 +2220,9 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 		})
 	}
 
+	t.pumpCopyChan(gtx)
 	if t.CopyBtn.Clicked(gtx) {
-		var reader io.ReadCloser
-		if t.respFile != "" {
-			if fi, err := os.Stat(t.respFile); err == nil && fi.Size() > 0 {
-				if t.respIsJSON {
-					pr, pw := io.Pipe()
-					respFile := t.respFile
-					contentType := t.respContentType
-					go func() {
-						data, rerr := os.ReadFile(respFile)
-						if rerr != nil {
-							_ = pw.CloseWithError(rerr)
-							return
-						}
-						decoded := utils.DecodeBody(data, contentType)
-						formatted := formatJSON(decoded, &JSONFormatterState{})
-						_, _ = io.WriteString(pw, formatted)
-						_ = pw.Close()
-					}()
-					reader = pr
-				} else if f, ferr := os.Open(t.respFile); ferr == nil {
-					reader = f
-				}
-			}
-		}
-		if reader == nil {
-			reader = io.NopCloser(bytes.NewReader(t.RespEditor.Bytes()))
-		}
-		gtx.Execute(clipboard.WriteCmd{
-			Type: "application/text",
-			Data: reader,
-		})
+		t.copyResponse(gtx)
 	}
 
 	for t.ErrDetailsBtn.Clicked(gtx) {
@@ -3203,7 +3362,7 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 													gtx.Constraints.Min.Y = 0
 													status := func(gtx layout.Context) layout.Dimensions {
 														return layout.Inset{Left: unit.Dp(9)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-															statusText := t.Status
+															statusText := t.statusLine()
 															if t.RunOpen {
 																statusText = t.runnerStatusText()
 															} else if t.isRequesting {
@@ -3458,8 +3617,6 @@ func (t *RequestTab) layoutLoadMore(gtx layout.Context, th *material.Theme) layo
 	})
 }
 
-// layoutErrorDetails spells out the error the status line can only show one
-// truncated line of.
 func (t *RequestTab) layoutErrorDetails(gtx layout.Context, th *material.Theme) layout.Dimensions {
 	if !t.ErrDetailsOpen || t.RunOpen || !isErrorStatus(t.Status) {
 		return layout.Dimensions{}

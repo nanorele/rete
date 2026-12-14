@@ -51,11 +51,6 @@ func sidebarBarWidth(gtx layout.Context, th *material.Theme, list *widget.List) 
 	return gtx.Dp(material.Scrollbar(th, &list.Scrollbar).Width())
 }
 
-// layoutSidebarScrollbar draws a widget.List's scrollbar as a self-contained
-// top overlay, independent of any sticky-header band rendered beneath it: the
-// thumb stays fully visible above sticky rows, its geometry is derived only
-// from the list position (never the band), and it owns its own drag and cursor
-// so dragging it neither grabs sticky nodes nor shows the text I-beam.
 func layoutSidebarScrollbar(gtx layout.Context, host *Host, list *widget.List, length, majorAxisSize int, fade float32, wheel *gesture.Scroll) {
 	if list == nil || length <= 0 || majorAxisSize <= 0 {
 		return

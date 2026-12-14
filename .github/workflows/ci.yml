@@ -106,10 +106,12 @@ jobs:
         LIBGL_ALWAYS_SOFTWARE: '1'
         GALLIUM_DRIVER: llvmpipe
         EGL_PLATFORM: surfaceless
-      run: go test -tags screenshots ./internal/ui/apptest -run TestScreenshots -count=1 -v
+        RETE_SCREENSHOTS: '1'
+        RETE_SHOT_DIR: ${{ github.workspace }}/internal/ui/testdata
+      run: go test ./internal/ui -run TestScreenshots -count=1 -v
 
     - name: Verify layout (contours + non-blank)
-      run: python tools/uitest/verify.py --golden internal/ui/apptest/testdata/screenshots/golden-linux
+      run: python tools/uitest/verify.py --golden internal/ui/testdata/screenshots/golden-linux
 
     - name: Upload screenshots & report
       if: always()
@@ -117,9 +119,9 @@ jobs:
       with:
         name: ui-screenshots
         path: |
-          internal/ui/apptest/testdata/screenshots/*.png
-          internal/ui/apptest/testdata/screenshots/*.layout.json
-          internal/ui/apptest/testdata/screenshots/report.html
-          internal/ui/apptest/testdata/screenshots/annotated
-          internal/ui/apptest/testdata/screenshots/diff
+          internal/ui/testdata/screenshots/*.png
+          internal/ui/testdata/screenshots/*.layout.json
+          internal/ui/testdata/screenshots/report.html
+          internal/ui/testdata/screenshots/annotated
+          internal/ui/testdata/screenshots/diff
         if-no-files-found: error

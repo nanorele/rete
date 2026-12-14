@@ -7,16 +7,19 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
-	"fmt"
 	"math/big"
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"rete/pkg/errs"
 )
 
 const (
@@ -61,8 +64,13 @@ func ReteTrustPool() *x509.CertPool {
 	return systemPool
 }
 
+const (
+	legacyCAName = "tracto-ca"
+	caFileName   = "rete-ca"
+)
+
 func MigrateLegacyCA(dir string) {
-	const legacy, current = "tracto-ca", "rete-ca"
+	legacy, current := legacyCAName, caFileName
 	if _, err := os.Stat(filepath.Join(dir, current+".crt")); err == nil {
 		return
 	}
@@ -96,7 +104,7 @@ func LoadCA(dir string) (*CA, error) {
 	}
 	cert, err := x509.ParseCertificate(certBlock.Bytes)
 	if err != nil {
-		return nil, fmt.Errorf("ca: parse cert: %w", err)
+		return nil, errs.Wrap("ca: parse cert", err)
 	}
 
 	keyBlock, _ := pem.Decode(keyPEM)
@@ -110,17 +118,17 @@ func LoadCA(dir string) (*CA, error) {
 	case "PRIVATE KEY":
 		k, e := x509.ParsePKCS8PrivateKey(keyBlock.Bytes)
 		if e != nil {
-			return nil, fmt.Errorf("ca: parse pkcs8: %w", e)
+			return nil, errs.Wrap("ca: parse pkcs8", e)
 		}
 		var ok bool
 		if key, ok = k.(*rsa.PrivateKey); !ok {
 			return nil, errors.New("ca: not an RSA key")
 		}
 	default:
-		return nil, fmt.Errorf("ca: unsupported key block %q", keyBlock.Type)
+		return nil, errors.New("ca: unsupported key block " + strconv.Quote(keyBlock.Type))
 	}
 	if err != nil {
-		return nil, fmt.Errorf("ca: parse key: %w", err)
+		return nil, errs.Wrap("ca: parse key", err)
 	}
 
 	return &CA{
@@ -135,15 +143,15 @@ func LoadCA(dir string) (*CA, error) {
 func GenerateCA() (*CA, error) {
 	key, err := rsa.GenerateKey(rand.Reader, 3072)
 	if err != nil {
-		return nil, fmt.Errorf("ca: rsa keygen: %w", err)
+		return nil, errs.Wrap("ca: rsa keygen", err)
 	}
 	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
 	if err != nil {
-		return nil, fmt.Errorf("ca: serial: %w", err)
+		return nil, errs.Wrap("ca: serial", err)
 	}
 	pubBytes, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
 	if err != nil {
-		return nil, fmt.Errorf("ca: marshal public: %w", err)
+		return nil, errs.Wrap("ca: marshal public", err)
 	}
 	skid := sha1.Sum(pubBytes)
 
@@ -166,11 +174,11 @@ func GenerateCA() (*CA, error) {
 
 	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
 	if err != nil {
-		return nil, fmt.Errorf("ca: self-sign: %w", err)
+		return nil, errs.Wrap("ca: self-sign", err)
 	}
 	cert, err := x509.ParseCertificate(der)
 	if err != nil {
-		return nil, fmt.Errorf("ca: re-parse: %w", err)
+		return nil, errs.Wrap("ca: re-parse", err)
 	}
 	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
@@ -204,7 +212,7 @@ func (ca *CA) Fingerprint() string {
 	h := sha1.Sum(ca.Cert.Raw)
 	parts := make([]string, len(h))
 	for i, b := range h {
-		parts[i] = fmt.Sprintf("%02X", b)
+		parts[i] = strings.ToUpper(hex.EncodeToString([]byte{b}))
 	}
 	return strings.Join(parts, ":")
 }
@@ -243,15 +251,15 @@ func (ca *CA) LeafFor(host string) (*tls.Certificate, error) {
 func (ca *CA) mintLeaf(host string) (*tls.Certificate, error) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
-		return nil, fmt.Errorf("ca: leaf keygen: %w", err)
+		return nil, errs.Wrap("ca: leaf keygen", err)
 	}
 	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
 	if err != nil {
-		return nil, fmt.Errorf("ca: leaf serial: %w", err)
+		return nil, errs.Wrap("ca: leaf serial", err)
 	}
 	pubBytes, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
 	if err != nil {
-		return nil, fmt.Errorf("ca: marshal leaf pub: %w", err)
+		return nil, errs.Wrap("ca: marshal leaf pub", err)
 	}
 	skid := sha1.Sum(pubBytes)
 
@@ -279,7 +287,7 @@ func (ca *CA) mintLeaf(host string) (*tls.Certificate, error) {
 
 	der, err := x509.CreateCertificate(rand.Reader, tpl, ca.Cert, &key.PublicKey, ca.Key)
 	if err != nil {
-		return nil, fmt.Errorf("ca: sign leaf: %w", err)
+		return nil, errs.Wrap("ca: sign leaf", err)
 	}
 	return &tls.Certificate{
 		Certificate: [][]byte{der, ca.Cert.Raw},

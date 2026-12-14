@@ -2,7 +2,6 @@ package netlimit
 
 import (
 	"encoding/json"
-	"fmt"
 	"net"
 	"os"
 	"strconv"
@@ -11,9 +10,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	netlim "rete/internal/netlimit"
 	"rete/internal/persist"
 	"rete/internal/ui/widgets"
+	"rete/pkg/elevate"
+	netlim "rete/pkg/netlimit"
 
 	"github.com/nanorele/gio/app"
 	"github.com/nanorele/gio/layout"
@@ -76,6 +76,9 @@ type Section struct {
 
 	tickArmed atomic.Bool
 	tickWin   atomic.Pointer[app.Window]
+
+	busy      atomic.Bool
+	listProcs func() ([]netlim.ProcInfo, error)
 
 	mu           sync.Mutex
 	procs        []netlim.ProcInfo
@@ -296,22 +299,41 @@ func (s *Section) Status() (active, paused bool) {
 	return state == netlim.StateActive, state == netlim.StatePaused
 }
 
-func (s *Section) ToggleLimit(invalidate func()) {
+func (s *Section) runOp(invalidate func(), op func() error) bool {
+	if !s.busy.CompareAndSwap(false, true) {
+		return false
+	}
 	go func() {
-		if s.mgr.State() == netlim.StatePaused {
-			s.setErr(s.mgr.Resume())
-		} else {
-			s.setErr(s.mgr.Pause())
+		err := op()
+		s.setErr(err)
+		s.busy.Store(false)
+		if invalidate != nil {
+			invalidate()
 		}
-		invalidate()
 	}()
+	return true
+}
+
+func (s *Section) ToggleLimit(invalidate func()) {
+	s.runOp(invalidate, func() error {
+		if s.mgr.State() == netlim.StatePaused {
+			return s.mgr.Resume()
+		}
+		return s.mgr.Pause()
+	})
 }
 
 func (s *Section) CancelLimit(invalidate func()) {
-	go func() {
-		s.setErr(s.mgr.Cancel())
-		invalidate()
-	}()
+	s.runOp(invalidate, s.mgr.Cancel)
+}
+
+func (s *Section) surfaceFault() {
+	if s.mgr == nil {
+		return
+	}
+	if err := s.mgr.TakeFault(); err != nil {
+		s.setErr(err)
+	}
 }
 
 func (s *Section) setErr(err error) {
@@ -364,9 +386,7 @@ func (s *Section) buildSpec() netlim.LimitSpec {
 		TotalBps: parse(&s.totalEd, &s.totalUnit),
 	}
 	if s.scope == netlim.ScopeApp && s.hasApp {
-		if s.selApp.PID == 0 {
-			s.selApp.PID = s.resolveAppPID()
-		}
+		s.selApp.PID = s.resolveAppPID()
 		spec.AppPID = s.selApp.PID
 		spec.AppName = s.selApp.Name
 		spec.AppPath = s.selApp.Exe
@@ -375,23 +395,18 @@ func (s *Section) buildSpec() netlim.LimitSpec {
 }
 
 func (s *Section) resolveAppPID() int32 {
-	if s.mgr == nil {
-		return 0
+	list := s.listProcs
+	if list == nil {
+		if s.mgr == nil {
+			return 0
+		}
+		list = s.mgr.ListProcs
 	}
-	procs, err := s.mgr.ListProcs()
+	procs, err := list()
 	if err != nil {
 		return 0
 	}
-	var byName int32
-	for _, p := range procs {
-		if s.selApp.Exe != "" && p.Exe == s.selApp.Exe {
-			return p.PID
-		}
-		if byName == 0 && p.Name == s.selApp.Name {
-			byName = p.PID
-		}
-	}
-	return byName
+	return netlim.MatchProc(procs, s.selApp)
 }
 
 func (s *Section) loadProcs() {
@@ -423,7 +438,7 @@ func (s *Section) buildDiagnostics() []diagLine {
 	}
 
 	if caps.NeedsElevation {
-		if netlim.IsElevated() {
+		if elevate.IsElevated() {
 			out = append(out, diagLine{"Privileges", "elevated", 1})
 		} else {
 			out = append(out, diagLine{"Privileges", "not elevated", -1})
@@ -439,7 +454,7 @@ func (s *Section) buildDiagnostics() []diagLine {
 	for _, t := range []string{"1.1.1.1:443", "8.8.8.8:53"} {
 		r := netlim.TCPPing(t, 3*time.Second)
 		if r.OK {
-			out = append(out, diagLine{"Ping " + t, fmt.Sprintf("%d ms", r.Latency.Milliseconds()), 1})
+			out = append(out, diagLine{"Ping " + t, strconv.FormatInt(r.Latency.Milliseconds(), 10) + " ms", 1})
 		} else {
 			out = append(out, diagLine{"Ping " + t, "no response", -1})
 		}

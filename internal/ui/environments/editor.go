@@ -9,6 +9,7 @@ import (
 	"rete/internal/persist"
 	"rete/internal/ui/theme"
 	"rete/internal/ui/widgets"
+	"rete/pkg/debuglog"
 
 	"github.com/nanorele/gio/app"
 	"github.com/nanorele/gio/io/key"
@@ -55,17 +56,15 @@ func (env *EnvironmentUI) editedVars() []model.EnvVar {
 			continue
 		}
 		vars = append(vars, model.EnvVar{
-			Key:   k,
-			Value: r.ValEditor.Text(),
+			Key:      k,
+			Value:    r.ValEditor.Text(),
+			Type:     r.Type,
+			Disabled: r.Disabled,
 		})
 	}
 	return vars
 }
 
-// editorRevs appends the revision of every editor backing this environment.
-// EditorDirty runs on every frame and otherwise reads each row back with
-// Editor.Text, which allocates a copy per field — thousands of allocations per
-// frame on a large environment.
 func (env *EnvironmentUI) editorRevs(dst []uint64) []uint64 {
 	dst = append(dst, env.NameEditor.Revision(), env.ColorEditor.Revision())
 	for _, r := range env.Rows {
@@ -90,8 +89,6 @@ func (env *EnvironmentUI) editorsUnchanged() bool {
 	return true
 }
 
-// InvalidateDirty forces the next EditorDirty to recompare, for when the
-// underlying environment changes without the editors changing.
 func (env *EnvironmentUI) InvalidateDirty() {
 	if env != nil {
 		env.dirtyValid = false
@@ -101,6 +98,9 @@ func (env *EnvironmentUI) InvalidateDirty() {
 func (env *EnvironmentUI) EditorDirty() bool {
 	if env == nil || env.Data == nil {
 		return false
+	}
+	if env.saveErr != nil {
+		return true
 	}
 	if env.dirtyValid && env.editorsUnchanged() {
 		return env.dirtyCached
@@ -131,9 +131,9 @@ func (env *EnvironmentUI) computeDirty() bool {
 	return false
 }
 
-func (env *EnvironmentUI) Commit(onDirty func()) {
+func (env *EnvironmentUI) Commit(onDirty func()) error {
 	if env == nil || env.Data == nil {
-		return
+		return nil
 	}
 	if name := strings.TrimSpace(env.NameEditor.Text()); name != "" {
 		env.Data.Name = name
@@ -143,10 +143,36 @@ func (env *EnvironmentUI) Commit(onDirty func()) {
 	env.Data.HighlightColor = env.editedColor()
 	env.Data.Vars = env.editedVars()
 	env.dirtyValid = false
-	_ = persist.SaveEnvironment(env.Data)
+	err := env.Save()
 	if onDirty != nil {
 		onDirty()
 	}
+	return err
+}
+
+func (env *EnvironmentUI) Save() error {
+	if env == nil || env.Data == nil {
+		return nil
+	}
+	env.saveErr = persist.SaveEnvironment(env.Data)
+	if env.saveErr != nil {
+		debuglog.Print("save environment ", env.Data.ID, ": ", env.saveErr.Error())
+	}
+	return env.saveErr
+}
+
+func (env *EnvironmentUI) SaveErr() error {
+	if env == nil {
+		return nil
+	}
+	return env.saveErr
+}
+
+func (env *EnvironmentUI) RetrySave() error {
+	if env == nil || env.saveErr == nil {
+		return nil
+	}
+	return env.Save()
 }
 
 func (env *EnvironmentUI) rowLive(i int) bool {
@@ -172,10 +198,6 @@ func (env *EnvironmentUI) LayoutEditor(gtx layout.Context, host *EditorHost) lay
 		return layout.Dimensions{}
 	}
 
-	// Drain the editors before any click handler runs: Commit and EditorDirty
-	// read Text(), which only reflects this frame's keystrokes once Update has
-	// processed them. Handling Save first would compare stale text and drop the
-	// edit when a keystroke and the click land in the same frame.
 	drainFieldEvents(gtx, &env.NameEditor)
 	drainFieldEvents(gtx, &env.ColorEditor)
 	for i, r := range env.Rows {
@@ -186,14 +208,16 @@ func (env *EnvironmentUI) LayoutEditor(gtx layout.Context, host *EditorHost) lay
 	}
 
 	if env.BackBtn.Clicked(gtx) {
-		env.Commit(host.OnDirty)
-		if host.OnClose != nil {
-			host.OnClose()
-		}
+		err := env.Commit(host.OnDirty)
 		if host.Window != nil {
 			host.Window.Invalidate()
 		}
-		return layout.Dimensions{}
+		if err == nil {
+			if host.OnClose != nil {
+				host.OnClose()
+			}
+			return layout.Dimensions{}
+		}
 	}
 	for env.AddBtn.Clicked(gtx) {
 		r := &EnvVarRow{}
@@ -204,7 +228,6 @@ func (env *EnvironmentUI) LayoutEditor(gtx layout.Context, host *EditorHost) lay
 	}
 	for env.ColorReset.Clicked(gtx) {
 		env.ColorEditor.SetText("")
-		env.Data.HighlightColor = ""
 		if host.Window != nil {
 			host.Window.Invalidate()
 		}
@@ -219,7 +242,7 @@ func (env *EnvironmentUI) LayoutEditor(gtx layout.Context, host *EditorHost) lay
 	}
 	for env.SaveBtn.Clicked(gtx) {
 		if env.EditorDirty() {
-			env.Commit(host.OnDirty)
+			_ = env.Commit(host.OnDirty)
 		}
 		if host.Window != nil {
 			host.Window.Invalidate()
@@ -327,8 +350,12 @@ func (env *EnvironmentUI) LayoutEditor(gtx layout.Context, host *EditorHost) lay
 							if dirty {
 								bg = theme.BtnPrimary
 								fg = theme.BtnPrimaryFg
+								if env.saveErr != nil {
+									bg = theme.Danger
+									fg = theme.DangerFg
+								}
 								if env.SaveBtn.Hovered() {
-									bg = theme.Shade(theme.BtnPrimary, 0.12)
+									bg = theme.Shade(bg, 0.12)
 									fg = theme.Legible(fg, theme.TextContrast, theme.Composite(bg, theme.Bg))
 								}
 								pointer.CursorPointer.Add(gtx.Ops)

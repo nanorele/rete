@@ -1,9 +1,9 @@
-//go:build !windows && !linux
+//go:build !linux
 
 package mitm
 
-import "os"
+import "rete/pkg/elevate"
 
 func IsAdmin() bool {
-	return os.Geteuid() == 0
+	return elevate.IsElevated()
 }

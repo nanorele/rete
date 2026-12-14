@@ -4,51 +4,51 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"rete/internal/har"
+	"rete/internal/browser/embed"
+	"rete/internal/browser/netlog"
+	"rete/internal/browser/prefs"
+	"rete/internal/browser/rpc"
+	"rete/internal/persist"
+	"rete/pkg/errs"
+	"rete/pkg/har"
+	"rete/pkg/urlbar"
 )
 
 const firefoxPortFile = "WebDriverBiDiServer.json"
 
-// firefoxDriver drives Firefox over WebDriver BiDi. Firefox has no chromeless
-// window mode, so the profile carries a userChrome.css that collapses the
-// toolbars and leaves only the page. Pages are tabs of the one window, and
-// the profile is set up so that links and popups open tabs as well.
 type firefoxDriver struct {
 	s   *Session
-	rpc *rpcConn
-	rec *recorder
+	rpc *rpc.Conn
+	rec *netlog.Recorder
 	sem chan struct{}
 
 	mu        sync.Mutex
 	spare     []*Page
-	creating  bool
+	creating  int
+	held      []bidiContext
 	window    string
 	collector string
 	bodies    bool
-	// system is the browsing context of the browser's own window.
-	system string
+	system    string
 }
 
 func newFirefoxDriver(s *Session) *firefoxDriver {
 	return &firefoxDriver{
 		s:   s,
-		rec: newRecorder(s.log),
+		rec: netlog.NewRecorder(s.log),
 		sem: make(chan struct{}, bodyFetchers),
 	}
 }
 
-// firefoxEnv is what Firefox is started with besides its arguments. System
-// access lets the session reach the browser's own settings, which is how the
-// colour scheme of pages is changed while it runs.
 var firefoxEnv = []string{"MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1"}
 
 const firefoxUserChrome = `/* Written by Rete: the page is hosted inside the Explorer tab, which
@@ -58,84 +58,89 @@ const firefoxUserChrome = `/* Written by Rete: the page is hosted inside the Exp
 #sidebar-box, #sidebar-splitter, #sidebar-main { display: none !important; }
 `
 
+const firefoxPlainChrome = `#navigator-toolbox:not(:has(.tabbrowser-tab ~ .tabbrowser-tab)) #TabsToolbar { visibility: collapse !important; }
+`
+
 func (d *firefoxDriver) prepare() ([]string, error) {
-	dir := d.s.dir
-	_ = os.Remove(filepath.Join(dir, firefoxPortFile))
-	if err := os.MkdirAll(filepath.Join(dir, "chrome"), privateDir); err != nil {
+	if err := writeFirefoxProfile(d.s, false); err != nil {
 		return nil, err
 	}
+	return []string{"-profile", d.s.dir, "-no-remote", "-new-instance", "--remote-debugging-port", "0", urlbar.Blank}, nil
+}
+
+func writeFirefoxProfile(s *Session, plain bool) error {
+	dir := s.dir
+	_ = os.Remove(filepath.Join(dir, firefoxPortFile))
+	if err := os.MkdirAll(filepath.Join(dir, "chrome"), persist.PrivateDir); err != nil {
+		return err
+	}
 	userChrome := filepath.Join(dir, "chrome", "userChrome.css")
-	if EmbedSupported || d.s.view != nil {
-		if err := os.WriteFile(userChrome, []byte(firefoxUserChrome), privateFile); err != nil {
-			return nil, err
+	if embed.Supported || s.view != nil {
+		css := firefoxUserChrome
+		if plain {
+			css = firefoxPlainChrome
+			if tabStripMirrored {
+				css = ""
+			}
+		}
+		if err := os.WriteFile(userChrome, []byte(css), persist.PrivateFile); err != nil {
+			return err
 		}
 	} else {
 		_ = os.Remove(userChrome)
 	}
-	port := d.s.fwd.Port()
-	type pref = struct {
-		name  string
-		value any
+	port := s.fwd.Port()
+	list := []prefs.FirefoxPref{
+		{Name: "toolkit.legacyUserProfileCustomizations.stylesheets", Value: true},
+		{Name: "browser.shell.checkDefaultBrowser", Value: false},
+		{Name: "browser.aboutwelcome.enabled", Value: false},
+		{Name: "browser.startup.homepage_override.mstone", Value: "ignore"},
+		{Name: "browser.startup.page", Value: 0},
+		{Name: "browser.startup.homepage", Value: urlbar.Blank},
+		{Name: "browser.newtabpage.enabled", Value: false},
+		{Name: "browser.tabs.inTitlebar", Value: titlebarPref(s.view)},
+		{Name: "browser.tabs.warnOnClose", Value: false},
+		{Name: "browser.warnOnQuit", Value: false},
+		{Name: "browser.sessionstore.resume_from_crash", Value: false},
+		{Name: "browser.link.open_newwindow", Value: 3},
+		{Name: "browser.link.open_newwindow.restriction", Value: 0},
+		{Name: "datareporting.policy.dataSubmissionEnabled", Value: false},
+		{Name: "datareporting.policy.dataSubmissionPolicyBypassNotification", Value: true},
+		{Name: "toolkit.telemetry.reportingpolicy.firstRun", Value: false},
+		{Name: "remote.prefs.recommended", Value: false},
+		{Name: "network.proxy.type", Value: 1},
+		{Name: "network.proxy.http", Value: "127.0.0.1"},
+		{Name: "network.proxy.http_port", Value: port},
+		{Name: "network.proxy.ssl", Value: "127.0.0.1"},
+		{Name: "network.proxy.ssl_port", Value: port},
+		{Name: "network.proxy.share_proxy_settings", Value: true},
+		{Name: "network.proxy.no_proxies_on", Value: ""},
+		{Name: "signon.management.page.breach-alerts.enabled", Value: false},
+		{Name: "layout.css.prefers-color-scheme.content-override", Value: firefoxScheme(s.scheme())},
+		{Name: "extensions.autoDisableScopes", Value: 0},
+		{Name: "extensions.startupScanScopes", Value: 1},
+		{Name: "extensions.webextensions.background-delayed-startup", Value: false},
+		{Name: "toolkit.startup.max_resumed_crashes", Value: -1},
+		{Name: "toolkit.startup.recent_crashes", Value: 0},
 	}
-	prefs := []pref{
-		{"toolkit.legacyUserProfileCustomizations.stylesheets", true},
-		{"browser.shell.checkDefaultBrowser", false},
-		{"browser.aboutwelcome.enabled", false},
-		{"browser.startup.homepage_override.mstone", "ignore"},
-		{"browser.startup.page", 0},
-		{"browser.startup.homepage", BlankURL},
-		{"browser.newtabpage.enabled", false},
-		{"browser.tabs.inTitlebar", titlebarPref(d.s.view)},
-		{"browser.tabs.warnOnClose", false},
-		{"browser.warnOnQuit", false},
-		{"browser.sessionstore.resume_from_crash", false},
-		{"browser.link.open_newwindow", 3},
-		{"browser.link.open_newwindow.restriction", 0},
-		{"datareporting.policy.dataSubmissionEnabled", false},
-		{"datareporting.policy.dataSubmissionPolicyBypassNotification", true},
-		{"toolkit.telemetry.reportingpolicy.firstRun", false},
-		{"remote.prefs.recommended", false},
-		{"network.proxy.type", 1},
-		{"network.proxy.http", "127.0.0.1"},
-		{"network.proxy.http_port", port},
-		{"network.proxy.ssl", "127.0.0.1"},
-		{"network.proxy.ssl_port", port},
-		{"network.proxy.share_proxy_settings", true},
-		{"network.proxy.no_proxies_on", ""},
-		{"signon.management.page.breach-alerts.enabled", false},
-		{"layout.css.prefers-color-scheme.content-override", firefoxScheme(d.s.scheme())},
-		// Extensions placed in the profile by the application are enabled
-		// without asking: nobody else writes there.
-		{"extensions.autoDisableScopes", 0},
-		{"extensions.startupScanScopes", 1},
-		// Extensions start with the browser instead of after its window was
-		// first drawn: a content blocker is there for the first request,
-		// and a window that is hosted may not be drawn for a while.
-		{"extensions.webextensions.background-delayed-startup", false},
-		// Firefox counts the runs that ended before it considered itself
-		// started, and after a few restarts itself in Troubleshoot Mode:
-		// the process that was launched exits and another one takes over,
-		// which cannot be hosted. Short runs are ordinary here (a setting
-		// changed twice, the application closed right after it opened), so
-		// the count is cleared and the reaction to it switched off.
-		{"toolkit.startup.max_resumed_crashes", -1},
-		{"toolkit.startup.recent_crashes", 0},
+	for name, value := range prefs.FirefoxQuiet {
+		list = append(list, prefs.FirefoxPref{Name: name, Value: value})
 	}
-	for name, value := range firefoxQuiet {
-		prefs = append(prefs, pref{name, value})
+	if plain {
+		list = append(list, prefs.FirefoxPref{Name: "browser.link.open_newwindow.override.external", Value: 1})
 	}
-	prefs = append(prefs, firefoxGuards(d.s.Profile, d.s.fwd.Isolated())...)
-	seedBlocker(d.s)
+	list = append(list, prefs.FirefoxGuards(s.Profile, s.fwd.Isolated())...)
+	if plain {
+		list = append(list, prefs.FirefoxPref{Name: "network.proxy.allow_hijacking_localhost", Value: true})
+	}
+	prefs.SeedBlocker(s.dir, s.Profile, s.fwd.Addr())
 	var b strings.Builder
 	b.WriteString("// Written by Rete on every launch. Edits are overwritten.\n")
-	for _, p := range prefs {
-		v, _ := json.Marshal(p.value)
-		fmt.Fprintf(&b, "user_pref(%q, %s);\n", p.name, v)
+	for _, p := range list {
+		v, _ := json.Marshal(p.Value)
+		b.WriteString("user_pref(" + strconv.Quote(p.Name) + ", " + string(v) + ");\n")
 	}
-	if err := os.WriteFile(filepath.Join(dir, "user.js"), []byte(b.String()), privateFile); err != nil {
-		return nil, err
-	}
-	return []string{"-profile", dir, "-no-remote", "-new-instance", "--remote-debugging-port", "0", BlankURL}, nil
+	return os.WriteFile(filepath.Join(dir, "user.js"), []byte(b.String()), persist.PrivateFile)
 }
 
 func (d *firefoxDriver) endpoint(ctx context.Context) (string, error) {
@@ -170,56 +175,44 @@ type bidiContext struct {
 }
 
 func (d *firefoxDriver) start(ctx context.Context) error {
-	// The address is read again after a failed attempt: a browser that
-	// restarts itself on the way up announces one, goes away, and its
-	// successor announces another.
-	var rpc *rpcConn
+	var conn *rpc.Conn
 	for {
 		url, err := d.endpoint(ctx)
 		if err != nil {
 			return err
 		}
 		attempt, cancel := context.WithTimeout(ctx, 5*time.Second)
-		rpc, err = dialRPC(attempt, url, d.onEvent)
+		conn, err = rpc.Dial(attempt, url, d.onEvent)
 		cancel()
 		if err == nil {
 			break
 		}
-		Logf("%s: connection attempt failed: %v", d.s.tag(), err)
+		logLine(d.s.tag(), ": connection attempt failed: ", errText(err))
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("connect to the browser: %w", err)
+			return errs.Wrap("connect to the browser", err)
 		case <-d.s.done:
 			return ErrSessionClosed
 		case <-time.After(250 * time.Millisecond):
 		}
 	}
-	d.rpc = rpc
+	d.rpc = conn
 	go func() {
-		<-rpc.Done()
+		<-conn.Done()
 		d.s.connectionLost()
 	}()
-	// Dialogs opened by a page must stay on screen for the person to answer:
-	// the default for a remote session is to dismiss them.
 	caps := map[string]any{"capabilities": map[string]any{"alwaysMatch": map[string]any{
 		"unhandledPromptBehavior": map[string]any{"default": "ignore"},
 	}}}
-	if err := rpc.Call(ctx, "", "session.new", caps, nil); err != nil {
-		Logf("%s: session.new failed: %v", d.s.tag(), err)
+	if err := conn.Call(ctx, "", "session.new", caps, nil); err != nil {
+		logLine(d.s.tag(), ": session.new failed: ", errText(err))
 		return err
 	}
-	// The windows the browser came up with are registered before subscribing:
-	// subscribing replays a contextCreated event for each of them, and those
-	// must find the page already known instead of looking like popups.
 	var tree struct {
 		Contexts []bidiContext `json:"contexts"`
 	}
-	// The browser answers before its window has a tab when it comes up
-	// slowly, as it does on a large profile or right after it cleared its
-	// caches. A tab asked for at that moment is never created, so the one
-	// the browser starts with is waited for.
 	for {
-		if err := rpc.Call(ctx, "", "browsingContext.getTree", map[string]any{"maxDepth": 0}, &tree); err != nil {
+		if err := conn.Call(ctx, "", "browsingContext.getTree", map[string]any{"maxDepth": 0}, &tree); err != nil {
 			return err
 		}
 		if len(tree.Contexts) > 0 {
@@ -253,8 +246,8 @@ func (d *firefoxDriver) start(ctx context.Context) error {
 		"browsingContext.domContentLoaded", "browsingContext.load",
 		"browsingContext.navigationFailed", "browsingContext.navigationAborted",
 	}
-	if err := rpc.Call(ctx, "", "session.subscribe", map[string]any{"events": events}, nil); err != nil {
-		if err := rpc.Call(ctx, "", "session.subscribe", map[string]any{"events": []string{"network", "browsingContext"}}, nil); err != nil {
+	if err := conn.Call(ctx, "", "session.subscribe", map[string]any{"events": events}, nil); err != nil {
+		if err := conn.Call(ctx, "", "session.subscribe", map[string]any{"events": []string{"network", "browsingContext"}}, nil); err != nil {
 			return err
 		}
 	}
@@ -262,8 +255,8 @@ func (d *firefoxDriver) start(ctx context.Context) error {
 		Collector string `json:"collector"`
 	}
 	for _, types := range [][]string{{"request", "response"}, {"response"}} {
-		if rpc.Call(ctx, "", "network.addDataCollector", map[string]any{
-			"dataTypes": types, "maxEncodedDataSize": MaxBodyBytes,
+		if conn.Call(ctx, "", "network.addDataCollector", map[string]any{
+			"dataTypes": types, "maxEncodedDataSize": netlog.MaxBodyBytes,
 		}, &col) == nil && col.Collector != "" {
 			d.mu.Lock()
 			d.collector = col.Collector
@@ -288,9 +281,12 @@ func (d *firefoxDriver) newPage(c bidiContext) *Page {
 
 func (d *firefoxDriver) open(ctx context.Context) (*Page, error) {
 	d.mu.Lock()
-	if len(d.spare) > 0 {
+	for len(d.spare) > 0 {
 		p := d.spare[0]
 		d.spare = d.spare[1:]
+		if p.Info().Closed {
+			continue
+		}
 		d.mu.Unlock()
 		return p, nil
 	}
@@ -298,30 +294,53 @@ func (d *firefoxDriver) open(ctx context.Context) (*Page, error) {
 	return d.create(ctx, false)
 }
 
-// create opens a blank tab, in front of the others or behind them.
 func (d *firefoxDriver) create(ctx context.Context, background bool) (*Page, error) {
 	d.mu.Lock()
-	d.creating = true
+	d.creating++
 	d.mu.Unlock()
 	var res struct {
 		Context string `json:"context"`
 	}
 	if !background {
-		d.s.view.keepActive()
+		d.s.view.KeepActive()
 	}
 	err := d.rpc.Call(ctx, "", "browsingContext.create", map[string]any{"type": "tab", "background": background}, &res)
-	// The event announcing the new context races with the reply. Whichever
-	// side takes the lock first registers the page; the other one finds it.
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.creating = false
+	d.creating--
+	own := bidiContext{Context: res.Context, URL: urlbar.Blank}
+	for i, c := range d.held {
+		if err == nil && c.Context == res.Context {
+			own = c
+			d.held = append(d.held[:i], d.held[i+1:]...)
+			break
+		}
+	}
+	if d.creating == 0 {
+		others := d.held
+		d.held = nil
+		for _, c := range others {
+			d.admitLocked(c)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
 	if p := d.s.page(res.Context); p != nil {
 		return p, nil
 	}
-	return d.newPage(bidiContext{Context: res.Context, URL: BlankURL}), nil
+	return d.newPage(own), nil
+}
+
+func (d *firefoxDriver) admitLocked(c bidiContext) {
+	if d.s.page(c.Context) != nil {
+		return
+	}
+	if d.window != "" && c.ClientWindow != "" && c.ClientWindow != d.window {
+		go d.fold(c)
+		return
+	}
+	go d.s.pageOpened(d.newPage(c))
 }
 
 const foldTimeout = 8 * time.Second
@@ -330,7 +349,7 @@ func (d *firefoxDriver) fold(c bidiContext) {
 	ctx, cancel := context.WithTimeout(context.Background(), startTimeout)
 	defer cancel()
 	address := c.URL
-	for try := 0; try < 6 && IsBlank(address); try++ {
+	for try := 0; try < 6 && urlbar.IsBlank(address); try++ {
 		select {
 		case <-d.s.done:
 			return
@@ -349,12 +368,12 @@ func (d *firefoxDriver) fold(c bidiContext) {
 		}
 	}
 	if err := d.rpc.Call(ctx, "", "browsingContext.close", map[string]any{"context": c.Context}, nil); err != nil {
-		Logf("%s: a window the browser opened on its own could not be closed: %v", d.s.tag(), err)
+		logLine(d.s.tag(), ": a window the browser opened on its own could not be closed: ", errText(err))
 		return
 	}
 	lower := strings.ToLower(address)
 	if strings.HasPrefix(lower, "about:privatebrowsing") {
-		Logf("%s: a private window the browser opened on its own was closed", d.s.tag())
+		logLine(d.s.tag(), ": a private window the browser opened on its own was closed")
 		return
 	}
 	d.s.view.Focus()
@@ -362,20 +381,20 @@ func (d *firefoxDriver) fold(c bidiContext) {
 	p, err := d.create(cctx, false)
 	stop()
 	if err != nil {
-		Logf("%s: a window the browser opened on its own was closed, a tab in its place failed: %v", d.s.tag(), err)
+		logLine(d.s.tag(), ": a window the browser opened on its own was closed, a tab in its place failed: ", errText(err))
 		return
 	}
-	if !IsBlank(address) && lower != "about:home" && lower != "about:newtab" {
+	if !urlbar.IsBlank(address) && lower != "about:home" && lower != "about:newtab" {
 		if err := d.navigate(ctx, p, address); err != nil {
-			Logf("%s: the tab that replaced a window could not be pointed at its address: %v", d.s.tag(), err)
+			logLine(d.s.tag(), ": the tab that replaced a window could not be pointed at its address: ", errText(err))
 		}
 	}
-	Logf("%s: a window the browser opened on its own was turned into a tab", d.s.tag())
+	logLine(d.s.tag(), ": a window the browser opened on its own was turned into a tab")
 	d.s.pageOpened(p)
 }
 
 func (d *firefoxDriver) activate(ctx context.Context, p *Page) error {
-	d.s.view.keepActive()
+	d.s.view.KeepActive()
 	return d.rpc.Call(ctx, "", "browsingContext.activate", map[string]any{"context": p.ID}, nil)
 }
 
@@ -410,7 +429,7 @@ func (d *firefoxDriver) stop(ctx context.Context, p *Page) error {
 
 func (d *firefoxDriver) traverse(ctx context.Context, p *Page, delta int) error {
 	err := d.rpc.Call(ctx, "", "browsingContext.traverseHistory", map[string]any{"context": p.ID, "delta": delta}, nil)
-	var rerr *rpcError
+	var rerr *rpc.Error
 	if errors.As(err, &rerr) {
 		return nil
 	}
@@ -418,9 +437,6 @@ func (d *firefoxDriver) traverse(ctx context.Context, p *Page, delta int) error 
 }
 
 func (d *firefoxDriver) closePage(ctx context.Context, p *Page) error {
-	// The browser's window lives as long as it has a tab, and the browser
-	// does not close the last one. A blank tab takes its place first, kept
-	// for the next page that is asked for.
 	d.mu.Lock()
 	for i, sp := range d.spare {
 		if sp == p {
@@ -440,8 +456,6 @@ func (d *firefoxDriver) closePage(ctx context.Context, p *Page) error {
 	return d.rpc.Call(ctx, "", "browsingContext.close", map[string]any{"context": p.ID}, nil)
 }
 
-// firefoxScheme is the value of the setting that overrides the colour scheme
-// pages see.
 func firefoxScheme(c ColorScheme) int {
 	switch c {
 	case SchemeDark:
@@ -452,9 +466,6 @@ func firefoxScheme(c ColorScheme) int {
 	return 2
 }
 
-// systemEval runs a script on the browser's own, privileged side: in the
-// window that holds the tabs. That is where its settings and its internal
-// pages are within reach.
 func (d *firefoxDriver) systemEval(ctx context.Context, script string) (string, error) {
 	d.mu.Lock()
 	system := d.system
@@ -493,33 +504,27 @@ func (d *firefoxDriver) systemEval(ctx context.Context, script string) (string, 
 		return "", err
 	}
 	if res.Type == "exception" {
-		return "", fmt.Errorf("the browser refused the request: %s", res.Exception.Text)
+		return "", errors.New("the browser refused the request: " + res.Exception.Text)
 	}
 	var out string
 	_ = json.Unmarshal(res.Result.Value, &out)
 	return out, nil
 }
 
-// applyScheme changes the setting in the running browser. There is no
-// command for it: it is done from the browser's own side.
 func (d *firefoxDriver) applyScheme(ctx context.Context) error {
-	_, err := d.systemEval(ctx, fmt.Sprintf(`Services.prefs.setIntPref("layout.css.prefers-color-scheme.content-override", %d)`, firefoxScheme(d.s.scheme())))
+	_, err := d.systemEval(ctx, `Services.prefs.setIntPref("layout.css.prefers-color-scheme.content-override", `+strconv.Itoa(firefoxScheme(d.s.scheme()))+`)`)
 	return err
 }
 
-// internalURL reports whether a URL is one of the browser's own pages, such
-// as the extensions manager. Those cannot be navigated to from outside.
 func internalURL(url string) bool {
-	return strings.HasPrefix(strings.ToLower(url), "about:") && !IsBlank(url)
+	return strings.HasPrefix(strings.ToLower(url), "about:") && !urlbar.IsBlank(url)
 }
 
-// navigateInternal loads one of the browser's own pages into the tab of a
-// page, the way the browser itself would.
 func (d *firefoxDriver) navigateInternal(ctx context.Context, p *Page, url string) error {
 	id, _ := json.Marshal(p.ID)
 	target, _ := json.Marshal(url)
-	script := fmt.Sprintf(`(() => {
-  const id = %s;
+	script := `(() => {
+  const id = ` + string(id) + `;
   let context = null;
   for (const [file, name] of [["NavigableManager", "NavigableManager"], ["TabManager", "TabManager"]]) {
     try {
@@ -529,9 +534,9 @@ func (d *firefoxDriver) navigateInternal(ctx context.Context, p *Page, url strin
   }
   const browser = context && context.top.embedderElement;
   if (!browser) { return "gone"; }
-  browser.fixupAndLoadURIString(%s, { triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal() });
+  browser.fixupAndLoadURIString(` + string(target) + `, { triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal() });
   return "ok";
-})()`, id, target)
+})()`
 	out, err := d.systemEval(ctx, script)
 	if err != nil {
 		return err
@@ -539,8 +544,6 @@ func (d *firefoxDriver) navigateInternal(ctx context.Context, p *Page, url strin
 	if out != "ok" {
 		return errors.New("the tab is gone")
 	}
-	// The browser reports little about its own pages: what is known is
-	// filled in here.
 	if p.update(func(i *PageInfo) { i.URL, i.Title, i.Loading = url, strings.TrimPrefix(url, "about:"), false }) {
 		d.s.pageChanged(p)
 	}
@@ -557,14 +560,9 @@ func (d *firefoxDriver) disconnect() {
 	if d.rpc != nil {
 		d.rpc.Close()
 	}
-	d.rec.drop()
+	d.rec.Drop()
 }
 
-// settle finishes a navigation the browser never reported the end of. A page
-// brought back from the back/forward cache is announced as a navigation that
-// starts and then nothing more: without this the tab would keep its previous
-// address and stay "loading" for good. The page itself is asked where it is,
-// a few times, for as long as that navigation is the latest and still open.
 func (d *firefoxDriver) settle(p *Page, navigation string) {
 	for _, wait := range []time.Duration{400 * time.Millisecond, 800 * time.Millisecond, 2 * time.Second, 4 * time.Second, 8 * time.Second} {
 		select {
@@ -675,7 +673,7 @@ func (e *bidiNetEvent) key() string {
 	return e.Request.Request + "#" + strconv.Itoa(e.RedirectCount)
 }
 
-func (d *firefoxDriver) onEvent(ev rpcEvent) {
+func (d *firefoxDriver) onEvent(ev rpc.Event) {
 	switch ev.Method {
 	case "browsingContext.contextCreated":
 		var c bidiContext
@@ -683,24 +681,19 @@ func (d *firefoxDriver) onEvent(ev rpcEvent) {
 			return
 		}
 		d.mu.Lock()
-		if d.s.page(c.Context) != nil {
-			d.mu.Unlock()
-			return
+		if d.creating > 0 && c.OriginalOpener == nil && d.s.page(c.Context) == nil {
+			d.held = append(d.held, c)
+		} else {
+			d.admitLocked(c)
 		}
-		own := d.creating && c.OriginalOpener == nil
-		if !own && d.window != "" && c.ClientWindow != "" && c.ClientWindow != d.window {
-			d.mu.Unlock()
-			go d.fold(c)
-			return
-		}
-		p := d.newPage(c)
 		d.mu.Unlock()
-		if !own {
-			go d.s.pageOpened(p)
-		}
 	case "browsingContext.contextDestroyed":
 		var c bidiContext
 		if json.Unmarshal(ev.Params, &c) == nil && c.Parent == nil {
+			d.mu.Lock()
+			d.spare = withoutPage(d.spare, c.Context)
+			d.held = slices.DeleteFunc(d.held, func(h bidiContext) bool { return h.Context == c.Context })
+			d.mu.Unlock()
 			d.s.pageClosed(c.Context)
 		}
 	case "browsingContext.navigationStarted", "browsingContext.navigationCommitted",
@@ -720,8 +713,6 @@ func (d *firefoxDriver) onEvent(ev rpcEvent) {
 			return
 		}
 		kind := strings.TrimPrefix(ev.Method, "browsingContext.")
-		// A navigation that was superseded still reports its end. Only the
-		// latest one may clear the loading state or set the address.
 		p.mu.Lock()
 		if kind == "navigationStarted" {
 			p.native = n.Navigation
@@ -762,21 +753,21 @@ func (d *firefoxDriver) onEvent(ev rpcEvent) {
 				Method:      n.Request.Method,
 				URL:         n.Request.URL,
 				Headers:     bidiHeaders(n.Request.Headers),
-				QueryString: queryOf(n.Request.URL),
+				QueryString: har.QueryOf(n.Request.URL),
 				BodySize:    n.Request.BodySize,
 			},
 		}
 		if n.Timestamp > 0 {
 			e.StartedDateTime = time.UnixMilli(n.Timestamp).UTC().Format(time.RFC3339Nano)
 		}
-		e.Request.PostData.MimeType = headerValue(e.Request.Headers, "Content-Type")
-		d.rec.begin(n.key(), e)
+		e.Request.PostData.MimeType = har.HeaderValue(e.Request.Headers, "Content-Type")
+		d.rec.Begin(n.key(), e)
 	case "network.responseStarted":
 		var n bidiNetEvent
 		if json.Unmarshal(ev.Params, &n) != nil {
 			return
 		}
-		d.rec.update(n.key(), func(e *har.Entry) { applyBidiResponse(e, &n) })
+		d.rec.Update(n.key(), func(e *har.Entry) { applyBidiResponse(e, &n) })
 	case "network.responseCompleted":
 		var n bidiNetEvent
 		if json.Unmarshal(ev.Params, &n) != nil {
@@ -788,7 +779,7 @@ func (d *firefoxDriver) onEvent(ev rpcEvent) {
 		if json.Unmarshal(ev.Params, &n) != nil {
 			return
 		}
-		d.rec.end(n.key(), func(e *har.Entry) {
+		d.rec.End(n.key(), func(e *har.Entry) {
 			if e.Response.Status == 0 {
 				e.Response.StatusText = n.ErrorText
 			}
@@ -808,7 +799,7 @@ func applyBidiResponse(e *har.Entry, n *bidiNetEvent) {
 		e.Request.HTTPVersion = n.Response.Protocol
 	}
 	if n.Response.Status >= 300 && n.Response.Status < 400 {
-		e.Response.RedirectURL = headerValue(e.Response.Headers, "Location")
+		e.Response.RedirectURL = har.HeaderValue(e.Response.Headers, "Location")
 	}
 }
 
@@ -836,7 +827,7 @@ func (d *firefoxDriver) fetchData(kind, request string) (bidiValue, bool) {
 
 func (d *firefoxDriver) onCompleted(n *bidiNetEvent) {
 	key := n.key()
-	if !d.rec.has(key) {
+	if !d.rec.Has(key) {
 		return
 	}
 	d.mu.Lock()
@@ -847,16 +838,16 @@ func (d *firefoxDriver) onCompleted(n *bidiNetEvent) {
 	go func() {
 		var body, post bidiValue
 		gotBody, gotPost := false, false
-		if !redirect && ev.Response.Content.Size <= MaxBodyBytes {
+		if !redirect && ev.Response.Content.Size <= netlog.MaxBodyBytes {
 			body, gotBody = d.fetchData("response", ev.Request.Request)
 		}
 		if wantReq && ev.Request.BodySize <= maxPostDataSize {
 			post, gotPost = d.fetchData("request", ev.Request.Request)
 		}
-		d.rec.end(key, func(e *har.Entry) {
+		d.rec.End(key, func(e *har.Entry) {
 			applyBidiResponse(e, &ev)
 			if gotBody {
-				setBodyEncoded(e, body.Value, body.Type == "base64")
+				har.SetBodyEncoded(e, body.Value, body.Type == "base64", netlog.MaxBodyBytes)
 			}
 			if gotPost && post.Type != "base64" {
 				e.Request.PostData.Text = post.Value
@@ -865,8 +856,8 @@ func (d *firefoxDriver) onCompleted(n *bidiNetEvent) {
 	}()
 }
 
-func titlebarPref(v *View) int {
-	if v.drawn() {
+func titlebarPref(v *embed.View) int {
+	if v.Drawn() {
 		return 1
 	}
 	return 0

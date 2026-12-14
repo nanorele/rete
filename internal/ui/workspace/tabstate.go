@@ -7,7 +7,7 @@ import (
 	"rete/internal/model"
 	"rete/internal/persist"
 	"rete/internal/ui/collections"
-	"rete/internal/ws"
+	"rete/pkg/ws"
 )
 
 func TabFromState(ts persist.TabState) *RequestTab {
@@ -66,11 +66,14 @@ func TabFromState(ts persist.TabState) *RequestTab {
 		}
 		part := NewFormPart(fp.Key, fp.Value, kind, fp.FilePath, size)
 		part.Disabled = fp.Disabled
+		part.ContentType = fp.ContentType
+		part.Description = fp.Description
 		rt.FormParts = append(rt.FormParts, part)
 	}
 	for _, ue := range ts.URLEncoded {
 		part := NewURLEncodedPart(ue.Key, ue.Value)
 		part.Disabled = ue.Disabled
+		part.Description = ue.Description
 		rt.URLEncoded = append(rt.URLEncoded, part)
 	}
 	rt.BinaryFilePath = ts.BinaryPath
@@ -188,18 +191,21 @@ func StateFromTab(rt *RequestTab) persist.TabState {
 			k = "file"
 		}
 		ts.FormParts = append(ts.FormParts, persist.FormPartState{
-			Key:      p.Key,
-			Kind:     k,
-			Value:    p.Value,
-			FilePath: p.FilePath,
-			Disabled: p.Disabled,
+			Key:         p.Key,
+			Kind:        k,
+			Value:       p.Value,
+			FilePath:    p.FilePath,
+			Disabled:    p.Disabled,
+			ContentType: p.ContentType,
+			Description: p.Description,
 		})
 	}
 	for _, ue := range src.urlEncoded {
 		ts.URLEncoded = append(ts.URLEncoded, persist.HeaderState{
-			Key:      ue.Key,
-			Value:    ue.Value,
-			Disabled: ue.Disabled,
+			Key:         ue.Key,
+			Value:       ue.Value,
+			Disabled:    ue.Disabled,
+			Description: ue.Description,
 		})
 	}
 	if rt.LinkedNode != nil && rt.LinkedNode.Collection != nil {

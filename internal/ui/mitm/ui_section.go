@@ -1,10 +1,10 @@
 package mitm
 
 import (
-	"fmt"
 	"image"
 	"image/color"
 	"io"
+	"strconv"
 	"strings"
 	"time"
 
@@ -32,9 +32,6 @@ type Host struct {
 	Elevate func(banner *string, extraArg string)
 }
 
-// Layout renders zones C (central) and D (inspector) plus the module
-// sub-header. Zone B (accordion) is rendered by LayoutSidebar in the shared
-// sidebar; the top-bar proxy status lives in the title bar.
 func (s *UIState) Layout(gtx layout.Context, host *Host) layout.Dimensions {
 	s.host = host
 	s.Ensure()
@@ -57,7 +54,6 @@ func (s *UIState) Layout(gtx layout.Context, host *Host) layout.Dimensions {
 	track.Pop()
 	s.pollPointer(gtx)
 
-	// Overlays.
 	if s.ClearConfirmOpen {
 		s.clearConfirm(gtx)
 	}
@@ -73,8 +69,6 @@ func (s *UIState) Layout(gtx layout.Context, host *Host) layout.Dimensions {
 	return body
 }
 
-// trackPointer records the pointer position in section-local coordinates so
-// overlays (context menu, popups) can anchor at the cursor.
 func (s *UIState) pollPointer(gtx layout.Context) {
 	for {
 		ev, ok := gtx.Event(pointer.Filter{Target: &s.PtrTag, Kinds: pointer.Move | pointer.Press | pointer.Drag})
@@ -121,7 +115,6 @@ func (s *UIState) wireNotify() {
 	}
 }
 
-// body lays out C | splitter | D, honouring the inspector-collapsed state.
 func (s *UIState) body(gtx layout.Context) layout.Dimensions {
 	center := func(gtx layout.Context) layout.Dimensions {
 		switch s.View {
@@ -238,7 +231,6 @@ func (s *UIState) body(gtx layout.Context) layout.Dimensions {
 	)
 }
 
-// collapsedInspectorBar is a thin strip with an expand chevron.
 func (s *UIState) collapsedInspectorBar(gtx layout.Context) layout.Dimensions {
 	w := gtx.Dp(unit.Dp(24))
 	if w > gtx.Constraints.Max.X {
@@ -264,10 +256,6 @@ func (s *UIState) collapsedInspectorBar(gtx layout.Context) layout.Dimensions {
 		})
 	})
 }
-
-// ---------------------------------------------------------------------------
-// Start / CA buttons and helpers (kept from the original section)
-// ---------------------------------------------------------------------------
 
 func (s *UIState) startBtn(gtx layout.Context, iconOnly bool) layout.Dimensions {
 	admin := IsAdmin()
@@ -366,7 +354,10 @@ func (s *UIState) consumeStartupFlags() {
 	if s.AutoRemoveCA {
 		s.AutoRemoveCA = false
 		if isAdminFn() {
-			s.startCAJob("Removing CA…", func() caJobResult { return removeTrustJob("CA removed from trust store (after elevation)") })
+			ca := s.Proxy.CA()
+			s.startCAJob("Removing CA…", func() caJobResult {
+				return removeTrustJob(ca, "CA removed from trust store (after elevation)")
+			})
 		}
 	}
 }
@@ -391,7 +382,10 @@ func statusLine(f *Flow) string {
 		parts = append(parts, f.Status)
 	}
 	if f.ReqSize > 0 || f.RespSize > 0 {
-		parts = append(parts, fmt.Sprintf("req %s  resp %s", humanSize(f.ReqSize), humanSize(f.RespSize)))
+		parts = append(parts, "req "+humanSize(f.ReqSize)+"  resp "+humanSize(f.RespSize))
+	}
+	if f.BodyRulesSkipped {
+		parts = append(parts, "body too large for rules, passed through")
 	}
 	parts = append(parts, humanDuration(f))
 	return strings.Join(parts, "  •  ")
@@ -402,11 +396,11 @@ func humanSize(n int64) string {
 	case n < 0:
 		return "-"
 	case n < 1024:
-		return fmt.Sprintf("%dB", n)
+		return strconv.FormatInt(n, 10) + "B"
 	case n < 1024*1024:
-		return fmt.Sprintf("%.1fK", float64(n)/1024)
+		return strconv.FormatFloat(float64(n)/1024, 'f', 1, 64) + "K"
 	default:
-		return fmt.Sprintf("%.1fM", float64(n)/(1024*1024))
+		return strconv.FormatFloat(float64(n)/(1024*1024), 'f', 1, 64) + "M"
 	}
 }
 
@@ -421,11 +415,11 @@ func humanDuration(f *Flow) string {
 	d := end.Sub(f.Started)
 	switch {
 	case d < time.Millisecond:
-		return fmt.Sprintf("%dµs", d.Microseconds())
+		return strconv.FormatInt(d.Microseconds(), 10) + "µs"
 	case d < time.Second:
-		return fmt.Sprintf("%dms", d.Milliseconds())
+		return strconv.FormatInt(d.Milliseconds(), 10) + "ms"
 	default:
-		return fmt.Sprintf("%.2fs", d.Seconds())
+		return strconv.FormatFloat(d.Seconds(), 'f', 2, 64) + "s"
 	}
 }
 
@@ -452,7 +446,6 @@ func clickableIf(gtx layout.Context, clk *widget.Clickable, enabled bool, w layo
 	return clk.Layout(gtx, w)
 }
 
-// btn is the shared labelled/icon button used across the module.
 func btn(gtx layout.Context, th *material.Theme, clk *widget.Clickable, label string, ic *widget.Icon, bg, fg color.NRGBA, enabled bool) layout.Dimensions {
 	return layout.Inset{Top: unit.Dp(2), Bottom: unit.Dp(2)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return clickableIf(gtx, clk, enabled, func(gtx layout.Context) layout.Dimensions {
@@ -555,7 +548,6 @@ func tab(gtx layout.Context, th *material.Theme, clk *widget.Clickable, label st
 	})
 }
 
-// copyText writes text to the clipboard.
 func copyText(gtx layout.Context, text string) {
 	gtx.Execute(clipboard.WriteCmd{Type: "application/text", Data: io.NopCloser(strings.NewReader(text))})
 }

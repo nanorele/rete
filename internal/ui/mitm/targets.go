@@ -8,41 +8,35 @@ import (
 	"time"
 )
 
-// Upstream resolution mode for a reverse target.
 const (
-	UpstreamAuto   = "auto"   // resolve the real address via DNS/DoH
-	UpstreamManual = "manual" // dial a user-supplied ip:port
+	UpstreamAuto   = "auto"
+	UpstreamManual = "manual"
 )
 
-// Per-target TLS handling.
 const (
-	TLSDecrypt = "decrypt" // terminate TLS with our CA and inspect
-	TLSTunnel  = "tunnel"  // pass encrypted bytes straight through
+	TLSDecrypt = "decrypt"
+	TLSTunnel  = "tunnel"
 )
 
-// Live status of a reverse target.
 const (
-	StatusWaiting  = "waiting"  // routing not set up yet / no requests
-	StatusProxying = "proxying" // at least one request has flowed
-	StatusError    = "error"    // last upstream connection failed
+	StatusWaiting  = "waiting"
+	StatusProxying = "proxying"
+	StatusError    = "error"
 )
 
-// Target is one reverse-proxied domain.
 type Target struct {
 	Domain       string
-	Upstream     string // UpstreamAuto | UpstreamManual
-	UpstreamAddr string // ip:port when Upstream==manual
-	TLS          string // TLSDecrypt | TLSTunnel
+	Upstream     string
+	UpstreamAddr string
+	TLS          string
 	Delay        time.Duration
 	DoH          bool
 
-	// runtime, guarded by Targets.mu
 	status  string
 	lastErr string
 	reqs    int64
 }
 
-// TargetView is an immutable snapshot of a Target for the UI.
 type TargetView struct {
 	Target
 	Status   string
@@ -50,7 +44,6 @@ type TargetView struct {
 	Requests int64
 }
 
-// Targets is the reverse-proxy domain registry.
 type Targets struct {
 	mu     sync.RWMutex
 	list   []*Target
@@ -82,8 +75,6 @@ func normalizeDomain(d string) string {
 	return d
 }
 
-// Add registers a new reverse target. Returns false if the domain is invalid
-// or already present.
 func (t *Targets) Add(tg *Target) bool {
 	d := normalizeDomain(tg.Domain)
 	if !ValidDomain(d) {
@@ -110,7 +101,6 @@ func (t *Targets) Add(tg *Target) bool {
 	return true
 }
 
-// Update replaces the editable fields of an existing target.
 func (t *Targets) Update(domain string, edit func(*Target)) {
 	d := normalizeDomain(domain)
 	t.mu.Lock()
@@ -158,8 +148,6 @@ func (t *Targets) Snapshot() []TargetView {
 	return out
 }
 
-// Match finds the target whose domain matches host, honouring wildcard
-// entries of the form "*.example.com".
 func (t *Targets) Match(host string) (*Target, bool) {
 	h := normalizeDomain(host)
 	t.mu.RLock()
@@ -208,14 +196,12 @@ func domainMatches(pattern, host string) bool {
 		return true
 	}
 	if strings.HasPrefix(pattern, "*.") {
-		suffix := pattern[1:] // ".example.com"
+		suffix := pattern[1:]
 		return strings.HasSuffix(host, suffix) && host != suffix[1:]
 	}
 	return false
 }
 
-// ValidDomain reports whether s is a syntactically valid domain or wildcard
-// domain (e.g. example.com, sub.example.com, *.example.com).
 func ValidDomain(s string) bool {
 	s = normalizeDomain(s)
 	if s == "" || len(s) > 253 {
@@ -249,8 +235,6 @@ func ValidDomain(s string) bool {
 	return true
 }
 
-// HostsLine returns the line a user must add to their system hosts file to
-// route a target domain to the local proxy.
 func HostsLine(domain string) string {
 	d := normalizeDomain(domain)
 	d = strings.TrimPrefix(d, "*.")

@@ -3,12 +3,13 @@ package widgets
 import (
 	"image"
 	"image/color"
-	"rete/internal/faker"
-	"rete/internal/ui/theme"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"rete/internal/ui/theme"
+	"rete/pkg/faker"
 
 	"github.com/nanorele/gio/f32"
 	"github.com/nanorele/gio/font"

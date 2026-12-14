@@ -7,11 +7,6 @@ import (
 	"sync"
 )
 
-// ---------------------------------------------------------------------------
-// Match & Replace
-// ---------------------------------------------------------------------------
-
-// Match & Replace rule types and areas.
 const (
 	MRRequest  = "request"
 	MRResponse = "response"
@@ -23,8 +18,8 @@ const (
 
 type MatchReplaceRule struct {
 	Enabled     bool
-	Type        string // MRRequest | MRResponse
-	Area        string // MRFirstLine | MRHeader | MRBody
+	Type        string
+	Area        string
 	Pattern     string
 	IsRegex     bool
 	Replacement string
@@ -107,11 +102,6 @@ func (r *MatchReplaceRule) applyString(s string) string {
 	return strings.ReplaceAll(s, r.Pattern, r.Replacement)
 }
 
-// ApplyHeaders returns a rewritten header slice for the given message type,
-// leaving the caller's slice untouched. Empty Replacement removes every header
-// of that name; otherwise the name collapses to a single header carrying
-// Replacement, appended when it was not already present. A rule with an empty
-// Pattern names no header and is skipped.
 func (m *MatchReplace) ApplyHeaders(typ string, headers [][2]string) [][2]string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -142,7 +132,6 @@ func (m *MatchReplace) ApplyHeaders(typ string, headers [][2]string) [][2]string
 	return out
 }
 
-// ApplyBody rewrites a body for the given message type.
 func (m *MatchReplace) ApplyBody(typ string, body []byte) []byte {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -164,7 +153,6 @@ func (m *MatchReplace) ApplyBody(typ string, body []byte) []byte {
 	return []byte(s)
 }
 
-// ApplyFirstLine rewrites a request line or status line.
 func (m *MatchReplace) ApplyFirstLine(typ, line string) string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -188,10 +176,6 @@ func (m *MatchReplace) enabledFor(typ, area string) bool {
 	return false
 }
 
-// ---------------------------------------------------------------------------
-// Scope
-// ---------------------------------------------------------------------------
-
 const (
 	ScopeInclude = "include"
 	ScopeExclude = "exclude"
@@ -199,8 +183,8 @@ const (
 
 type ScopeRule struct {
 	Enabled bool
-	Kind    string // ScopeInclude | ScopeExclude
-	Field   string // host | protocol | port | path
+	Kind    string
+	Field   string
 	Pattern string
 	IsRegex bool
 
@@ -282,8 +266,6 @@ func (s *Scope) Update(i int, edit func(*ScopeRule)) {
 	s.mu.Unlock()
 }
 
-// InScope reports whether a flow is within the configured scope. With no
-// enabled include rules, everything is in scope except explicit excludes.
 func (s *Scope) InScope(f *Flow) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -317,11 +299,6 @@ func (s *Scope) Len() int {
 	return len(s.rules)
 }
 
-// ---------------------------------------------------------------------------
-// Intercept rules (which messages to hold in the manual Intercept view)
-// ---------------------------------------------------------------------------
-
-// Intercept condition fields.
 const (
 	CondHost     = "host"
 	CondIP       = "ip"
@@ -337,7 +314,7 @@ const (
 
 type InterceptCond struct {
 	Enabled bool
-	Or      bool // true = OR with previous, false = AND
+	Or      bool
 	Not     bool
 	Field   string
 	Value   string
@@ -411,9 +388,50 @@ func (ir *InterceptRules) Update(kind string, i int, edit func(*InterceptCond)) 
 	ir.mu.Unlock()
 }
 
-// ShouldIntercept evaluates the ruleset for a message kind against a flow.
-// An empty or disabled ruleset intercepts everything.
+type condSubject struct {
+	host        string
+	clientAddr  string
+	method      string
+	url         string
+	path        string
+	reqHeaders  [][2]string
+	respHeaders [][2]string
+	statusCode  int
+}
+
+func flowSubject(f *Flow) condSubject {
+	return condSubject{
+		host:        f.Host,
+		clientAddr:  f.ClientAddr,
+		method:      f.Method,
+		url:         f.URL,
+		path:        f.Path,
+		reqHeaders:  f.ReqHeaders,
+		respHeaders: f.RespHeaders,
+		statusCode:  f.StatusCode,
+	}
+}
+
+func statusCodeOf(status string, fallback int) int {
+	first, _, _ := strings.Cut(strings.TrimSpace(status), " ")
+	if n, err := strconv.Atoi(first); err == nil && n >= 100 && n <= 999 {
+		return n
+	}
+	return fallback
+}
+
 func (ir *InterceptRules) ShouldIntercept(kind string, f *Flow, inScope bool) bool {
+	return ir.shouldIntercept(kind, flowSubject(f), inScope)
+}
+
+func (ir *InterceptRules) ShouldInterceptResponse(f *Flow, status string, headers [][2]string, inScope bool) bool {
+	sub := flowSubject(f)
+	sub.statusCode = statusCodeOf(status, sub.statusCode)
+	sub.respHeaders = headers
+	return ir.shouldIntercept(HeldResponse, sub, inScope)
+}
+
+func (ir *InterceptRules) shouldIntercept(kind string, sub condSubject, inScope bool) bool {
 	ir.mu.RLock()
 	defer ir.mu.RUnlock()
 	s := ir.set(kind)
@@ -426,7 +444,7 @@ func (ir *InterceptRules) ShouldIntercept(kind string, f *Flow, inScope bool) bo
 		if !r.Enabled {
 			continue
 		}
-		m := condMatch(r, f, inScope) != r.Not
+		m := condMatch(r, sub, inScope) != r.Not
 		if first {
 			result = m
 			first = false
@@ -439,35 +457,35 @@ func (ir *InterceptRules) ShouldIntercept(kind string, f *Flow, inScope bool) bo
 		}
 	}
 	if first {
-		return true // no enabled rules
+		return true
 	}
 	return result
 }
 
-func condMatch(c *InterceptCond, f *Flow, inScope bool) bool {
+func condMatch(c *InterceptCond, f condSubject, inScope bool) bool {
 	val := strings.ToLower(c.Value)
 	switch c.Field {
 	case CondHost:
-		return strings.Contains(strings.ToLower(f.Host), val)
+		return strings.Contains(strings.ToLower(f.host), val)
 	case CondIP:
-		return strings.Contains(strings.ToLower(f.ClientAddr), val)
+		return strings.Contains(strings.ToLower(f.clientAddr), val)
 	case CondMethod:
-		return strings.EqualFold(f.Method, c.Value)
+		return strings.EqualFold(f.method, c.Value)
 	case CondURL:
-		return strings.Contains(strings.ToLower(f.URL+f.Path), val)
+		return strings.Contains(strings.ToLower(f.url+f.path), val)
 	case CondFileType:
-		return strings.HasSuffix(strings.ToLower(pathOnly(f.Path)), "."+strings.TrimPrefix(val, "."))
+		return strings.HasSuffix(strings.ToLower(pathOnly(f.path)), "."+strings.TrimPrefix(val, "."))
 	case CondMIME:
-		return strings.Contains(strings.ToLower(headerVal(f.RespHeaders, "Content-Type")), val)
+		return strings.Contains(strings.ToLower(headerVal(f.respHeaders, "Content-Type")), val)
 	case CondStatus:
 		if n, err := strconv.Atoi(c.Value); err == nil {
-			return f.StatusCode == n
+			return f.statusCode == n
 		}
 		return false
 	case CondParam:
-		return strings.Contains(strings.ToLower(f.Path), val+"=") || strings.Contains(strings.ToLower(f.Path), "?"+val) || strings.Contains(strings.ToLower(f.Path), "&"+val)
+		return strings.Contains(strings.ToLower(f.path), val+"=") || strings.Contains(strings.ToLower(f.path), "?"+val) || strings.Contains(strings.ToLower(f.path), "&"+val)
 	case CondHeader:
-		return headerVal(f.ReqHeaders, c.Value) != "" || headerVal(f.RespHeaders, c.Value) != ""
+		return headerVal(f.reqHeaders, c.Value) != "" || headerVal(f.respHeaders, c.Value) != ""
 	case CondScope:
 		return inScope
 	}

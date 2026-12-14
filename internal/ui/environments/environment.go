@@ -4,10 +4,11 @@ import (
 	"image"
 	"image/color"
 	"io"
+	"time"
+
 	"rete/internal/model"
 	"rete/internal/ui/theme"
 	"rete/internal/ui/widgets"
-	"time"
 
 	"github.com/nanorele/gio/gesture"
 	"github.com/nanorele/gio/widget"
@@ -20,6 +21,8 @@ type EnvVarRow struct {
 	DelBtn    widget.Clickable
 	SplitDrag gesture.Drag
 	splitLX   float32
+	Disabled  bool
+	Type      string
 }
 
 type CtxMenuState struct {
@@ -60,6 +63,7 @@ type EnvironmentUI struct {
 	dirtyRevs   []uint64
 	dirtyCached bool
 	dirtyValid  bool
+	saveErr     error
 	keyWidths   widgets.KeyWidthCache
 
 	IsRenaming      bool
@@ -98,6 +102,8 @@ func (ui *EnvironmentUI) InitEditor() {
 		if r.ValEditor.Text() != v.Value {
 			r.ValEditor.SetText(v.Value)
 		}
+		r.Disabled = v.Disabled
+		r.Type = v.Type
 	}
 	if len(ui.Rows) > len(ui.Data.Vars) {
 		ui.Rows = ui.Rows[:len(ui.Data.Vars)]
@@ -137,7 +143,7 @@ func ParseEnvironment(r io.Reader, id string) (*model.ParsedEnvironment, error) 
 
 	var vars []model.EnvVar
 	for _, v := range ext.Values {
-		vars = append(vars, model.EnvVar(v))
+		vars = append(vars, v.EnvVar())
 	}
 
 	return &model.ParsedEnvironment{

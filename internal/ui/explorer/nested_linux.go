@@ -7,8 +7,8 @@ import (
 	"io"
 	"strings"
 
-	"rete/internal/browser"
-	"rete/internal/browser/wlnest"
+	"rete/internal/browser/embed"
+	"rete/pkg/wlnest"
 
 	"github.com/nanorele/gio/f32"
 	"github.com/nanorele/gio/io/clipboard"
@@ -84,7 +84,7 @@ func scrollSteps(v float32) (wheel, smooth float64) {
 	return 0, float64(v)
 }
 
-func (s *Section) layoutNested(gtx layout.Context, v *browser.View, size image.Point) bool {
+func (s *Section) layoutNested(gtx layout.Context, v *embed.View, size image.Point) bool {
 	srv := v.Nested()
 	if srv == nil {
 		return false
@@ -231,4 +231,4 @@ func (s *Section) layoutNested(gtx layout.Context, v *browser.View, size image.P
 	return true
 }
 
-func drawnView(v *browser.View) bool { return v.Nested() != nil }
+func drawnView(v *embed.View) bool { return v.Nested() != nil }

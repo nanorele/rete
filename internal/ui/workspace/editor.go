@@ -6,15 +6,15 @@ import (
 	"image/color"
 	"io"
 	"os"
-	"rete/internal/faker"
-	"rete/internal/ui/settings"
-	"rete/internal/ui/theme"
-	"rete/internal/ui/widgets"
 	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"rete/internal/ui/settings"
+	"rete/internal/ui/theme"
+	"rete/internal/ui/widgets"
+	"rete/pkg/faker"
 	"rete/pkg/syntax"
 
 	"github.com/nanorele/gio/f32"
@@ -42,9 +42,12 @@ type RequestEditor struct {
 	asciiOnly        bool
 	asciiKnown       bool
 
-	imeStart       int
-	imeEnd         int
-	imeSentSnippet key.Snippet
+	imeStart        int
+	imeEnd          int
+	imeSentSnippet  key.Snippet
+	imeSentSel      key.Range
+	imeSentSelValid bool
+	crlf            bool
 
 	blinkStart time.Time
 
@@ -94,6 +97,8 @@ func (v *RequestEditor) SetText(s string) bool {
 		v.text = make([]byte, 0, len(s))
 	}
 	v.text = append(v.text[:0], s...)
+	v.crlf = strings.Contains(s, "\r\n")
+	v.imeSentSelValid = false
 	v.invalidateRuneCaches()
 	v.rebuildLineStartsFrom(0)
 	v.invalidateChunkHeights()
@@ -105,6 +110,7 @@ func (v *RequestEditor) SetText(s string) bool {
 	v.scrollY = 0
 	v.scrollX = 0
 	v.maxLineWidth = 0
+	v.lineWStale = false
 	v.highlightStart = 0
 	v.highlightEnd = 0
 	v.searchSpans = nil
@@ -185,6 +191,9 @@ func (v *RequestEditor) Append(s string) bool {
 	}
 	startIdx := len(v.text)
 	v.text = append(v.text, s...)
+	if !v.crlf && strings.Contains(s, "\r\n") {
+		v.crlf = true
+	}
 	v.invalidateRuneCaches()
 	if last := len(v.chunkHeights) - 1; last >= 0 {
 		v.chunkHeights[last] = 0
@@ -194,6 +203,65 @@ func (v *RequestEditor) Append(s string) bool {
 	v.padWrapPlans()
 	v.lastTotalH = 0
 	return true
+}
+
+func (v *RequestEditor) eol() string {
+	if v.crlf {
+		return "\r\n"
+	}
+	return "\n"
+}
+
+func normalizeNewlines(s, eol string) string {
+	if strings.IndexByte(s, '\r') < 0 && (eol == "\n" || strings.IndexByte(s, '\n') < 0) {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s) + len(s)/16)
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; c {
+		case '\r':
+			if i+1 < len(s) && s[i+1] == '\n' {
+				i++
+			}
+			b.WriteString(eol)
+		case '\n':
+			b.WriteString(eol)
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
+func (v *RequestEditor) editEventRange(r key.Range) (int, int, bool) {
+	rs, re := r.Start, r.End
+	if rs > re {
+		rs, re = re, rs
+	}
+	if rs < 0 || rs == re {
+		return 0, 0, false
+	}
+	if total := v.totalRunes(); re > total {
+		re = total
+		if rs >= re {
+			return 0, 0, false
+		}
+	}
+	ss, se := v.normSel()
+	if v.byteToRune(ss) == rs && v.byteToRune(se) == re {
+		return 0, 0, false
+	}
+	if v.imeSentSelValid {
+		a, b := v.imeSentSel.Start, v.imeSentSel.End
+		if a > b {
+			a, b = b, a
+		}
+		if a == rs && b == re {
+			return 0, 0, false
+		}
+	}
+	return runeIdxToByte(v.text, rs), runeIdxToByte(v.text, re), true
 }
 
 func (v *RequestEditor) invalidateChunkHeightsFrom(pos int) {
@@ -245,7 +313,7 @@ func (v *RequestEditor) Insert(pos int, s string) {
 	v.invalidateChunkHeightsFrom(pos)
 	v.invalidateWrapPlansFromBytePos(pos)
 	v.lineStartsInsert(pos, len(s))
-	v.maxLineWidth = 0
+	v.lineWStale = true
 	v.padChunkHeights()
 	v.padWrapPlans()
 	v.lastTotalH = 0
@@ -284,7 +352,7 @@ func (v *RequestEditor) DeleteRange(start, end int) {
 	v.invalidateChunkHeightsFrom(start)
 	v.invalidateWrapPlansFromBytePos(start)
 	v.lineStartsDelete(start, end-start)
-	v.maxLineWidth = 0
+	v.lineWStale = true
 	v.padChunkHeights()
 	v.padWrapPlans()
 	v.lastTotalH = 0
@@ -592,6 +660,7 @@ func (v *RequestEditor) totalRunes() int {
 }
 
 func (v *RequestEditor) invalidateRuneCaches() {
+	v.noWrapCache.valid = false
 	v.runesCacheDirty = true
 	v.asciiKnown = false
 	v.tokensDirty = true
@@ -630,6 +699,8 @@ func (v *RequestEditor) pushIMEState(gtx layout.Context) {
 		Tag:   v,
 		Range: key.Range{Start: selStartRune, End: caretRune},
 	})
+	v.imeSentSel = key.Range{Start: selStartRune, End: caretRune}
+	v.imeSentSelValid = true
 
 	startRune := caretRune - countRunesBetween(v.text, startByte, caretByte)
 	if startRune < 0 {
@@ -960,6 +1031,7 @@ func (s RequestEditorStyle) Layout(gtx layout.Context) layout.Dimensions {
 	v.clampScroll()
 
 	firstLine, accumY := v.firstChunkAtFn(v.scrollY, exactLineH, charAdv, innerW, s.Wrap)
+	v.frameLineW = 0
 
 	defer clip.Rect{Max: size}.Push(gtx.Ops).Pop()
 
@@ -1050,6 +1122,7 @@ func (s RequestEditorStyle) Layout(gtx layout.Context) layout.Dimensions {
 			} else {
 				v.imeStart, v.imeEnd = 0, 0
 				v.imeSentSnippet = key.Snippet{}
+				v.imeSentSelValid = false
 				v.imeEchoPending = false
 				if !gtx.Focused(v) {
 					v.collapseSelection()
@@ -1057,8 +1130,13 @@ func (s RequestEditorStyle) Layout(gtx layout.Context) layout.Dimensions {
 			}
 		case key.EditEvent:
 			v.imeEchoPending = false
+			typed := normalizeNewlines(ke.Text, v.eol())
 			start, end := v.normSel()
-			if open, closing, ok := autoSurroundPair(ke.Text); ok && start != end {
+			rangeStart, rangeEnd, explicit := v.editEventRange(ke.Range)
+			if explicit {
+				start, end = rangeStart, rangeEnd
+			}
+			if open, closing, ok := autoSurroundPair(typed); ok && start != end && !explicit {
 				backward := v.selStart > v.selEnd
 				sel := string(v.text[start:end])
 				if v.Replace(start, end, open+sel+closing) {
@@ -1072,13 +1150,20 @@ func (s RequestEditorStyle) Layout(gtx layout.Context) layout.Dimensions {
 					v.ensureCaretVisible()
 					v.pushIMEState(gtx)
 				}
-			} else if v.Replace(start, end, ke.Text) {
-				caret := start + len(ke.Text)
-				v.selStart = caret
-				v.selEnd = caret
-				v.imeStart, v.imeEnd = 0, 0
-				v.ensureCaretVisible()
-				v.pushIMEState(gtx)
+			} else {
+				echoRune := v.byteToRune(start) + utf8.RuneCountInString(ke.Text)
+				if v.Replace(start, end, typed) {
+					caret := start + len(typed)
+					v.selStart = caret
+					v.selEnd = caret
+					if typed != ke.Text {
+						v.imeEchoRune = echoRune
+						v.imeEchoPending = true
+					}
+					v.imeStart, v.imeEnd = 0, 0
+					v.ensureCaretVisible()
+					v.pushIMEState(gtx)
+				}
 			}
 		case key.SnippetEvent:
 			v.imeStart = runeIdxToByte(v.text, ke.Start)
@@ -1090,8 +1175,8 @@ func (s RequestEditorStyle) Layout(gtx layout.Context) layout.Dimensions {
 					continue
 				}
 			}
-			startB := runeIdxToByte(v.text, ke.Start)
-			endB := runeIdxToByte(v.text, ke.End)
+			startB := v.snapCRLF(runeIdxToByte(v.text, ke.Start))
+			endB := v.snapCRLF(runeIdxToByte(v.text, ke.End))
 			v.selStart = startB
 			v.selEnd = endB
 			v.ensureCaretVisible()
@@ -1101,9 +1186,10 @@ func (s RequestEditorStyle) Layout(gtx layout.Context) layout.Dimensions {
 			data, err := io.ReadAll(rd)
 			_ = rd.Close()
 			if err == nil && len(data) > 0 {
+				pasted := normalizeNewlines(string(data), v.eol())
 				start, end := v.normSel()
-				if v.Replace(start, end, string(data)) {
-					caret := start + len(data)
+				if v.Replace(start, end, pasted) {
+					caret := start + len(pasted)
 					v.selStart = caret
 					v.selEnd = caret
 					v.ensureCaretVisible()
@@ -1150,8 +1236,8 @@ func (s RequestEditorStyle) Layout(gtx layout.Context) layout.Dimensions {
 				v.pushIMEState(gtx)
 			case key.NameReturn, key.NameEnter:
 				start, end := v.normSel()
-				if v.Replace(start, end, "\n") {
-					caret := start + 1
+				if eol := v.eol(); v.Replace(start, end, eol) {
+					caret := start + len(eol)
 					v.selStart = caret
 					v.selEnd = caret
 					v.ensureCaretVisible()
@@ -1472,6 +1558,9 @@ func (s RequestEditorStyle) Layout(gtx layout.Context) layout.Dimensions {
 		v.anchorValid = true
 	}
 	v.prevFrameScrY = v.scrollY
+	if !s.Wrap {
+		v.settleLineWidth(innerW)
+	}
 
 	return layout.Dimensions{Size: size}
 }
@@ -1502,8 +1591,6 @@ func (v *RequestEditor) paintChunk(
 			if m.start >= absEnd {
 				break
 			}
-			// the current match gets the highlight fill below; two fills on
-			// the same run darken it until the glyphs stop reading
 			if hasHL && m.start == v.highlightStart && m.end == v.highlightEnd {
 				continue
 			}
@@ -1566,6 +1653,9 @@ func (v *RequestEditor) paintChunk(
 		}
 		if lineW > v.maxLineWidth {
 			v.maxLineWidth = lineW
+		}
+		if lineW > v.frameLineW {
+			v.frameLineW = lineW
 		}
 	}
 
@@ -1634,11 +1724,8 @@ func (v *RequestEditor) paintVarHighlights(
 		if !wrap {
 			startRune := byteToRuneIdx(chunkText, s)
 			endRune := byteToRuneIdx(chunkText, e)
-			colToPx := func(c int) int {
-				return (advance * fixed.Int26_6(c)).Round()
-			}
-			x1 := colToPx(startRune) - v.scrollX
-			x2 := colToPx(endRune) - v.scrollX
+			x1 := v.colX(advance, startRune)
+			x2 := v.colX(advance, endRune)
 			segs = append(segs, image.Rect(x1, yOff, x2, chunkBottom))
 		} else {
 			startX, startLine := widgets.CaretXYInWrap(glyphs, s)
@@ -1773,10 +1860,7 @@ func (v *RequestEditor) paintCaret(
 	if !wrap {
 		chunkText := v.text[chunkStart:chunkEnd]
 		caretRune := byteToRuneIdx(chunkText, caretByte)
-		colToPx := func(c int) int {
-			return (advance * fixed.Int26_6(c)).Round()
-		}
-		x = colToPx(caretRune) - v.scrollX
+		x = v.colX(advance, caretRune)
 		y = yOff
 	} else {
 		xPx, subLine := widgets.CaretXYInWrap(glyphs, caretByte)

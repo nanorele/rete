@@ -12,12 +12,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	"rete/internal/faker"
 	"rete/internal/model"
 	"rete/internal/persist"
 	"rete/internal/ui/collections"
 	"rete/internal/ui/theme"
 	"rete/internal/ui/widgets"
+	"rete/pkg/faker"
 
 	"github.com/nanorele/gio/app"
 	"github.com/nanorele/gio/f32"
@@ -772,6 +772,9 @@ func (ed *Editor) validateScenario() []string {
 		if n.Kind.IsRequest() && n.Kind != KindWSSend && strings.TrimSpace(n.URLEd.Text()) == "" {
 			warns = append(warns, "empty URL: "+n.DisplayName())
 		}
+		if n.Kind.IsRequest() && ed.envGone(n.EnvID) {
+			warns = append(warns, "missing environment: "+n.DisplayName())
+		}
 	}
 	hasWSSend, hasKeepOpen := false, false
 	for _, n := range ed.Scenario.Nodes {
@@ -790,6 +793,9 @@ func (ed *Editor) validateScenario() []string {
 		if n.Kind != KindLoop {
 			continue
 		}
+		if _, valid := loopIterations(n.CountEd.Text()); !valid && strings.TrimSpace(n.LoopSrcEd.Text()) == "" {
+			warns = append(warns, "invalid loop count: "+n.DisplayName())
+		}
 		for _, o := range ed.Scenario.Nodes {
 			if o == n || o.Kind != KindLoop {
 				continue
@@ -806,12 +812,39 @@ func (ed *Editor) validateScenario() []string {
 	return warns
 }
 
+func (ed *Editor) syncFrameEnvs(host *Host) {
+	ed.frameEnvs = map[string]map[string]string{}
+	if host.ActiveEnv != nil {
+		ed.frameEnvs[""] = host.ActiveEnv()
+	}
+	if host.EnvVars == nil {
+		return
+	}
+	for _, n := range ed.Scenario.Nodes {
+		if n.EnvID == "" {
+			continue
+		}
+		if _, ok := ed.frameEnvs[n.EnvID]; !ok {
+			ed.frameEnvs[n.EnvID] = host.EnvVars(n.EnvID)
+		}
+	}
+}
+
+func (ed *Editor) envGone(id string) bool {
+	if id == "" {
+		return false
+	}
+	m, known := ed.frameEnvs[id]
+	return known && m == nil
+}
+
 func (ed *Editor) ToggleRun(host *Host) {
 	ed.redraw = true
 	if ed.Runner.Running() {
 		ed.Runner.Stop()
 		return
 	}
+	ed.syncFrameEnvs(host)
 	ed.note = ""
 	if warns := ed.validateScenario(); len(warns) > 0 {
 		ed.note = warnNote + strings.Join(warns, " · ")
@@ -1204,20 +1237,12 @@ func (ed *Editor) Layout(gtx layout.Context, th *material.Theme, host *Host) lay
 		ed.envOpts = nil
 	}
 
-	ed.frameEnvs = map[string]map[string]string{}
-	if host.ActiveEnv != nil {
-		ed.frameEnvs[""] = host.ActiveEnv()
-	}
+	ed.syncFrameEnvs(host)
 	ed.setVarNames = map[string]bool{}
 	for _, n := range ed.Scenario.Nodes {
 		if n.Kind == KindSetVar {
 			if name := n.VarNameEd.Text(); name != "" {
 				ed.setVarNames[name] = true
-			}
-		}
-		if n.EnvID != "" && host.EnvVars != nil {
-			if _, ok := ed.frameEnvs[n.EnvID]; !ok {
-				ed.frameEnvs[n.EnvID] = host.EnvVars(n.EnvID)
 			}
 		}
 	}
@@ -1527,8 +1552,8 @@ func (ed *Editor) missingVars(n *Node) []string {
 	if len(used) == 0 {
 		return nil
 	}
-	env := ed.frameEnvs[n.EnvID]
-	if env == nil {
+	env, known := ed.frameEnvs[n.EnvID]
+	if !known {
 		env = ed.frameEnvs[""]
 	}
 	var missing []string
@@ -3783,10 +3808,9 @@ func (ed *Editor) drawNode(gtx layout.Context, th *material.Theme, n *Node) {
 		endLbl := "iteration end · ×"
 		if src := strings.TrimSpace(n.LoopSrcEd.Text()); src != "" {
 			endLbl = "iteration end · each " + src
-		} else if cnt := strings.TrimSpace(n.CountEd.Text()); cnt != "" {
-			endLbl += cnt
 		} else {
-			endLbl += "1"
+			cnt, _ := loopIterations(n.CountEd.Text())
+			endLbl += strconv.Itoa(cnt)
 		}
 		loopCol := loopText()
 		lblSp := ed.csp(10)
@@ -4288,7 +4312,13 @@ func (ed *Editor) nodeFromRequest(name string, req *model.ParsedRequest, x, y fl
 		n.Method = req.Method
 	}
 	n.URLEd.SetText(req.URL)
-	n.BodyEd.SetText(req.Body)
+	switch kind {
+	case KindGQLRequest:
+		n.BodyEd.SetText(req.GQLQuery)
+		n.VarsEd.SetText(req.GQLVariables)
+	case KindRequest:
+		n.BodyEd.SetText(req.Body)
+	}
 	if len(req.Headers) > 0 {
 		keys := make([]string, 0, len(req.Headers))
 		for k := range req.Headers {

@@ -2,7 +2,8 @@ package fontsubset
 
 import (
 	"errors"
-	"fmt"
+
+	"rete/pkg/errs"
 )
 
 func Subset(ttf []byte, shouldRemove func(r rune) bool) ([]byte, error) {
@@ -11,7 +12,7 @@ func Subset(ttf []byte, shouldRemove func(r rune) bool) ([]byte, error) {
 	}
 	f, err := parseSFNT(ttf)
 	if err != nil {
-		return nil, fmt.Errorf("fontsubset: %w", err)
+		return nil, errs.Wrap("fontsubset", err)
 	}
 	cmapT, ok := f.tables[tagCmap]
 	if !ok {
@@ -19,7 +20,7 @@ func Subset(ttf []byte, shouldRemove func(r rune) bool) ([]byte, error) {
 	}
 	pairs, err := parseUnicodeCmap(cmapT.data)
 	if err != nil {
-		return nil, fmt.Errorf("fontsubset: %w", err)
+		return nil, errs.Wrap("fontsubset", err)
 	}
 	kept := pairs[:0]
 	for _, p := range pairs {

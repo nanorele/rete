@@ -17,10 +17,8 @@ import (
 	"github.com/nanorele/gio/widget"
 )
 
-// handleEvents processes all module-level widget events once per frame.
 func (s *UIState) handleEvents(gtx layout.Context) {
 	s.pollPointer(gtx)
-	// Start / Stop.
 	for s.StartBtn.Clicked(gtx) {
 		switch {
 		case s.Proxy.Running():
@@ -37,10 +35,9 @@ func (s *UIState) handleEvents(gtx layout.Context) {
 				s.MarkDirty()
 			}
 		}
-		s.host.Window.Invalidate() // refresh title-bar proxy status
+		s.host.Window.Invalidate()
 	}
 
-	// Clear with confirmation.
 	for s.ClearBtn.Clicked(gtx) {
 		if s.Store.Len() > 0 || s.Proxy.WS.Len() > 0 {
 			s.ClearConfirmOpen = true
@@ -64,7 +61,6 @@ func (s *UIState) handleEvents(gtx layout.Context) {
 		}
 	}
 
-	// View switcher.
 	for s.SegHistory.Clicked(gtx) {
 		s.View = ViewHistory
 		s.MarkDirty()
@@ -89,7 +85,6 @@ func (s *UIState) handleEvents(gtx layout.Context) {
 		s.WSCtxOpen = false
 	}
 
-	// Inspector tabs / render modes / sections.
 	for s.TabReq.Clicked(gtx) {
 		s.ActTab = 0
 	}
@@ -135,7 +130,6 @@ func (s *UIState) handleEvents(gtx layout.Context) {
 			s.MarkDirty()
 		}
 	}
-	// Inspector action row (bus stubs) + copy.
 	for s.InspCopy.Clicked(gtx) {
 		if f := s.inspectedFlow(); f != nil {
 			copyText(gtx, flowAsText(f, s.ActTab == 1))
@@ -143,7 +137,6 @@ func (s *UIState) handleEvents(gtx layout.Context) {
 		}
 	}
 
-	// Manual interception.
 	if s.InterceptSwitch.Update(gtx) {
 		s.Proxy.Manual.SetOn(s.InterceptSwitch.Value)
 		if s.InterceptSwitch.Value {
@@ -158,7 +151,6 @@ func (s *UIState) handleEvents(gtx layout.Context) {
 	s.handleInterceptDecisions(gtx)
 	s.viewRowEvents(gtx)
 
-	// Row context menu + annotate.
 	s.handleContextEvents(gtx)
 }
 
@@ -184,9 +176,6 @@ func secondaryPress(gtx layout.Context, tag event.Tag) bool {
 	return hit
 }
 
-// viewRowEvents polls the central-view list rows. Like the sidebar, these
-// MUST be polled here (before the view's material.List renders) rather than
-// inside the List element closures, which never receive the events.
 func (s *UIState) viewRowEvents(gtx layout.Context) {
 	switch s.View {
 	case ViewHistory:
@@ -202,7 +191,6 @@ func (s *UIState) viewRowEvents(gtx layout.Context) {
 			}
 		}
 		if s.HideNoiseSw.Update(gtx) {
-			// filter refresh only
 		}
 		clear(s.wsRowLive)
 		for id, w := range s.rowLive {
@@ -277,11 +265,7 @@ func resetRowSlots(slots []*widget.Clickable, n int) []*widget.Clickable {
 	return slots
 }
 
-// sidebarEvents processes zone-B (accordion) widget events. It MUST run
-// within the sidebar layout pass so the polled widgets are laid out in the same
-// subtree; polling them from zone C (handleEvents) never receives events.
 func (s *UIState) sidebarEvents(gtx layout.Context) {
-	// Accordion section headers.
 	for s.SecTargetsHdr.Clicked(gtx) {
 		s.SecTargetsOpen = !s.SecTargetsOpen
 		s.MarkDirty()
@@ -305,7 +289,6 @@ func (s *UIState) sidebarEvents(gtx layout.Context) {
 
 	s.handleCAEvents(gtx)
 
-	// Decrypt HTTPS toggle.
 	if s.DecryptSwitch.Update(gtx) {
 		if s.DecryptSwitch.Value {
 			if s.Proxy.CA() == nil {
@@ -619,7 +602,8 @@ func (s *UIState) handleCAEvents(gtx layout.Context) {
 		case !isAdminFn():
 			s.host.Elevate(&s.CABanner, "--mitm-remove-ca")
 		default:
-			s.startCAJob("Removing CA…", func() caJobResult { return removeTrustJob("CA removed from trust store") })
+			ca := s.Proxy.CA()
+			s.startCAJob("Removing CA…", func() caJobResult { return removeTrustJob(ca, "CA removed from trust store") })
 		}
 	}
 	for s.ExportPEMBtn.Clicked(gtx) {
@@ -673,7 +657,6 @@ func (s *UIState) exportCA(der bool) {
 	_ = RevealInExplorer(path)
 }
 
-// handleInterceptDecisions processes Forward/Drop on the head of the queue.
 func (s *UIState) handleInterceptDecisions(gtx layout.Context) {
 	q := s.Proxy.Manual.Queue()
 	if len(q) == 0 {
@@ -700,7 +683,6 @@ func (s *UIState) handleInterceptDecisions(gtx layout.Context) {
 	}
 }
 
-// handleContextEvents handles the history row context menu + annotate popup.
 func (s *UIState) handleContextEvents(gtx layout.Context) {
 	for s.CtxCopyURL.Clicked(gtx) {
 		if f := s.Store.FindByID(s.CtxFlowID); f != nil {
@@ -786,10 +768,6 @@ func (s *UIState) handleContextEvents(gtx layout.Context) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// Config persistence (debounced)
-// ---------------------------------------------------------------------------
-
 func (s *UIState) flushConfig(gtx layout.Context) {
 	if s.Dirty() {
 		s.saveAt = time.Now()
@@ -802,7 +780,7 @@ func (s *UIState) flushConfig(gtx layout.Context) {
 	if left < 0 {
 		s.savePending = false
 		cfg := s.SnapshotConfig()
-		go func() { _ = SaveConfig(cfg) }()
+		saveConfigAsync(cfg)
 		return
 	}
 	gtx.Execute(op.InvalidateCmd{At: gtx.Now.Add(left + 20*time.Millisecond)})

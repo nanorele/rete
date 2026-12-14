@@ -1,17 +1,21 @@
 package explorer
 
 import (
+	"errors"
 	"image"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
-	"rete/internal/browser"
-	"rete/internal/har"
+	"rete/internal/browser/embed"
 	harui "rete/internal/ui/har"
 	"rete/internal/ui/theme"
 	"rete/internal/ui/widgets"
+	"rete/pkg/har"
+	"rete/pkg/urlbar"
 
+	xexplorer "github.com/nanorele/gio-x/explorer"
 	"github.com/nanorele/gio/font"
 	"github.com/nanorele/gio/gesture"
 	"github.com/nanorele/gio/io/key"
@@ -24,8 +28,6 @@ import (
 	"github.com/nanorele/gio/widget"
 )
 
-// Layout draws the content area of the section: tab strip, address bar, the
-// page and the network panel.
 func (s *Section) Layout(gtx layout.Context, host *Host) layout.Dimensions {
 	s.ensure(host)
 	s.drain()
@@ -43,7 +45,9 @@ func (s *Section) Layout(gtx layout.Context, host *Host) layout.Dimensions {
 		off.Pop()
 	}
 	stack(s.layoutTabs)
-	stack(s.layoutToolbar)
+	if !s.windowed(s.activeTab()) {
+		stack(s.layoutToolbar)
+	}
 	stack(widgets.HLine)
 
 	bodyH := max(size.Y-y, 0)
@@ -131,7 +135,7 @@ func (s *Section) layoutTabMenu(gtx layout.Context) {
 }
 
 func (s *Section) navigate(t *Tab, input string) {
-	target := browser.NormalizeURL(input)
+	target := urlbar.Normalize(input)
 	if t == nil {
 		if s.selected() != nil {
 			s.newTabFor(s.SelectedID, target).typed = true
@@ -140,15 +144,18 @@ func (s *Section) navigate(t *Tab, input string) {
 	}
 	t.URL = target
 	t.typed = true
-	t.errText = ""
+	t.retryAfresh()
 	s.urlShown = ""
 	s.markDirty()
 	if t.page == nil || t.sess == nil {
+		if t.opening {
+			t.pendingNav = target
+		}
 		s.openTab(t)
 		return
 	}
 	sess, page := t.sess, t.page
-	go func() { _ = sess.Navigate(page, target) }()
+	go func() { _ = navigatePage(sess, page, target) }()
 	s.viewOf(t).Focus()
 	s.focusPage = true
 }
@@ -158,7 +165,7 @@ func (s *Section) reload(t *Tab) {
 		return
 	}
 	if t.page == nil || t.sess == nil {
-		t.errText = ""
+		t.retryAfresh()
 		s.openTab(t)
 		return
 	}
@@ -166,11 +173,23 @@ func (s *Section) reload(t *Tab) {
 	go func() { _ = sess.Reload(page) }()
 }
 
-// Reload reloads the page of the active tab.
 func (s *Section) Reload() { s.reload(s.activeTab()) }
 
-// FocusAddress moves the keyboard to the address bar.
-func (s *Section) FocusAddress() { s.urlFocused = true }
+func (s *Section) FocusAddress() {
+	if t := s.activeTab(); s.windowed(t) {
+		s.viewOf(t).Focus()
+		return
+	}
+	s.urlFocused = true
+}
+
+func (s *Section) windowed(t *Tab) bool {
+	if t == nil {
+		return false
+	}
+	p := s.profile(t.ProfileID)
+	return p != nil && p.Data.Unautomated()
+}
 
 func (s *Section) layoutToolbar(gtx layout.Context) layout.Dimensions {
 	th := s.host.Theme
@@ -203,8 +222,8 @@ func (s *Section) layoutToolbar(gtx layout.Context) layout.Dimensions {
 		}
 	}
 	shown := ""
-	if t != nil && !browser.IsBlank(t.URL) {
-		shown = browser.DisplayURL(t.URL)
+	if t != nil && !urlbar.IsBlank(t.URL) {
+		shown = urlbar.Display(t.URL)
 	}
 	typing := gtx.Focused(&s.URL) && s.urlEdited
 	if revert || t != s.urlTab || (!typing && shown != s.urlShown) {
@@ -214,6 +233,9 @@ func (s *Section) layoutToolbar(gtx layout.Context) layout.Dimensions {
 		}
 		s.urlTab, s.urlShown = t, shown
 		s.urlEdited = false
+	}
+	if s.urlFocused && s.windowed(t) {
+		s.urlFocused = false
 	}
 	if s.urlFocused {
 		s.urlFocused = false
@@ -243,19 +265,6 @@ func (s *Section) layoutToolbar(gtx layout.Context) layout.Dimensions {
 			s.reload(t)
 		}
 	}
-	for s.NetBtn.Clicked(gtx) {
-		s.NetOpen = !s.NetOpen
-		s.markDirty()
-	}
-	for s.ProfileBtn.Clicked(gtx) {
-		s.profileMenu = !s.profileMenu && len(s.Profiles) > 0
-	}
-	for _, p := range s.Profiles {
-		for p.Pick.Clicked(gtx) {
-			s.profileMenu = false
-			s.switchProfile(t, p.Data.ID)
-		}
-	}
 
 	reloadIcon := widgets.IconRefresh
 	if loading {
@@ -279,12 +288,6 @@ func (s *Section) layoutToolbar(gtx layout.Context) layout.Dimensions {
 			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 				return widgets.TextField(gtx, fieldTheme(th, theme.BgField), &s.URL, "Search or enter address", true, nil, 0, unit.Sp(12))
 			}),
-			gap,
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions { return s.layoutProfileChip(gtx, t) }),
-			gap,
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return iconBtn(gtx, &s.NetBtn, widgets.IconNetLog, true, s.NetOpen, bar)
-			}),
 		)
 	})
 	call := macro.Stop()
@@ -293,8 +296,6 @@ func (s *Section) layoutToolbar(gtx layout.Context) layout.Dimensions {
 	return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, dims.Size.Y)}
 }
 
-// switchProfile moves a tab to another profile: the page is closed in the old
-// browser and reopened, at the same address, in the browser of the new one.
 func (s *Section) switchProfile(t *Tab, id string) {
 	if s.profile(id) == nil {
 		return
@@ -307,6 +308,16 @@ func (s *Section) switchProfile(t *Tab, id string) {
 	if t.ProfileID == id {
 		return
 	}
+	if window, _ := s.windowTab(id); window != nil {
+		target, typed := t.URL, t.typed
+		s.closeTab(slices.Index(s.Tabs, t))
+		s.setActive(slices.Index(s.Tabs, window))
+		if !urlbar.IsBlank(target) && !sameAddress(target, window.URL) {
+			s.navigate(window, target)
+			window.typed = typed
+		}
+		return
+	}
 	old := t.ProfileID
 	sess, page := t.sess, t.page
 	s.unbind(t)
@@ -314,6 +325,38 @@ func (s *Section) switchProfile(t *Tab, id string) {
 	s.SelectedID = id
 	s.dropPage(old, sess, page)
 	s.markDirty()
+}
+
+func (s *Section) layoutStripTools(gtx layout.Context) layout.Dimensions {
+	t := s.activeTab()
+	for s.NetBtn.Clicked(gtx) {
+		s.NetOpen = !s.NetOpen
+		s.markDirty()
+	}
+	for s.ProfileBtn.Clicked(gtx) {
+		s.profileMenu = !s.profileMenu && len(s.Profiles) > 0
+	}
+	for _, p := range s.Profiles {
+		for p.Pick.Clicked(gtx) {
+			s.profileMenu = false
+			s.switchProfile(t, p.Data.ID)
+		}
+	}
+	h := gtx.Constraints.Min.Y
+	gtx.Constraints.Min = image.Point{}
+	rec := op.Record(gtx.Ops)
+	dims := layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions { return s.layoutProfileChip(gtx, t) }),
+		layout.Rigid(layout.Spacer{Width: unit.Dp(4)}.Layout),
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			return iconBtn(gtx, &s.NetBtn, widgets.IconNetLog, true, s.NetOpen, theme.BgDark)
+		}),
+	)
+	call := rec.Stop()
+	off := op.Offset(image.Pt(0, max(h-dims.Size.Y, 0)/2)).Push(gtx.Ops)
+	call.Add(gtx.Ops)
+	off.Pop()
+	return layout.Dimensions{Size: image.Pt(dims.Size.X, max(h, dims.Size.Y))}
 }
 
 func (s *Section) layoutProfileChip(gtx layout.Context, t *Tab) layout.Dimensions {
@@ -336,8 +379,6 @@ func (s *Section) layoutProfileChip(gtx layout.Context, t *Tab) layout.Dimension
 				Shortcut: p.Data.Engine.Label(),
 				Click:    &p.Pick,
 				Checked:  p.Data.ID == id,
-				// The name is tinted with the profile color, readable on the
-				// menu both at rest and under the pointer.
 				LabelCol: labelOn(labelOn(profileColor(p.Data.Color), theme.BgMenu), theme.BgHover),
 			})
 		}
@@ -350,8 +391,6 @@ func (s *Section) layoutProfileChip(gtx layout.Context, t *Tab) layout.Dimension
 	return dims
 }
 
-// layoutWeb draws what lies under the embedded page: the state of a tab that
-// has no page yet, or the last frame of the page while it is hidden.
 func (s *Section) layoutWeb(gtx layout.Context) layout.Dimensions {
 	th := s.host.Theme
 	size := gtx.Constraints.Max
@@ -362,7 +401,7 @@ func (s *Section) layoutWeb(gtx layout.Context) layout.Dimensions {
 	}
 	for s.RetryBtn.Clicked(gtx) {
 		if t != nil {
-			t.errText = ""
+			t.retryAfresh()
 		}
 	}
 	if t == nil {
@@ -415,8 +454,6 @@ func (s *Section) netHeight(gtx layout.Context, bodyH int) int {
 		if !ok {
 			break
 		}
-		// Positions arrive relative to the handle, which moves with the
-		// panel: anchor them to the section before taking deltas.
 		pos := e.Position.Y + float32(s.netTop)
 		switch e.Kind {
 		case pointer.Press:
@@ -442,8 +479,6 @@ func (s *Section) layoutNetHandle(gtx layout.Context) layout.Dimensions {
 	return widgets.ResizeHandle(gtx, &s.netDrag, gesture.Vertical, theme.BgDark)
 }
 
-// netRuntime is the profile whose journal the network panel shows: the one
-// of the active tab, or the selected profile when no tab is open.
 func (s *Section) netRuntime() *runtime {
 	id := s.SelectedID
 	if t := s.activeTab(); t != nil {
@@ -647,7 +682,14 @@ func (s *Section) exportHAR(rt *runtime) {
 			s.post(func() { s.setNetNote(note, failed) })
 		}()
 		w, err := create(safeName(name) + ".har")
-		if err != nil || w == nil {
+		switch {
+		case errors.Is(err, xexplorer.ErrUserDecline):
+			return
+		case err != nil:
+			note, failed = "Export failed: "+err.Error(), true
+			return
+		case w == nil:
+			note, failed = "Export is not available on this system.", true
 			return
 		}
 		doc := rt.log.Snapshot()
@@ -690,8 +732,6 @@ func safeName(name string) string {
 	return "requests"
 }
 
-// RecordedRequests is the number of requests the network panel currently
-// lists for the profile it shows.
 func (s *Section) RecordedRequests() int {
 	if !s.loaded {
 		return 0
@@ -703,7 +743,6 @@ func (s *Section) RecordedRequests() int {
 	return len(rt.view.Doc.Entries)
 }
 
-// HandleSearchShortcut routes Ctrl+F to the body viewer of the network panel.
 func (s *Section) HandleSearchShortcut(gtx layout.Context) {
 	if !s.loaded || !s.NetOpen {
 		return
@@ -713,9 +752,6 @@ func (s *Section) HandleSearchShortcut(gtx layout.Context) {
 	}
 }
 
-// bringToFront asks the browser of a profile to show the tab of t. The
-// browser has one window per profile, so switching between tabs of a profile
-// is a tab switch inside that window.
 func (s *Section) bringToFront(rt *runtime, t *Tab) {
 	if rt.activating == t.page || time.Now().Before(rt.retryAt) {
 		return
@@ -740,11 +776,6 @@ func (s *Section) bringToFront(rt *runtime, t *Tab) {
 	}()
 }
 
-// EndFrame places the embedded page for the frame that was just laid out. It
-// must run after the whole window is laid out: blocked tells that something
-// drawn by the application (a menu, a dialog) overlaps the content area.
-// A native window always paints above the application's own drawing, so the
-// page is swapped for a snapshot of itself while it is blocked.
 func (s *Section) EndFrame(blocked bool) {
 	if !s.loaded {
 		return
@@ -756,17 +787,13 @@ func (s *Section) EndFrame(blocked bool) {
 		s.drain()
 		s.flushSave(false)
 	}
-	var want *browser.View
+	var want *embed.View
 	t := s.activeTab()
 	if v := s.viewOf(t); visible && v.Alive() {
 		if rt := s.runtimes[t.ProfileID]; rt != nil {
 			if rt.front != t.page {
 				s.bringToFront(rt, t)
 			}
-			// A window already on screen stays there while the browser
-			// switches tabs, as in any browser. A window that was hidden
-			// waits until it shows the right tab, so the tab it showed last
-			// is never flashed.
 			if rt.front == t.page || s.shown == v {
 				want = v
 			}
@@ -777,8 +804,6 @@ func (s *Section) EndFrame(blocked bool) {
 		}
 	}
 	if s.shown != nil && s.shown != want {
-		// Something else takes its place for a while: another section, the
-		// page of another profile. The browser is told it is off screen.
 		s.shown.Rest()
 		s.shown = nil
 		s.blockStep = 0
@@ -793,12 +818,10 @@ func (s *Section) EndFrame(blocked bool) {
 		blocked = false
 	}
 	if !want.Ready() {
-		// The page area inside the browser frame is still being measured:
-		// the view shows itself once it is known, given frames to do so.
 		s.invalidate()
 	}
 	if !blocked {
-		if browser.RevealAfterFrame && s.blockStep > 0 && s.hasSnap && s.shown != want && !s.revealing {
+		if embed.RevealAfterFrame && s.blockStep > 0 && s.hasSnap && s.shown != want && !s.revealing {
 			s.revealing = true
 			s.invalidate()
 			return
@@ -825,8 +848,6 @@ func (s *Section) EndFrame(blocked bool) {
 		s.blockStep = 1
 		s.invalidate()
 	case 1:
-		// The frame being submitted now is the first one that paints the
-		// snapshot; the page is hidden once it is on screen.
 		s.blockStep = 2
 		s.invalidate()
 	default:

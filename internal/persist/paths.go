@@ -10,6 +10,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"rete/pkg/errs"
 )
 
 const (
@@ -30,9 +32,11 @@ func ConfigDir() string {
 	if p := configPathOverride.Load(); p != nil && *p != "" {
 		return *p
 	}
-	configDir, err := os.UserConfigDir()
+	configDir, err := userConfigBase()
 	if err != nil {
-		configDir = "."
+		appDir := filepath.Join(os.TempDir(), appDirName)
+		_ = os.MkdirAll(appDir, 0700)
+		return appDir
 	}
 	appDir := filepath.Join(configDir, appDirName)
 	migrateLegacyOnce.Do(func() {
@@ -40,6 +44,25 @@ func ConfigDir() string {
 	})
 	_ = os.MkdirAll(appDir, 0755)
 	return appDir
+}
+
+func ConfigDirErr() error {
+	if p := configPathOverride.Load(); p != nil && *p != "" {
+		return nil
+	}
+	_, err := userConfigBase()
+	return err
+}
+
+func userConfigBase() (string, error) {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "", errs.Wrap("user config dir unavailable", err)
+	}
+	if !filepath.IsAbs(dir) {
+		return "", errs.Wrap("user config dir is not absolute", nil)
+	}
+	return dir, nil
 }
 
 func migrateLegacyConfigDir(oldDir, newDir string) error {

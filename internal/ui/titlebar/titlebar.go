@@ -1,7 +1,6 @@
 package titlebar
 
 import (
-	"github.com/nanorele/gio/font"
 	"image"
 	"image/color"
 	"strconv"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/nanorele/gio/app"
 	"github.com/nanorele/gio/f32"
+	"github.com/nanorele/gio/font"
 	"github.com/nanorele/gio/io/event"
 	"github.com/nanorele/gio/io/pointer"
 	"github.com/nanorele/gio/io/system"
@@ -41,7 +41,6 @@ type Bar struct {
 	OnNetToggle  func()
 	OnNetCancel  func()
 
-	// MITM proxy status block (shown centered while the proxy runs).
 	MITMShow   bool
 	MITMActive bool
 	MITMAddr   string
@@ -159,7 +158,6 @@ func (b *Bar) layoutSettingsBtn(gtx layout.Context, th *material.Theme, win *app
 	}
 
 	return b.SettingsBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-
 		clientArea(gtx, btnSize)
 
 		bg := theme.Bg
@@ -202,7 +200,6 @@ func (b *Bar) layoutBugBtn(gtx layout.Context, th *material.Theme, bugReportURL 
 	}
 
 	return b.BugReportBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-
 		clientArea(gtx, btnSize)
 
 		bg := theme.Bg

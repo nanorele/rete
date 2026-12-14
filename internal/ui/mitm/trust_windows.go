@@ -6,12 +6,13 @@ import (
 	"crypto/sha1"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"os/exec"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
+
+	"rete/pkg/errs"
 )
 
 const trustInstalledTTL = 30 * time.Second
@@ -46,32 +47,48 @@ func InvalidateTrustCache() {
 	trustMu.Unlock()
 }
 
+var runCertutilFn = runCertutil
+
+func runCertutil(args ...string) ([]byte, error) {
+	cmd := exec.Command("certutil", args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+	return cmd.CombinedOutput()
+}
+
 func InstallTrust(certPath string) error {
 	if !IsAdmin() {
 		return errors.New("trust store install requires Administrator")
 	}
-	cmd := exec.Command("certutil", "-addstore", "-f", "Root", certPath)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
-	out, err := cmd.CombinedOutput()
+	out, err := runCertutilFn("-addstore", "-f", "Root", certPath)
 	if err != nil {
-		return fmt.Errorf("certutil failed: %w: %s", err, strings.TrimSpace(string(out)))
+		return errs.New("certutil failed: "+err.Error()+": "+strings.TrimSpace(string(out)), err)
 	}
 	InvalidateTrustCache()
 	return nil
 }
 
-func UninstallTrust() error {
-	if !IsAdmin() {
+func UninstallTrust(ca *CA) error {
+	if !isAdminFn() {
 		return errors.New("trust store removal requires Administrator")
 	}
-	cmd := exec.Command("certutil", "-delstore", "Root", caCommonName)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
-	out, err := cmd.CombinedOutput()
+	id := caCommonName
+	if hash := caThumbprint(ca); hash != "" && trustHashInstalledLive(hash) {
+		id = hash
+	}
+	out, err := runCertutilFn("-delstore", "Root", id)
 	if err != nil {
-		return fmt.Errorf("certutil failed: %w: %s", err, strings.TrimSpace(string(out)))
+		return errs.New("certutil failed: "+err.Error()+": "+strings.TrimSpace(string(out)), err)
 	}
 	InvalidateTrustCache()
 	return nil
+}
+
+func caThumbprint(ca *CA) string {
+	if ca == nil || ca.Cert == nil {
+		return ""
+	}
+	sum := sha1.Sum(ca.Cert.Raw)
+	return hex.EncodeToString(sum[:])
 }
 
 func TrustInstalled() bool {
@@ -106,8 +123,7 @@ func TrustInstalledFor(ca *CA) bool {
 	if ca == nil || ca.Cert == nil {
 		return false
 	}
-	sum := sha1.Sum(ca.Cert.Raw)
-	hash := hex.EncodeToString(sum[:])
+	hash := caThumbprint(ca)
 
 	trustMu.Lock()
 	if trustForHash != hash {
@@ -144,9 +160,7 @@ func TrustInstalledFor(ca *CA) bool {
 }
 
 func trustHashInstalledLive(hash string) bool {
-	cmd := exec.Command("certutil", "-store", "Root", hash)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
-	out, err := cmd.CombinedOutput()
+	out, err := runCertutilFn("-store", "Root", hash)
 	if err != nil {
 		return false
 	}
@@ -155,9 +169,7 @@ func trustHashInstalledLive(hash string) bool {
 }
 
 func trustInstalledLive() bool {
-	cmd := exec.Command("certutil", "-store", "Root", caCommonName)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
-	out, err := cmd.CombinedOutput()
+	out, err := runCertutilFn("-store", "Root", caCommonName)
 	if err != nil {
 		return false
 	}

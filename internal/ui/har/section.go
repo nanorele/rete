@@ -1,15 +1,14 @@
 package har
 
 import (
-	"fmt"
 	"image"
 	"image/color"
 	"io"
 	"strconv"
 
-	"rete/internal/har"
 	"rete/internal/ui/theme"
 	"rete/internal/ui/widgets"
+	"rete/pkg/har"
 
 	"github.com/nanorele/gio/app"
 	"github.com/nanorele/gio/font"
@@ -436,11 +435,11 @@ func humanSize(n int64) string {
 	case n < 0:
 		return "-"
 	case n < 1024:
-		return fmt.Sprintf("%dB", n)
+		return strconv.FormatInt(n, 10) + "B"
 	case n < 1024*1024:
-		return fmt.Sprintf("%.1fK", float64(n)/1024)
+		return strconv.FormatFloat(float64(n)/1024, 'f', 1, 64) + "K"
 	default:
-		return fmt.Sprintf("%.1fM", float64(n)/(1024*1024))
+		return strconv.FormatFloat(float64(n)/(1024*1024), 'f', 1, 64) + "M"
 	}
 }
 

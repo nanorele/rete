@@ -1,6 +1,17 @@
 package workspace
 
 import (
+	"image"
+	"image/color"
+	"sort"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"rete/internal/ui/theme"
+	"rete/internal/ui/widgets"
+	"rete/pkg/syntax"
+
 	"github.com/nanorele/gio/font"
 	"github.com/nanorele/gio/gesture"
 	"github.com/nanorele/gio/io/event"
@@ -12,15 +23,6 @@ import (
 	"github.com/nanorele/gio/text"
 	"github.com/nanorele/gio/unit"
 	"golang.org/x/image/math/fixed"
-	"image"
-	"image/color"
-	"rete/internal/ui/theme"
-	"rete/internal/ui/widgets"
-	"rete/pkg/syntax"
-	"sort"
-	"time"
-	"unicode"
-	"unicode/utf8"
 )
 
 const scrollbarFadeDur = 100 * time.Millisecond
@@ -39,6 +41,8 @@ type textCore struct {
 	scrollX int
 
 	maxLineWidth int
+	frameLineW   int
+	lineWStale   bool
 
 	highlightStart int
 	highlightEnd   int
@@ -181,6 +185,19 @@ func colAtPx(advance fixed.Int26_6, px int) int {
 	return int(int64(px) << 6 / int64(advance))
 }
 
+const paintXLimit = 1 << 22
+
+func colNearPx(advance fixed.Int26_6, px int) int {
+	if advance <= 0 {
+		return 0
+	}
+	return int((int64(px)<<6 + int64(advance)/2) / int64(advance))
+}
+
+func (v *textCore) colX(advance fixed.Int26_6, col int) int {
+	return min(max(colPx(advance, col)-v.scrollX, -paintXLimit), paintXLimit)
+}
+
 func (v *textCore) noWrapPaintWindow(
 	chunkStart, chunkEnd, innerW int,
 	advance fixed.Int26_6,
@@ -289,8 +306,6 @@ func (v *textCore) spansForChunk(chunkStart, chunkEnd int, sp theme.SyntaxPalett
 	return out
 }
 
-// tokenColorAt reports the colour the glyphs at off are painted in, so a search
-// highlight can be derived from the text it covers instead of from the accent.
 func (v *textCore) tokenColorAt(off int, sp theme.SyntaxPalette, bracketCycle bool, def color.NRGBA) color.NRGBA {
 	if len(v.tokens) == 0 {
 		return def
@@ -406,9 +421,6 @@ func (v *textCore) padWrapPlans() {
 	}
 }
 
-// invalidateWrapPlansFrom drops plans whose content may have changed, so it
-// also resets the mono-scan progress; invalidateAllWrapPlans is for geometry
-// changes and keeps it.
 func (v *textCore) invalidateWrapPlansFrom(line int) {
 	if line < 0 {
 		line = 0
@@ -519,12 +531,6 @@ func (v *textCore) ensureWrapPlan(
 	return p
 }
 
-// monoColumns reports the fixed column count a line of this span wraps into,
-// or 0 when the exact shaper has to run. Column arithmetic reproduces the
-// shaper's grapheme wrapping only for a monospaced face over printable ASCII
-// with no spaces — gio trims trailing whitespace at a break, which shifts the
-// following line. That restriction still covers what makes wrapping expensive:
-// multi-megabyte minified payloads on one logical line.
 func (v *textCore) monoColumns(p *wrapPlan, absStart, absEnd, innerW int) int {
 	if v.monoAdvance <= 0 || innerW <= 0 {
 		return 0
@@ -699,9 +705,6 @@ func (v *textCore) wrapMaxLineOf(line, chunkStart, chunkEnd int, gtx layout.Cont
 	return widgets.WrapMaxLine(glyphs)
 }
 
-// shapeChunkScratch shapes chunkText into the hit-test glyph buffer. The
-// result is only valid until the next shapeChunkScratch call on the same
-// textCore; painting uses paintScratch and is unaffected.
 func (v *textCore) shapeChunkScratch(gtx layout.Context, chunkText []byte, viewportW int) []widgets.WrapGlyph {
 	v.hitScratch = widgets.ShapeChunkForWrapInto(v.hitScratch, v.layoutShaper, v.layoutFont, v.layoutSize, gtx, chunkText, viewportW)
 	return v.hitScratch
@@ -927,7 +930,7 @@ func (v *textCore) coordToByteOffset(
 
 	if !wrap {
 		chunkRunes := utf8.RuneCount(chunkText)
-		col := int((fixed.I(posX+v.scrollX) + advance/2) / advance)
+		col := colNearPx(advance, posX+v.scrollX)
 		if col < 0 {
 			col = 0
 		}
@@ -1023,11 +1026,6 @@ func (v *textCore) scrollYForByte(off, lineH int, adv fixed.Int26_6, width int, 
 	return y + sub*lineH
 }
 
-// measureTailChunks fills exact heights for roughly one viewport of trailing
-// lines. Short chunks are measured through the same PaintColoredText call the
-// painter uses (into discarded ops): estimate-based row math differs from the
-// painted dims by a few px per chunk, and any mismatch makes the bottom pin
-// oscillate between geometry and paint frames.
 func (v *textCore) measureTailChunks(gtx layout.Context, lineH, fallbackH, innerW, innerH int, wrap bool) {
 	if !wrap || lineH <= 0 || innerW <= 0 {
 		return
@@ -1249,9 +1247,6 @@ func (v *textCore) SelectAll() {
 	v.dragPosValid = false
 }
 
-// pumpSelectionDrag replaces gesture.Drag for text selection: the drag gesture
-// grabs the pointer past the slop, and a grabbed pointer stops delivering
-// Scroll to the wheel handler until release.
 func (v *textCore) pumpSelectionDrag(gtx layout.Context, tag event.Tag) (dragged, released bool) {
 	for {
 		ev, ok := gtx.Event(pointer.Filter{
@@ -1346,9 +1341,19 @@ func (v *textCore) moveCaret(newPos int, extend bool) {
 	v.dragPosValid = false
 }
 
+func (v *textCore) snapCRLF(off int) int {
+	if off > 0 && off < len(v.text) && v.text[off-1] == '\r' && v.text[off] == '\n' {
+		return off - 1
+	}
+	return off
+}
+
 func (v *textCore) charLeft(off int) int {
 	if off <= 0 {
 		return 0
+	}
+	if off >= 2 && off <= len(v.text) && v.text[off-1] == '\n' && v.text[off-2] == '\r' {
+		return off - 2
 	}
 	_, sz := utf8.DecodeLastRune(v.text[:off])
 	return off - sz
@@ -1357,6 +1362,9 @@ func (v *textCore) charLeft(off int) int {
 func (v *textCore) charRight(off int) int {
 	if off >= len(v.text) {
 		return len(v.text)
+	}
+	if off >= 0 && v.text[off] == '\r' && off+1 < len(v.text) && v.text[off+1] == '\n' {
+		return off + 2
 	}
 	_, sz := utf8.DecodeRune(v.text[off:])
 	return off + sz
@@ -1396,9 +1404,6 @@ func (v *textCore) wordRight(off int) int {
 		}
 		i += sz
 	}
-	// The jump lands on the next word, but a line break ends it: skipping the
-	// separators straight through one dropped the caret into the middle of the
-	// following line instead of stopping at the end of the current one.
 	i = skipSeparatorsInLine(v.text, i)
 	if i > off {
 		return i
@@ -1505,10 +1510,6 @@ func (v *textCore) wrapLineMoveX(off, prefX, dir int, gtx layout.Context, viewpo
 	return v.wrapByteAt(line+1, nextStart, nextEnd, prefX, 0, gtx, viewportW)
 }
 
-// requestReveal defers scrolling [start,end) into view until the next layout,
-// where the wrap plan, line height and viewport extent are all known. Resolving
-// it earlier would have to guess the sub-line a wrapped match sits on and the
-// column it starts at, which is what made search jump to the wrong place.
 func (v *textCore) requestReveal(start, end int) {
 	if end < start {
 		start, end = end, start
@@ -1523,14 +1524,8 @@ func (v *textCore) cancelReveal() {
 	v.revealYValid = false
 }
 
-// SetRevealInset reserves a band at the top and bottom of the viewport that the
-// search panel floats over, so a match sitting under the panel still counts as
-// needing to be scrolled into the clear.
 func (v *textCore) SetRevealInset(px int) { v.revealInset = px }
 
-// ClearSearchCaret drops the current match's highlight without moving the
-// viewport. Closing the search box has to call it, otherwise the last match
-// stays visibly selected in a viewer that no longer has a search in it.
 func (v *textCore) ClearSearchCaret() {
 	hs, he := v.highlightStart, v.highlightEnd
 	v.highlightStart, v.highlightEnd = 0, 0
@@ -1540,9 +1535,6 @@ func (v *textCore) ClearSearchCaret() {
 	v.cancelReveal()
 }
 
-// RevealScreenY reports where the last revealed match landed, measured from the
-// top of the viewport. The search panel uses it to step out of the way when the
-// document is too short to scroll the match clear of it.
 func (v *textCore) RevealScreenY() (int, bool) { return v.revealY, v.revealYValid }
 
 func (v *textCore) RevealScreenX() (int, int) { return v.revealX1, v.revealX2 }
@@ -1655,19 +1647,45 @@ func (v *textCore) ensureCaretVisible() {
 		v.anchorValid = false
 	}
 	v.clampScroll()
+	v.ensureCaretColumnVisible()
 }
 
-// wrapSubLineEndX is where the fill of wrapped sub-line wl stops: the end of its
-// last glyph, not the viewport edge. Filling to the edge painted the sliver too
-// narrow to hold one more glyph as selected empty space right of the last
-// character, which showed up on every line that wrapped at the right margin.
+func (v *textCore) ensureCaretColumnVisible() {
+	innerW := v.layoutInnerW
+	if v.chunkHeightsWrap || v.lastCharAdv <= 0 || innerW <= 0 {
+		return
+	}
+	x := colPx(v.lastCharAdv, v.columnAt(v.selEnd))
+	margin := colPx(v.lastCharAdv, 2)
+	if margin > innerW/4 {
+		margin = innerW / 4
+	}
+	switch {
+	case x < v.scrollX+margin:
+		v.scrollX = max(x-margin, 0)
+	case x > v.scrollX+innerW-margin:
+		v.scrollX = x - innerW + margin
+	default:
+		return
+	}
+	if need := v.scrollX + innerW; v.scrollX > 0 && need > v.maxLineWidth {
+		v.maxLineWidth = need
+	}
+}
+
+func (v *textCore) settleLineWidth(innerW int) {
+	if !v.lineWStale {
+		return
+	}
+	v.lineWStale = false
+	w := v.frameLineW
+	if keep := v.scrollX + innerW; v.scrollX > 0 && keep > w {
+		w = keep
+	}
+	v.maxLineWidth = w
+}
+
 func wrapSubLineEndX(glyphs []widgets.WrapGlyph, wl, viewportW int) int {
-	// Past the far right of the sub-line is its last glyph, and the caret at the
-	// byte just after it resolves back to that glyph's trailing edge because the
-	// glyph carries the line break. Both lookups are binary searches, so this
-	// stays cheap when a chunk is painted with many highlights.
-	// The probe X stays well inside fixed.Int26_6 range: a larger one overflows
-	// to a negative and the hit test then answers with the line's first glyph.
 	end := widgets.ByteOffInWrap(glyphs, 1<<20, wl)
 	x, _ := widgets.CaretXYInWrap(glyphs, end)
 	if x > viewportW {
@@ -1712,11 +1730,8 @@ func (v *textCore) paintHighlight(
 		if hEnd <= hStart {
 			return
 		}
-		colToPx := func(c int) int {
-			return (advance * fixed.Int26_6(c)).Round()
-		}
-		x1 := colToPx(hStart) - v.scrollX
-		x2 := colToPx(hEnd) - v.scrollX
+		x1 := v.colX(advance, hStart)
+		x2 := v.colX(advance, hEnd)
 		cellH := chunkH
 		if v.lineBox > cellH {
 			cellH = v.lineBox

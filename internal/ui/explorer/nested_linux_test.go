@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"rete/internal/browser/wlnest"
+	"rete/pkg/wlnest"
 
 	"golang.org/x/sys/unix"
 )
@@ -108,8 +108,6 @@ func TestCopyInAPageThatIsNotShownStaysOutOfTheClipboard(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("XDG_RUNTIME_DIR", dir)
-	wlnest.Logf = t.Logf
-	t.Cleanup(func() { wlnest.Logf = func(string, ...any) {} })
 	first, firstClient := nestedServer(t)
 	second, secondClient := nestedServer(t)
 	s := &Section{}

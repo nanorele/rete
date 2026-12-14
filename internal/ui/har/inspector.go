@@ -7,12 +7,12 @@ import (
 	"strconv"
 	"strings"
 
-	"rete/internal/har"
 	"rete/internal/ui/binview"
 	"rete/internal/ui/settings"
 	"rete/internal/ui/theme"
 	"rete/internal/ui/widgets"
 	"rete/internal/ui/workspace"
+	"rete/pkg/har"
 	"rete/pkg/syntax"
 
 	"github.com/nanorele/gio/font"

@@ -3,12 +3,14 @@ package workspace
 import (
 	"io"
 	"os"
+	"sync"
+
 	"rete/internal/ui/binview"
 	"rete/internal/ui/settings"
-	"rete/internal/utils"
+	"rete/pkg/charset"
 	"rete/pkg/osopen"
 	"rete/pkg/syntax"
-	"sync"
+	"rete/pkg/textutil"
 )
 
 const previewBatchSize = 8 * 1024 * 1024
@@ -52,10 +54,6 @@ func looksLikeJSON(data []byte) bool {
 	return false
 }
 
-// loadPreviewFromFile renders the head of a saved response for the viewer. A
-// binary body comes back already formatted in binMode with loaded == totalSize,
-// so the "Load more" affordance stays hidden: the formatter caps what it shows
-// on its own and says so on its last line.
 func loadPreviewFromFile(path string, totalSize int64, state *JSONFormatterState, contentType string, binMode binview.Mode) (string, int64, bool, bool) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -85,21 +83,26 @@ func loadPreviewFromFile(path string, totalSize int64, state *JSONFormatterState
 		return result, totalSize, false, true
 	}
 
-	decoded := utils.DecodeBody(data, contentType)
+	decoded, consumed := decodePreviewChunk(charset.NewChunkDecoder(data, contentType), data, true, int64(n) >= totalSize)
 
 	var result string
 	if isJSON {
 		result = formatJSON(decoded, state)
 	} else {
-		result = utils.SanitizeBytes(decoded)
+		result = textutil.SanitizeBytes(decoded)
 	}
 	release()
-	return result, int64(n), isJSON, false
+	return result, int64(consumed), isJSON, false
 }
 
-// reformatBinaryResponse re-renders the saved body in the picker's current
-// mode. It reads synchronously: the formatter never takes more than MaxRender
-// bytes, so this is a small local read, not a download.
+func decodePreviewChunk(dec *charset.ChunkDecoder, data []byte, first, atEOF bool) ([]byte, int) {
+	decoded, consumed := dec.Decode(data, first, atEOF)
+	if consumed == 0 && len(data) > 0 {
+		return dec.Decode(data, first, true)
+	}
+	return decoded, consumed
+}
+
 func (t *RequestTab) reformatBinaryResponse() {
 	if t.respFile == "" {
 		return
@@ -134,34 +137,43 @@ func (t *RequestTab) loadMorePreview() {
 	win := t.window
 	isJSON := t.respIsJSON
 	contentType := t.respContentType
+	totalSize := t.respSize
 	reqID := t.requestID.Load()
+	state := t.jsonFmtState
 
 	go func() {
-		defer t.previewLoading.Store(false)
+		chunk := appendChunk{requestID: reqID, loadMore: true}
+		defer func() {
+			t.appendChan <- chunk
+			if win != nil {
+				win.Invalidate()
+			}
+		}()
 		f, err := os.Open(filePath)
 		if err != nil {
 			return
 		}
 		defer func() { _ = f.Close() }()
+		head := make([]byte, charsetSniffWindow)
+		hn, _ := f.ReadAt(head, 0)
 		_, _ = f.Seek(offset, io.SeekStart)
 
 		data, release := getPreviewBuf(readSize)
 		n, _ := io.ReadFull(f, data)
 		data = data[:n]
 
-		decoded := utils.DecodeBody(data, contentType)
+		dec := charset.NewChunkDecoder(head[:hn], contentType)
+		decoded, consumed := decodePreviewChunk(dec, data, false, offset+int64(n) >= totalSize)
 
-		var extra string
 		if isJSON {
 			t.jsonStateMu.Lock()
-			extra = formatJSON(decoded, t.jsonFmtState)
+			chunk.text = formatJSON(decoded, state)
 			t.jsonStateMu.Unlock()
 		} else {
-			extra = utils.SanitizeBytes(decoded)
+			chunk.text = textutil.SanitizeBytes(decoded)
 		}
 		release()
-		t.previewLoaded.Add(int64(n))
-		t.streamToEditor(reqID, extra, win)
+		chunk.consumed = int64(consumed)
 	}()
 }
 

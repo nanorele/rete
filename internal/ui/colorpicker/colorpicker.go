@@ -4,6 +4,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+
 	"rete/internal/ui/theme"
 	"rete/internal/ui/widgets"
 
@@ -134,8 +135,6 @@ const (
 	KindSyntax
 	KindTheme
 	KindEnv
-	// KindCustom is a picker opened by a section for a colour of its own;
-	// the section is told about every change.
 	KindCustom
 )
 

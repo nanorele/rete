@@ -26,11 +26,15 @@ func ExportPostman(env *model.ParsedEnvironment) []byte {
 		if strings.TrimSpace(v.Key) == "" {
 			continue
 		}
+		typ := v.Type
+		if typ == "" {
+			typ = "default"
+		}
 		values = append(values, map[string]any{
 			"key":     v.Key,
 			"value":   v.Value,
-			"type":    "default",
-			"enabled": true,
+			"type":    typ,
+			"enabled": !v.Disabled,
 		})
 	}
 	id := env.ID

@@ -1,7 +1,6 @@
 package mitm
 
 import (
-	"fmt"
 	"image"
 	"image/color"
 	"sort"
@@ -35,7 +34,7 @@ func histColWidth(i int) unit.Dp {
 	case 1:
 		return unit.Dp(66)
 	case 2:
-		return 0 // flex
+		return 0
 	case 3:
 		return unit.Dp(54)
 	case 4:
@@ -155,7 +154,6 @@ func (s *UIState) historyView(gtx layout.Context) layout.Dimensions {
 			}
 			s.RowClicks = resetRowSlots(s.RowClicks, len(flows))
 			s.RowMore = resetRowSlots(s.RowMore, len(flows))
-			// Row events are polled in viewRowEvents (outside the List).
 			live := false
 			dims := overlayList(s.host.Theme, &s.List).Layout(gtx, len(flows), func(gtx layout.Context, i int) layout.Dimensions {
 				w := s.flowRowWidgets(flows[i].ID)
@@ -175,7 +173,6 @@ func (s *UIState) historyView(gtx layout.Context) layout.Dimensions {
 	)
 }
 
-// historyHeader is a sortable column header row.
 func (s *UIState) historyHeader(gtx layout.Context) layout.Dimensions {
 	hH := gtx.Dp(unit.Dp(listHeaderDp))
 	fullW := gtx.Constraints.Max.X
@@ -253,7 +250,7 @@ func (s *UIState) flowRow(gtx layout.Context, f *Flow, w *rowWidgets, selected b
 			return layout.Inset{Top: unit.Dp(3), Bottom: unit.Dp(3), Left: unit.Dp(widgets.TableHInset), Right: unit.Dp(widgets.TableHInset)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 				cells := []func(gtx layout.Context) layout.Dimensions{
 					func(gtx layout.Context) layout.Dimensions {
-						return textCell(s.host.Theme, fmt.Sprintf("%d", f.ID), text.Start, muted, false)(gtx)
+						return textCell(s.host.Theme, strconv.FormatUint(f.ID, 10), text.Start, muted, false)(gtx)
 					},
 					methodCell(s.host.Theme, f.Method, bg),
 					hostCell(s.host.Theme, f, bg),
@@ -428,8 +425,6 @@ func (s *UIState) filteredFlows() []*Flow {
 		}
 	}
 
-	// SnapshotMeta hands back a cached slice, so filtering and sorting must
-	// build into a buffer of our own rather than reordering it in place.
 	out := s.flowFilterBuf[:0]
 	for _, f := range flows {
 		if hideNoise && isNoise(f) {
@@ -448,7 +443,6 @@ func (s *UIState) filteredFlows() []*Flow {
 			continue
 		}
 		if mimeFilter != "" {
-			// mime not stored in meta snapshot; approximate via path extension
 			if !strings.Contains(strings.ToLower(f.Path), mimeFilter) {
 				continue
 			}
@@ -542,10 +536,6 @@ func sortFlows(flows []*Flow, col string, asc bool) {
 	})
 }
 
-// ---------------------------------------------------------------------------
-// annotations / export helpers
-// ---------------------------------------------------------------------------
-
 func annotateColorKeys() []string {
 	return []string{"", "red", "orange", "yellow", "green", "blue"}
 }
@@ -569,17 +559,17 @@ func highlightColor(key string) color.NRGBA {
 func flowAsText(f *Flow, resp bool) string {
 	var b strings.Builder
 	if resp {
-		fmt.Fprintf(&b, "%s\n", f.Status)
+		b.WriteString(f.Status + "\n")
 		for _, h := range f.RespHeaders {
-			fmt.Fprintf(&b, "%s: %s\n", h[0], h[1])
+			b.WriteString(h[0] + ": " + h[1] + "\n")
 		}
 		b.WriteString("\n")
 		writeBodyText(&b, f.RespBody, f.RespHeaders)
 		return b.String()
 	}
-	fmt.Fprintf(&b, "%s %s %s\n", f.Method, f.Path, f.Version)
+	b.WriteString(f.Method + " " + f.Path + " " + f.Version + "\n")
 	for _, h := range f.ReqHeaders {
-		fmt.Fprintf(&b, "%s: %s\n", h[0], h[1])
+		b.WriteString(h[0] + ": " + h[1] + "\n")
 	}
 	b.WriteString("\n")
 	writeBodyText(&b, f.ReqBody, f.ReqHeaders)
@@ -598,17 +588,34 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
+func curlMethod(m string) string {
+	if m == "" {
+		return shellQuote(m)
+	}
+	for i := 0; i < len(m); i++ {
+		if m[i] < 'A' || m[i] > 'Z' {
+			return shellQuote(m)
+		}
+	}
+	return m
+}
+
 func asCurl(f *Flow) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "curl -X %s %s", f.Method, shellQuote(f.URL))
+	b.WriteString("curl -X " + curlMethod(f.Method) + " " + shellQuote(f.URL))
 	for _, h := range f.ReqHeaders {
 		if strings.EqualFold(h[0], "host") {
 			continue
 		}
-		fmt.Fprintf(&b, " \\\n  -H %s", shellQuote(h[0]+": "+h[1]))
+		b.WriteString(" \\\n  -H " + shellQuote(h[0]+": "+h[1]))
 	}
-	if len(f.ReqBody) > 0 {
-		fmt.Fprintf(&b, " \\\n  --data-binary %s", shellQuote(string(f.ReqBody)))
+	captured := int64(len(f.ReqBody))
+	switch {
+	case f.ReqSize > captured:
+		b.WriteString("\n# request body omitted: captured " + strconv.FormatInt(captured, 10) +
+			" of " + strconv.FormatInt(f.ReqSize, 10) + " bytes")
+	case captured > 0:
+		b.WriteString(" \\\n  --data-binary " + shellQuote(string(f.ReqBody)))
 	}
 	return b.String()
 }

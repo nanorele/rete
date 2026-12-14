@@ -1329,7 +1329,7 @@ func (ed *Editor) layoutNodeProps(gtx layout.Context, th *material.Theme, n *Nod
 		)
 		children = append(children, authCookieSections()...)
 		children = append(children,
-			hint("The node connects, optionally sends one message and collects replies for the wait window. With 'keep socket open' the connection stays alive so later WS Message nodes can send into it; otherwise it disconnects. Replies become the response body for conditions and Set Variable."),
+			hint("The node connects, optionally sends one message and collects replies for the wait window. With 'keep socket open' the connection stays alive so later WS Message nodes can send into it; otherwise it disconnects. Replies become the response body for conditions and Set Variable; several JSON replies are addressed by index: $.0.type, $.1.id."),
 		)
 		children = append(children, tailSections()...)
 	case KindWSSend:
@@ -1378,7 +1378,7 @@ func (ed *Editor) layoutNodeProps(gtx layout.Context, th *material.Theme, n *Nod
 				}
 				return ed.chipRow(gtx, th, btns, lbls, sel)
 			}),
-			hint("Sends the message into the socket opened by the nearest previous WebSocket node with 'keep socket open'. Replies collected during the wait window become the response body for conditions and Set Variable."),
+			hint("Sends the message into the socket opened by the nearest previous WebSocket node with 'keep socket open'. Replies collected during the wait window become the response body for conditions and Set Variable; several JSON replies are addressed by index: $.0.type, $.1.id."),
 		)
 		children = append(children, tailSections()...)
 	case KindGQLRequest:
@@ -1440,7 +1440,7 @@ func (ed *Editor) layoutNodeProps(gtx layout.Context, th *material.Theme, n *Nod
 				return ed.sectionLabel(gtx, th, short("Value ($.path / $header.Name / $status)", "Value"))
 			}),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return ed.borderedEditor(gtx, th, &n.VarValueEd, "$.data.token, $header.Set-Cookie, $status or literal")
+				return ed.borderedEditor(gtx, th, &n.VarValueEd, "$.data.token, $ (whole body), $header.Set-Cookie, $status or literal")
 			}),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions { return ed.warnBlock(gtx, th, n) }),
 			hint("Stored variables are available as {{name}} in URLs, headers, bodies and conditions of next nodes. $.path reads the last response body, $header.Name a response header, $status the code."),
@@ -1546,7 +1546,7 @@ func (ed *Editor) layoutEdgeProps(gtx layout.Context, th *material.Theme, e *Edg
 		for ed.condBtn[i].Clicked(gtx) {
 			if e.Cond != ck {
 				ed.pushHistory()
-				e.Cond = ck
+				e.setCond(ck)
 			}
 		}
 		children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -1566,7 +1566,7 @@ func (ed *Editor) layoutEdgeProps(gtx layout.Context, th *material.Theme, e *Edg
 		children = append(children,
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions { return ed.sectionLabel(gtx, th, "Field path") }),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return ed.borderedEditor(gtx, th, &e.ValueEd, "data.items.0.id")
+				return ed.borderedEditor(gtx, th, &e.ValueEd, "$.data.items.0.id")
 			}),
 		)
 	case CondArrayCount:
@@ -1583,7 +1583,7 @@ func (ed *Editor) layoutEdgeProps(gtx layout.Context, th *material.Theme, e *Edg
 				return ed.sectionLabel(gtx, th, lbl)
 			}),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return ed.borderedEditor(gtx, th, &e.ValueEd, "data.items")
+				return ed.borderedEditor(gtx, th, &e.ValueEd, "$.data.items")
 			}),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions { return ed.sectionLabel(gtx, th, "Comparison") }),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -1609,7 +1609,7 @@ func (ed *Editor) layoutEdgeProps(gtx layout.Context, th *material.Theme, e *Edg
 		children = append(children,
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions { return ed.sectionLabel(gtx, th, "Field path") }),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return ed.borderedEditor(gtx, th, &e.ValueEd, "data.status")
+				return ed.borderedEditor(gtx, th, &e.ValueEd, "$.data.status")
 			}),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions { return ed.sectionLabel(gtx, th, "Comparison") }),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {

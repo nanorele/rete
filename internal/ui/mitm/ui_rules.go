@@ -1,7 +1,6 @@
 package mitm
 
 import (
-	"fmt"
 	"image"
 	"image/color"
 	"strconv"
@@ -21,17 +20,11 @@ import (
 	"github.com/nanorele/gio/widget/material"
 )
 
-// MITM sidebar palette, matched to the shared sidebar: headers and section
-// bodies sit on the sidebar background, separated only by hairlines, and form
-// cards are raised above it.
 func secHeaderBg() color.NRGBA { return theme.BgDark }
 func bodyBg() color.NRGBA      { return theme.BgDark }
 
-// groupBg raises form cards a touch above the section body, staying below the
-// border tone so the card outline still reads.
 func groupBg() color.NRGBA { return theme.Mix(bodyBg(), theme.BgField, 0.28) }
 
-// LayoutSidebar renders zone B: the accordion of MITM tool sections.
 func (s *UIState) LayoutSidebar(gtx layout.Context, host *Host) layout.Dimensions {
 	s.host = host
 	s.Ensure()
@@ -52,13 +45,6 @@ func (s *UIState) LayoutSidebar(gtx layout.Context, host *Host) layout.Dimension
 	return s.sidebarList(gtx, rows)
 }
 
-// ---------------------------------------------------------------------------
-// shared building blocks
-// ---------------------------------------------------------------------------
-
-// secHeader mirrors the HTTP request pane section headers (Headers / Params /
-// …): a bold mono title on the left, the collapse chevron on the right, and the
-// same paddings and hairline. The whole row toggles the section.
 func (s *UIState) secHeader(clk *widget.Clickable, title, count string, open *bool) layout.Widget {
 	return func(gtx layout.Context) layout.Dimensions {
 		w := gtx.Constraints.Max.X
@@ -141,7 +127,6 @@ func isNumeric(s string) bool {
 	return true
 }
 
-// countBadge draws a small pill with the active-item count.
 func countBadge(gtx layout.Context, th *material.Theme, count string) layout.Dimensions {
 	macro := record(gtx)
 	dims := layout.Inset{Top: unit.Dp(1), Bottom: unit.Dp(1), Left: unit.Dp(6), Right: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -161,9 +146,6 @@ func pad(w layout.Widget) layout.Widget {
 	}
 }
 
-// listRowDivider is the thin separator drawn between consecutive item rows in
-// the accordion lists, matching the HTTP KV-row dividers (BorderLight), inset
-// to align with the row content.
 func listRowDivider(gtx layout.Context) layout.Dimensions {
 	return layout.Inset{Left: unit.Dp(12), Right: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		h := gtx.Dp(unit.Dp(1))
@@ -173,7 +155,6 @@ func listRowDivider(gtx layout.Context) layout.Dimensions {
 	})
 }
 
-// fieldLabel is a small uppercase caption placed above an input/control.
 func (s *UIState) fieldLabel(txt string) layout.Widget {
 	return func(gtx layout.Context) layout.Dimensions {
 		lbl := material.Label(s.host.Theme, unit.Sp(10), strings.ToUpper(txt))
@@ -183,7 +164,6 @@ func (s *UIState) fieldLabel(txt string) layout.Widget {
 	}
 }
 
-// group wraps content in a subtly recessed card so a form reads as one unit.
 func group(gtx layout.Context, w layout.Widget) layout.Dimensions {
 	macro := record(gtx)
 	dims := layout.UniformInset(unit.Dp(8)).Layout(gtx, w)
@@ -196,7 +176,6 @@ func group(gtx layout.Context, w layout.Widget) layout.Dimensions {
 	return dims
 }
 
-// inlineLabel is a fixed-width caption for inline "label: control" rows.
 func (s *UIState) inlineLabel(txt string, wDp unit.Dp) layout.Widget {
 	return func(gtx layout.Context) layout.Dimensions {
 		gtx.Constraints.Min.X = gtx.Dp(wDp)
@@ -223,7 +202,6 @@ func cycleBtn(gtx layout.Context, th *material.Theme, clk *widget.Clickable, lab
 	return btn(gtx, th, clk, label, nil, theme.Border, th.Fg, true)
 }
 
-// btnWide is a full-width primary/action button with centred content.
 func btnWide(gtx layout.Context, th *material.Theme, clk *widget.Clickable, label string, ic *widget.Icon, bg, fg color.NRGBA) layout.Dimensions {
 	return clk.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		macro := record(gtx)
@@ -337,20 +315,15 @@ func btnFill(gtx layout.Context, th *material.Theme, clk *widget.Clickable, labe
 	})
 }
 
-// ---------------------------------------------------------------------------
-// 4.1 Targets (reverse proxy)
-// ---------------------------------------------------------------------------
-
 func (s *UIState) secTargets() []layout.Widget {
 	targets := s.Proxy.Targets.Snapshot()
 	rows := []layout.Widget{
-		s.secHeader(&s.SecTargetsHdr, "Targets · reverse proxy", fmt.Sprintf("%d", len(targets)), &s.SecTargetsOpen),
+		s.secHeader(&s.SecTargetsHdr, "Targets · reverse proxy", strconv.Itoa(len(targets)), &s.SecTargetsOpen),
 	}
 	if !s.SecTargetsOpen {
 		return rows
 	}
 
-	// add form
 	rows = append(rows, pad(func(gtx layout.Context) layout.Dimensions {
 		return group(gtx, func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
@@ -442,7 +415,7 @@ func (s *UIState) targetRow(t TargetView) layout.Widget {
 										if t.Status == StatusError && t.LastErr != "" {
 											status = "error: " + t.LastErr
 										}
-										lbl := material.Label(s.host.Theme, unit.Sp(10), fmt.Sprintf("%s · %d req · %s", status, t.Requests, HostsLine(t.Domain)))
+										lbl := material.Label(s.host.Theme, unit.Sp(10), status+" · "+strconv.FormatInt(t.Requests, 10)+" req · "+HostsLine(t.Domain))
 										lbl.Color = theme.FgMuted
 										lbl.MaxLines = 1
 										lbl.Truncator = "…"
@@ -471,8 +444,6 @@ func (s *UIState) targetRow(t TargetView) layout.Widget {
 }
 
 func (s *UIState) targetOptions(gtx layout.Context, t TargetView, row *TargetRow) layout.Dimensions {
-	// Events (upstream mode, TLS, DoH, addr/delay) are polled in
-	// targetsEvents; this builder is display-only.
 	const lblW = unit.Dp(66)
 	return layout.Inset{Top: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return group(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -559,12 +530,8 @@ func (s *UIState) addTarget() {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// status dot + chip helpers
-// ---------------------------------------------------------------------------
-
 func statusDot(gtx layout.Context, status string) layout.Dimensions {
-	col := theme.MethodPost // waiting = amber
+	col := theme.MethodPost
 	switch status {
 	case StatusProxying:
 		col = theme.MethodGet

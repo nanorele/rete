@@ -6,36 +6,31 @@ import (
 	"sync/atomic"
 )
 
-// Held message kinds.
 const (
 	HeldRequest  = "request"
 	HeldResponse = "response"
 )
 
-// Interceptor implements the manual-interception queue used by the Intercept
-// view. When On, matching messages are paused until the user forwards or drops
-// them. It is independent of the HTTPS-decrypt toggle (Proxy.SetIntercept).
 type Interceptor struct {
 	on       atomic.Bool
-	catchAll atomic.Bool // ignore intercept-rules, hold everything
+	catchAll atomic.Bool
 	doResp   atomic.Bool
 
 	mu     sync.Mutex
 	queue  []*Held
 	nextID uint64
-	notify func()
+	notify atomic.Pointer[func()]
 }
 
-// Held is one paused message awaiting a decision.
 type Held struct {
 	ID     uint64
 	FlowID uint64
-	Kind   string // HeldRequest | HeldResponse
+	Kind   string
 	Method string
 	URL    string
 	Host   string
 	Src    string
-	Raw    []byte // editable serialized message
+	Raw    []byte
 
 	resume chan heldResult
 }
@@ -47,18 +42,31 @@ type heldResult struct {
 
 func NewInterceptor() *Interceptor { return &Interceptor{} }
 
-func (in *Interceptor) SetNotify(fn func()) { in.notify = fn }
+func (in *Interceptor) SetNotify(fn func()) {
+	if fn == nil {
+		in.notify.Store(nil)
+		return
+	}
+	in.notify.Store(&fn)
+}
 
 func (in *Interceptor) emit() {
-	if in.notify != nil {
-		in.notify()
+	if fn := in.notify.Load(); fn != nil {
+		(*fn)()
 	}
 }
 
 func (in *Interceptor) SetOn(on bool) {
+	in.mu.Lock()
 	in.on.Store(on)
+	var q []*Held
 	if !on {
-		in.drainAll()
+		q = in.queue
+		in.queue = nil
+	}
+	in.mu.Unlock()
+	for _, h := range q {
+		h.resume <- heldResult{edited: h.Raw, drop: false}
 	}
 	in.emit()
 }
@@ -73,7 +81,6 @@ func (in *Interceptor) Len() int {
 	return len(in.queue)
 }
 
-// Queue returns a shallow snapshot of pending held messages (Raw shared).
 func (in *Interceptor) Queue() []*Held {
 	in.mu.Lock()
 	defer in.mu.Unlock()
@@ -82,23 +89,23 @@ func (in *Interceptor) Queue() []*Held {
 	return out
 }
 
-// Hold pauses a message, blocking the calling proxy goroutine until the user
-// resolves it. It returns the (possibly edited) bytes to forward and whether
-// the message should be dropped. If interception is off it returns immediately
-// with the original raw bytes.
 func (in *Interceptor) Hold(h *Held) ([]byte, bool) {
 	return in.HoldContext(context.Background(), h)
 }
 
 func (in *Interceptor) HoldContext(ctx context.Context, h *Held) ([]byte, bool) {
-	if !in.on.Load() {
-		return h.Raw, false
-	}
 	if ctx.Err() != nil {
+		if !in.on.Load() {
+			return h.Raw, false
+		}
 		return h.Raw, true
 	}
 	h.resume = make(chan heldResult, 1)
 	in.mu.Lock()
+	if !in.on.Load() {
+		in.mu.Unlock()
+		return h.Raw, false
+	}
 	in.nextID++
 	h.ID = in.nextID
 	in.queue = append(in.queue, h)
@@ -149,20 +156,6 @@ func (in *Interceptor) resolve(id uint64, edited []byte, drop bool) {
 	}
 }
 
-// Forward releases a held message, optionally with edited bytes (nil = as-is).
 func (in *Interceptor) Forward(id uint64, edited []byte) { in.resolve(id, edited, false) }
 
-// Drop discards a held message and closes its connection.
 func (in *Interceptor) Drop(id uint64) { in.resolve(id, nil, true) }
-
-// drainAll forwards every queued message unchanged (used when turning off).
-func (in *Interceptor) drainAll() {
-	in.mu.Lock()
-	q := in.queue
-	in.queue = nil
-	in.mu.Unlock()
-	for _, h := range q {
-		h.resume <- heldResult{edited: h.Raw, drop: false}
-	}
-	in.emit()
-}

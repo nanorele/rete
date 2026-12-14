@@ -1,8 +1,8 @@
 package mitm
 
 import (
-	"fmt"
 	"image"
+	"strconv"
 	"strings"
 
 	"rete/internal/ui/theme"
@@ -50,10 +50,6 @@ func condHint(field string) string {
 	return "value"
 }
 
-// ---------------------------------------------------------------------------
-// 4.2 TLS / CA
-// ---------------------------------------------------------------------------
-
 func (s *UIState) secTLS() []layout.Widget {
 	ca := s.Proxy.CA()
 	installed := trustInstalledForFn(ca)
@@ -73,7 +69,6 @@ func (s *UIState) secTLS() []layout.Widget {
 		return rows
 	}
 
-	// HTTPS decryption toggle group.
 	rows = append(rows, pad(func(gtx layout.Context) layout.Dimensions {
 		return group(gtx, func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
@@ -95,7 +90,6 @@ func (s *UIState) secTLS() []layout.Widget {
 		})
 	}))
 
-	// Root certificate management group.
 	rows = append(rows, pad(func(gtx layout.Context) layout.Dimensions {
 		return group(gtx, func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
@@ -183,7 +177,6 @@ func (s *UIState) secTLS() []layout.Widget {
 	return rows
 }
 
-// caStatusLine shows a coloured dot + текст describing CA trust state.
 func (s *UIState) caStatusLine(gtx layout.Context, ca *CA, installed bool) layout.Dimensions {
 	dot := theme.FgMuted
 	txt := "Not generated"
@@ -209,15 +202,11 @@ func (s *UIState) caStatusLine(gtx layout.Context, ca *CA, installed bool) layou
 	)
 }
 
-// ---------------------------------------------------------------------------
-// 4.3 Intercept rules
-// ---------------------------------------------------------------------------
-
 func (s *UIState) secIRules() []layout.Widget {
 	enabled, conds := s.Proxy.IRules.Snapshot(s.IRulesActive)
 
 	rows := []layout.Widget{
-		s.secHeader(&s.SecIRulesHdr, "Intercept rules", fmt.Sprintf("%d", len(conds)), &s.SecIRulesOpen),
+		s.secHeader(&s.SecIRulesHdr, "Intercept rules", strconv.Itoa(len(conds)), &s.SecIRulesOpen),
 	}
 	if !s.SecIRulesOpen {
 		return rows
@@ -247,7 +236,6 @@ func (s *UIState) secIRules() []layout.Widget {
 		})
 	}))
 
-	// add condition
 	rows = append(rows, pad(func(gtx layout.Context) layout.Dimensions {
 		opLabel := "AND"
 		if s.IRuleOr {
@@ -336,15 +324,11 @@ func (s *UIState) secIRules() []layout.Widget {
 	return rows
 }
 
-// ---------------------------------------------------------------------------
-// 4.4 Match & Replace
-// ---------------------------------------------------------------------------
-
 func (s *UIState) secMR() []layout.Widget {
 	mrs := s.Proxy.MR.Snapshot()
 
 	rows := []layout.Widget{
-		s.secHeader(&s.SecMRHdr, "Match & Replace", fmt.Sprintf("%d", len(mrs)), &s.SecMROpen),
+		s.secHeader(&s.SecMRHdr, "Match & Replace", strconv.Itoa(len(mrs)), &s.SecMROpen),
 	}
 	if !s.SecMROpen {
 		return rows
@@ -439,7 +423,7 @@ func (s *UIState) secMR() []layout.Widget {
 				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							lbl := material.Label(s.host.Theme, unit.Sp(10), fmt.Sprintf("%s · %s", m.Type, m.Area))
+							lbl := material.Label(s.host.Theme, unit.Sp(10), m.Type+" · "+m.Area)
 							lbl.Color = theme.FgMuted
 							return lbl.Layout(gtx)
 						}),
@@ -467,15 +451,11 @@ func (s *UIState) secMR() []layout.Widget {
 	return rows
 }
 
-// ---------------------------------------------------------------------------
-// 4.5 Scope
-// ---------------------------------------------------------------------------
-
 func (s *UIState) secScope() []layout.Widget {
 	scopes := s.Proxy.ScopeR.Snapshot()
 
 	rows := []layout.Widget{
-		s.secHeader(&s.SecScopeHdr, "Scope", fmt.Sprintf("%d", len(scopes)), &s.SecScopeOpen),
+		s.secHeader(&s.SecScopeHdr, "Scope", strconv.Itoa(len(scopes)), &s.SecScopeOpen),
 	}
 	if !s.SecScopeOpen {
 		return rows
@@ -556,10 +536,6 @@ func (s *UIState) secScope() []layout.Widget {
 	return rows
 }
 
-// ---------------------------------------------------------------------------
-// CA import guide
-// ---------------------------------------------------------------------------
-
 func (s *UIState) importGuide(gtx layout.Context) layout.Dimensions {
 	path := CACertPath(MITMDir())
 	ffEnabled := FirefoxEnterpriseRootsEnabled()
@@ -627,7 +603,7 @@ func (s *UIState) guideBrowser(gtx layout.Context, title string, ok bool, steps 
 			for i, step := range steps {
 				i, step := i, step
 				children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					lbl := material.Label(s.host.Theme, unit.Sp(10), fmt.Sprintf("%d. %s", i+1, step))
+					lbl := material.Label(s.host.Theme, unit.Sp(10), strconv.Itoa(i+1)+". "+step)
 					lbl.Color = theme.FgMuted
 					return layout.Inset{Left: unit.Dp(10), Top: unit.Dp(1), Bottom: unit.Dp(1)}.Layout(gtx, lbl.Layout)
 				}))

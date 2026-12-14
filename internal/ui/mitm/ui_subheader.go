@@ -169,7 +169,6 @@ func (s *UIState) hideStaticChip(gtx layout.Context) layout.Dimensions {
 	})
 }
 
-// iconOnlyBtn is a compact square icon button used when the bar is narrow.
 func iconOnlyBtn(gtx layout.Context, th *material.Theme, clk *widget.Clickable, ic *widget.Icon, enabled bool) layout.Dimensions {
 	return clickableIf(gtx, clk, enabled, func(gtx layout.Context) layout.Dimensions {
 		macro := record(gtx)
@@ -214,7 +213,6 @@ func (s *UIState) viewSwitcher(gtx layout.Context, tight bool) layout.Dimensions
 	dims := layout.Flex{Axis: layout.Horizontal}.Layout(gtx, children...)
 	call := macro.Stop()
 	call.Add(gtx.Ops)
-	// border around the whole segmented control
 	widgets.PaintBorder1px(gtx, dims.Size, theme.Border)
 	return dims
 }
