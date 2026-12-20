@@ -591,7 +591,7 @@ func TestB11_TargetRowExpandsFromItsStatusLine(t *testing.T) {
 	rig.s.SecTLSOpen = false
 	rig.s.Proxy.Targets.Add(&Target{Domain: "shop.example.com"})
 	rig.sidebarFrames(2)
-	l, ok := findLabelPrefix(rig.labels(), "waiting ·")
+	l, ok := findLabelPrefix(rig.labels(), "waiting |")
 	if !ok {
 		t.Fatal("target status line not on screen")
 	}
@@ -692,7 +692,7 @@ func TestP5M1_SidebarFieldsShowTheTextCursorInsideTheAppSidebar(t *testing.T) {
 			t.Errorf("field %q: cursor is %v over the text field, want the text I-beam", hint, got)
 		}
 	}
-	for _, name := range []string{"Add domain", "Add condition", "Add rule", "Add scope rule", "Targets · reverse proxy", "Generate CA", "request", "include"} {
+	for _, name := range []string{"Add domain", "Add condition", "Add rule", "Add scope rule", "Targets: reverse proxy", "Generate CA", "request", "include"} {
 		l := mustLabel(t, rig.labels(), name)
 		if got := rig.cursorAt(rig.hostedSidebarFrame, l.bounds.Min.X+3, l.bounds.Min.Y+5); got != pointer.CursorPointer {
 			t.Errorf("button %q: cursor is %v, want the hand", name, got)

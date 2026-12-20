@@ -1515,6 +1515,12 @@ func easyjsonB229cf53DecodeReteInternalModel4(in *jlexer.Lexer, out *AppSettings
 			} else {
 				out.PreviewMaxMB = int(in.Int())
 			}
+		case "link_preview_max_mb":
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.LinkPreviewMaxMB = int(in.Int())
+			}
 		case "syntax_highlight_max_mb":
 			if in.IsNull() {
 				in.Skip()
@@ -1580,6 +1586,18 @@ func easyjsonB229cf53DecodeReteInternalModel4(in *jlexer.Lexer, out *AppSettings
 				in.Skip()
 			} else {
 				out.RestoreTabsOnStartup = bool(in.Bool())
+			}
+		case "tab_auto_close":
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.TabAutoClose = string(in.String())
+			}
+		case "tab_auto_close_unsaved":
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.TabAutoCloseUnsaved = bool(in.Bool())
 			}
 		case "select_env_on_edit":
 			if in.IsNull() {
@@ -1865,6 +1883,12 @@ func easyjsonB229cf53DecodeReteInternalModel4(in *jlexer.Lexer, out *AppSettings
 				} else {
 					out.PreviewMaxMB = int(in.Int())
 				}
+			case "link_preview_max_mb":
+				if in.IsNull() {
+					in.Skip()
+				} else {
+					out.LinkPreviewMaxMB = int(in.Int())
+				}
 			case "syntax_highlight_max_mb":
 				if in.IsNull() {
 					in.Skip()
@@ -1930,6 +1954,18 @@ func easyjsonB229cf53DecodeReteInternalModel4(in *jlexer.Lexer, out *AppSettings
 					in.Skip()
 				} else {
 					out.RestoreTabsOnStartup = bool(in.Bool())
+				}
+			case "tab_auto_close":
+				if in.IsNull() {
+					in.Skip()
+				} else {
+					out.TabAutoClose = string(in.String())
+				}
+			case "tab_auto_close_unsaved":
+				if in.IsNull() {
+					in.Skip()
+				} else {
+					out.TabAutoCloseUnsaved = bool(in.Bool())
 				}
 			case "select_env_on_edit":
 				if in.IsNull() {
@@ -2190,6 +2226,11 @@ func easyjsonB229cf53EncodeReteInternalModel4(out *jwriter.Writer, in AppSetting
 		out.Int(int(in.PreviewMaxMB))
 	}
 	{
+		const prefix string = ",\"link_preview_max_mb\":"
+		out.RawString(prefix)
+		out.Int(int(in.LinkPreviewMaxMB))
+	}
+	{
 		const prefix string = ",\"syntax_highlight_max_mb\":"
 		out.RawString(prefix)
 		out.Int(int(in.SyntaxHighlightMaxMB))
@@ -2243,6 +2284,16 @@ func easyjsonB229cf53EncodeReteInternalModel4(out *jwriter.Writer, in AppSetting
 		const prefix string = ",\"restore_tabs_on_startup\":"
 		out.RawString(prefix)
 		out.Bool(bool(in.RestoreTabsOnStartup))
+	}
+	{
+		const prefix string = ",\"tab_auto_close\":"
+		out.RawString(prefix)
+		out.String(string(in.TabAutoClose))
+	}
+	{
+		const prefix string = ",\"tab_auto_close_unsaved\":"
+		out.RawString(prefix)
+		out.Bool(bool(in.TabAutoCloseUnsaved))
 	}
 	{
 		const prefix string = ",\"select_env_on_edit\":"

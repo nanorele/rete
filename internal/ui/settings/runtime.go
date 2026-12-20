@@ -61,6 +61,7 @@ func UpdateRequest(change func(*RequestConfig)) (restore func()) {
 var (
 	JSONIndent            = 2
 	PreviewMaxMB          = 100
+	LinkPreviewMaxMB      = 100
 	SyntaxHighlightMaxMB  = 100
 	RespBodyPad           = unit.Dp(4)
 	DefaultMethod         = "GET"

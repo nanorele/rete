@@ -329,89 +329,11 @@ func commitNodeDrop(host *Host, src *collections.CollectionNode, metric unit.Met
 		if drop.parent != nil {
 			return
 		}
-		oldIdx := -1
-		var movedColUI *collections.CollectionUI
-		for i, c := range *host.Collections {
-			if c != nil && c.Data != nil && c.Data.Root == src {
-				movedColUI = c
-				oldIdx = i
-				break
-			}
-		}
-		if movedColUI == nil || oldIdx < 0 {
+		if !moveCollectionTo(host, src, drop.insertIdx) {
 			return
 		}
-		insertIdx := drop.insertIdx
-		if insertIdx == oldIdx {
-			return
-		}
-		if insertIdx < 0 {
-			insertIdx = 0
-		}
-		if insertIdx > len(*host.Collections) {
-			insertIdx = len(*host.Collections)
-		}
-		*host.Collections = append((*host.Collections)[:oldIdx], (*host.Collections)[oldIdx+1:]...)
-		if insertIdx > len(*host.Collections) {
-			insertIdx = len(*host.Collections)
-		}
-		*host.Collections = append((*host.Collections)[:insertIdx], append([]*collections.CollectionUI{movedColUI}, (*host.Collections)[insertIdx:]...)...)
-	} else {
-		newParent := drop.parent
-		if newParent == nil {
-			return
-		}
-		if isAncestorOrSelf(src, newParent) {
-			return
-		}
-
-		oldParent := src.Parent
-		oldIdx := siblingIndex(src)
-		if oldIdx < 0 {
-			return
-		}
-
-		srcCol := src.Collection
-		dstCol := newParent.Collection
-
-		insertIdx := drop.insertIdx
-		if oldParent == newParent {
-			if insertIdx == oldIdx || insertIdx == oldIdx+1 {
-				return
-			}
-			oldParent.Children = append(oldParent.Children[:oldIdx], oldParent.Children[oldIdx+1:]...)
-			if insertIdx > oldIdx {
-				insertIdx--
-			}
-			if insertIdx < 0 {
-				insertIdx = 0
-			}
-			if insertIdx > len(oldParent.Children) {
-				insertIdx = len(oldParent.Children)
-			}
-			oldParent.Children = append(oldParent.Children[:insertIdx], append([]*collections.CollectionNode{src}, oldParent.Children[insertIdx:]...)...)
-		} else {
-			oldParent.Children = append(oldParent.Children[:oldIdx], oldParent.Children[oldIdx+1:]...)
-			src.Parent = newParent
-			if insertIdx < 0 {
-				insertIdx = 0
-			}
-			if insertIdx > len(newParent.Children) {
-				insertIdx = len(newParent.Children)
-			}
-			newParent.Children = append(newParent.Children[:insertIdx], append([]*collections.CollectionNode{src}, newParent.Children[insertIdx:]...)...)
-			recalcDepth(src, newParent.Depth+1)
-			if srcCol != dstCol {
-				collections.AssignParents(src, newParent, dstCol)
-			}
-			if drop.intoNode != nil && !newParent.Expanded {
-				newParent.Expanded = true
-			}
-		}
-		host.MarkCollectionDirty(srcCol)
-		if dstCol != srcCol {
-			host.MarkCollectionDirty(dstCol)
-		}
+	} else if !moveNodeTo(host, src, drop.parent, drop.insertIdx, drop.intoNode != nil) {
+		return
 	}
 	host.UpdateVisibleCols()
 	host.SaveState()

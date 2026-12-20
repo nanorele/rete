@@ -96,9 +96,9 @@ func TestF3StatusLineKeepsRunBlockHeight(t *testing.T) {
 	empty := ed.layoutRunBlock(rig.gtxFor(sz), rig.th)
 	ed.note = "Auto-saved"
 	one := ed.layoutRunBlock(rig.gtxFor(sz), rig.th)
-	ed.note = "Warning: empty URL: HTTP Request · empty URL: Second request · empty URL: Third request · 3 unreachable"
+	ed.note = "Warning: empty URL: HTTP Request; empty URL: Second request; empty URL: Third request; 3 unreachable"
 	ed.Runner.mu.Lock()
-	ed.Runner.status = "Finished with errors · 0 ok · 3 failed"
+	ed.Runner.status = "Finished with errors | 0 ok | 3 failed"
 	ed.Runner.mu.Unlock()
 	two := ed.layoutRunBlock(rig.gtxFor(sz), rig.th)
 	if empty.Size.Y != one.Size.Y || one.Size.Y != two.Size.Y {

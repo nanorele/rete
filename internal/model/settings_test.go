@@ -287,6 +287,7 @@ func TestDefaultSettings_WithinSaneRanges(t *testing.T) {
 		{"MaxRedirects", s.MaxRedirects, 0, 50},
 		{"JSONIndentSpaces", s.JSONIndentSpaces, 0, 8},
 		{"PreviewMaxMB", s.PreviewMaxMB, 1, 500},
+		{"LinkPreviewMaxMB", s.LinkPreviewMaxMB, 1, 1024},
 		{"SyntaxHighlightMaxMB", s.SyntaxHighlightMaxMB, 1, 500},
 		{"ResponseBodyPadding", s.ResponseBodyPadding, 0, 32},
 		{"StackBreakpointDp", s.StackBreakpointDp, 400, 2000},
@@ -391,6 +392,7 @@ func TestDefaultSettings_Values(t *testing.T) {
 		{"JSONIndentSpaces", s.JSONIndentSpaces, 2},
 		{"WrapLinesDefault", s.WrapLinesDefault, false},
 		{"PreviewMaxMB", s.PreviewMaxMB, 100},
+		{"LinkPreviewMaxMB", s.LinkPreviewMaxMB, 100},
 		{"SyntaxHighlightMaxMB", s.SyntaxHighlightMaxMB, 100},
 		{"ResponseBodyPadding", s.ResponseBodyPadding, 4},
 		{"DefaultSplitRatio", s.DefaultSplitRatio, float32(0.5)},
@@ -402,6 +404,8 @@ func TestDefaultSettings_Values(t *testing.T) {
 		{"StackBreakpointDp", s.StackBreakpointDp, 700},
 		{"DefaultSidebarWidthPx", s.DefaultSidebarWidthPx, 250},
 		{"RestoreTabsOnStartup", s.RestoreTabsOnStartup, true},
+		{"TabAutoClose", s.TabAutoClose, "2w"},
+		{"TabAutoCloseUnsaved", s.TabAutoCloseUnsaved, false},
 	}
 	for _, c := range checks {
 		if c.got != c.want {

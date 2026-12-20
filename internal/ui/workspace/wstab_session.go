@@ -95,20 +95,32 @@ func (t *RequestTab) AttachWSWindow(win *app.Window) {
 	}
 }
 
+func (t *RequestTab) wsTargetURL(env map[string]string) (string, error) {
+	raw := strings.TrimSpace(t.URLInput.Text())
+	if raw == "" {
+		return "", errors.New("URL is empty")
+	}
+	url := processTemplate(raw, env)
+	if strings.Contains(url, "{{") {
+		return "", errors.New("URL has unresolved variables: " + url)
+	}
+	return url, nil
+}
+
+func (t *RequestTab) WSConnectProblem(env map[string]string) error {
+	_, err := t.wsTargetURL(env)
+	return err
+}
+
 func (t *RequestTab) WSConnect(ctx context.Context, tlsCfg *tls.Config, env map[string]string, extraHeaders http.Header) {
 	s := t.EnsureWS()
 	if st := s.State(); st == WSStateConnecting || st == WSStateOpen || st == WSStateClosing {
 		return
 	}
 	s.followTail = true
-	raw := strings.TrimSpace(t.URLInput.Text())
-	if raw == "" {
-		s.appendError("URL is empty")
-		return
-	}
-	url := processTemplate(raw, env)
-	if strings.Contains(url, "{{") {
-		s.appendError("URL has unresolved variables: " + url)
+	url, err := t.wsTargetURL(env)
+	if err != nil {
+		s.appendError(err.Error())
 		return
 	}
 	s.sessionMu.Lock()

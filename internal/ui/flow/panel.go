@@ -180,10 +180,10 @@ var statusShortener = strings.NewReplacer(
 	"Stopped: step limit reached", "step limit",
 	"Stopped", "stopped",
 	"Running...", "running",
-	"Paused · ", "paused ",
+	"Paused: ", "paused ",
 	" ok", "✓",
 	" failed", "✗",
-	" · ", " ",
+	" | ", " ",
 )
 
 func (ed *Editor) statusLine(gtx layout.Context, th *material.Theme) layout.Dimensions {
@@ -1064,7 +1064,7 @@ func (ed *Editor) layoutNodeProps(gtx layout.Context, th *material.Theme, n *Nod
 			return layout.Inset{Top: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 				title := n.Kind.Title()
 				if len(ed.selected) > 1 {
-					title += " · " + strconv.Itoa(len(ed.selected)) + " selected"
+					title += " | " + strconv.Itoa(len(ed.selected)) + " selected"
 				}
 				lbl := material.Label(th, unit.Sp(13), title)
 				lbl.Color = kindTitle(n.Kind)
@@ -1759,9 +1759,9 @@ func (ed *Editor) historyRunRow(gtx layout.Context, th *material.Theme, rec, sel
 					if len(clock) > 5 {
 						clock = clock[:5]
 					}
-					txt = itoa(rec.Seq) + " · " + clock
+					txt = itoa(rec.Seq) + " | " + clock
 				} else if d := fmtDur(st.dur); st.done && d != "" {
-					txt += " · " + d
+					txt += " | " + d
 				}
 				lbl := material.Label(th, unit.Sp(11), txt)
 				if rec == selected {
@@ -1879,7 +1879,7 @@ func (ed *Editor) historyEntryRow(gtx layout.Context, th *material.Theme, ent *R
 										if ent.BodyLen <= maxHistoryBody {
 											return layout.Dimensions{}
 										}
-										txt := "… truncated · " + itoa(ent.BodyLen/1024) + " KB total"
+										txt := "… truncated, " + itoa(ent.BodyLen/1024) + " KB total"
 										return layout.Inset{Top: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 											lbl := material.Label(th, unit.Sp(10), txt)
 											lbl.Color = theme.FgDim

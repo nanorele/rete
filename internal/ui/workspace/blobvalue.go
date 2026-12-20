@@ -118,7 +118,7 @@ func (v *textCore) valueBoundsAt(off int, anyString bool) (int, int, bool) {
 	if !ok || s == e {
 		return 0, 0, false
 	}
-	if !anyString && !isBase64Blob(v.text[s:e]) {
+	if !anyString && !isPreviewableValue(v.text[s:e]) {
 		return 0, 0, false
 	}
 	return s, e, true

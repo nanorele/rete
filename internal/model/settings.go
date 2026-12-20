@@ -41,6 +41,7 @@ type AppSettings struct {
 	JSONIndentSpaces        int     `json:"json_indent_spaces"`
 	WrapLinesDefault        bool    `json:"wrap_lines_default"`
 	PreviewMaxMB            int     `json:"preview_max_mb"`
+	LinkPreviewMaxMB        int     `json:"link_preview_max_mb"`
 	SyntaxHighlightMaxMB    int     `json:"syntax_highlight_max_mb"`
 	ResponseBodyPadding     int     `json:"response_body_padding"`
 	DefaultSplitRatio       float32 `json:"default_split_ratio"`
@@ -52,6 +53,8 @@ type AppSettings struct {
 	StackBreakpointDp       int     `json:"stack_breakpoint_dp"`
 	DefaultSidebarWidthPx   int     `json:"default_sidebar_width_px,omitempty"`
 	RestoreTabsOnStartup    bool    `json:"restore_tabs_on_startup"`
+	TabAutoClose            string  `json:"tab_auto_close"`
+	TabAutoCloseUnsaved     bool    `json:"tab_auto_close_unsaved"`
 	SelectEnvOnEdit         bool    `json:"select_env_on_edit"`
 	StickyMaxLines          int     `json:"sticky_max_lines,omitempty"`
 
@@ -155,6 +158,7 @@ func DefaultSettings() AppSettings {
 		JSONIndentSpaces:        2,
 		WrapLinesDefault:        false,
 		PreviewMaxMB:            100,
+		LinkPreviewMaxMB:        100,
 		SyntaxHighlightMaxMB:    100,
 		ResponseBodyPadding:     4,
 		DefaultSplitRatio:       0.5,
@@ -166,6 +170,8 @@ func DefaultSettings() AppSettings {
 		StackBreakpointDp:       700,
 		DefaultSidebarWidthPx:   250,
 		RestoreTabsOnStartup:    true,
+		TabAutoClose:            TabAutoCloseDefault,
+		TabAutoCloseUnsaved:     false,
 		SelectEnvOnEdit:         true,
 		StickyMaxLines:          5,
 	}

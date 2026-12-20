@@ -41,13 +41,13 @@ func TestP5W4ContextMenuClosesWhenTheResponseIsReplaced(t *testing.T) {
 	rig := newRespBodyRig(t, "{\n  \"message\": \""+b64+"\"\n}")
 	x, y := rig.linePos(1, 300)
 	rig.press(pointer.ButtonSecondary, x, y)
-	if !rig.tab.RespCtxOpen || previewItem(t, rig.tab).Disabled {
+	if !rig.tab.RespCtx.Open || previewItem(t, rig.tab).Disabled {
 		t.Fatalf("setup: the context menu is not open with Preview enabled")
 	}
 	rig.tab.RespEditor.SetText("{\n  \"other\": \"a different response that is long enough to cover the old selection offsets, padded: " + strings.Repeat("x", 200) + "\"\n}")
 	rig.frame()
-	if rig.tab.RespCtxOpen {
-		items := rig.tab.respContextItems()
+	if rig.tab.RespCtx.Open {
+		items := rig.tab.RespCtx.items()
 		t.Errorf("the context menu stays open over a new response body; Copy (disabled=%v) and Preview (disabled=%v) still point at the old one and do nothing", items[0].Disabled, previewItem(t, rig.tab).Disabled)
 	}
 }
@@ -212,18 +212,18 @@ func TestR3SearchPanelDoesNotCoverThePreviewCloseButton(t *testing.T) {
 	if !rig.tab.RespSearch.Open {
 		t.Fatalf("setup: search panel not open")
 	}
-	rig.tab.ImgPreview.Start([]byte(testPNGBase64(t, 20, 12, false)), rig.tab.RespEditor.TextGen(), nil)
+	rig.tab.RespCtx.Preview.Start([]byte(testPNGBase64(t, 20, 12, false)), rig.tab.RespEditor.TextGen(), nil)
 	deadline := time.Now().Add(5 * time.Second)
-	for rig.tab.ImgPreview.loading && time.Now().Before(deadline) {
+	for rig.tab.RespCtx.Preview.loading && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 		rig.frame()
 	}
 	rig.frames(2)
-	if !rig.tab.ImgPreview.Open || rig.tab.ImgPreview.loading {
+	if !rig.tab.RespCtx.Preview.Open || rig.tab.RespCtx.Preview.loading {
 		t.Fatalf("setup: preview not shown")
 	}
 	area := image.Rect(rig.size.X-80, rig.size.Y/2-60, rig.size.X, rig.size.Y)
-	box, ok := rig.hoverBox(&rig.tab.ImgPreview.CloseBtn, area, 2, 2)
+	box, ok := rig.hoverBox(&rig.tab.RespCtx.Preview.CloseBtn, area, 2, 2)
 	if !ok {
 		t.Fatalf("with the search panel open the preview's close button cannot be reached at all")
 	}
@@ -232,7 +232,7 @@ func TestR3SearchPanelDoesNotCoverThePreviewCloseButton(t *testing.T) {
 	}
 	rig.clickXY((box.Min.X+box.Max.X)/2, (box.Min.Y+box.Max.Y)/2)
 	rig.frames(2)
-	if rig.tab.ImgPreview.Open {
+	if rig.tab.RespCtx.Preview.Open {
 		t.Errorf("a click on the close button did not close the preview")
 	}
 	if !rig.tab.RespSearch.Open {

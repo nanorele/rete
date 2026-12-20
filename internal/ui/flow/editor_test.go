@@ -3132,7 +3132,7 @@ func TestLayoutWhileRunning(t *testing.T) {
 	ed.Runner.running = true
 	ed.Runner.paused = true
 	ed.Runner.stepMode = true
-	ed.Runner.status = "Paused · Fetch"
+	ed.Runner.status = "Paused: Fetch"
 	ed.Runner.mu.Unlock()
 
 	layoutOnce(t, ed, &Host{WinSize: image.Pt(1200, 800)}, image.Pt(1200, 800))
@@ -5866,7 +5866,7 @@ func TestF5CanvasKeysRefreshThePanelOnKeyDown(t *testing.T) {
 		addNodeTo(rig.ed, KindRequest, 200, 500)
 		rig.focusCanvas(t)
 		frames := rig.appKey("A", key.ModShortcut)
-		if s := rig.screen(); !s.panelHas("HTTP Request · 3 selected") {
+		if s := rig.screen(); !s.panelHas("HTTP Request | 3 selected") {
 			t.Errorf("%d frame(s) after key down the panel shows %q", frames, s.panelText())
 		}
 	})
@@ -6386,7 +6386,7 @@ func TestValidateScenarioWarnsInvalidLoopCount(t *testing.T) {
 		warn bool
 	}{{"0", false}, {"3", false}, {"", false}, {"-5", true}, {"abc", true}} {
 		loop.CountEd.SetText(tt.text)
-		warns := strings.Join(ed.validateScenario(), " · ")
+		warns := strings.Join(ed.validateScenario(), "; ")
 		if got := strings.Contains(warns, "invalid loop count: Retry"); got != tt.warn {
 			t.Errorf("Iterations %q: warned=%v, want %v (warnings %q)", tt.text, got, tt.warn, warns)
 		}

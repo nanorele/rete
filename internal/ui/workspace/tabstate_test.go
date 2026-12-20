@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"rete/internal/model"
 	"rete/internal/persist"
@@ -200,5 +201,26 @@ func TestTabStateKeepsPartMetadata(t *testing.T) {
 	}
 	if len(rt.URLEncoded) != 1 || rt.URLEncoded[0].Description != `{"content":"first"}` {
 		t.Errorf("urlencoded description lost across a restart: %s", data)
+	}
+}
+
+func TestTabStateLastActive(t *testing.T) {
+	at := time.Unix(1700000000, 0)
+	rt := NewRequestTab("a")
+	rt.LastActive = at
+	ts := StateFromTab(rt)
+	if ts.LastActive != at.Unix() {
+		t.Fatalf("saved last_active = %d", ts.LastActive)
+	}
+	if back := TabFromState(ts); !back.LastActive.Equal(at) {
+		t.Errorf("restored = %v", back.LastActive)
+	}
+	before := time.Now().Add(-time.Second)
+	if fresh := TabFromState(persist.TabState{Title: "old"}); fresh.LastActive.Before(before) {
+		t.Error("a tab saved before last_active existed starts its clock at load time")
+	}
+	rt.LastActive = time.Time{}
+	if StateFromTab(rt).LastActive != 0 || unixOrZero(time.Time{}) != 0 {
+		t.Error("a zero time is not written")
 	}
 }

@@ -5290,3 +5290,33 @@ func TestSaveToCollectionDuplicateHeaderKeysKeepTheirOwnFields(t *testing.T) {
 		t.Errorf("duplicate keys were mixed up: %v", arr)
 	}
 }
+
+func TestPumpResponseWithoutFrame(t *testing.T) {
+	tab := NewRequestTab("pump")
+	tab.PreviewEnabled = true
+	tab.isRequesting = true
+	id := tab.requestID.Add(1)
+
+	tab.PumpResponse(nil)
+	if !tab.IsRequesting() {
+		t.Fatal("nothing queued, the request must stay in flight")
+	}
+
+	tab.responseChan <- tabResponse{requestID: id - 1, status: "stale"}
+	tab.PumpResponse(nil)
+	if !tab.IsRequesting() || tab.Status == "stale" {
+		t.Fatal("a response for an older request must be ignored")
+	}
+
+	tab.responseChan <- tabResponse{requestID: id, status: "200 OK", body: `{"k":"v"}`, isJSON: true}
+	tab.PumpResponse(nil)
+	if tab.IsRequesting() || tab.Status != "200 OK" || tab.RespEditor.Text() != `{"k":"v"}` || !tab.respIsJSON {
+		t.Fatalf("response not applied: busy=%v status=%q body=%q", tab.IsRequesting(), tab.Status, tab.RespEditor.Text())
+	}
+
+	tab.previewChan <- previewResult{requestID: id, body: "preview"}
+	tab.PumpResponse(nil)
+	if tab.RespEditor.Text() != "preview" {
+		t.Errorf("preview not applied: %q", tab.RespEditor.Text())
+	}
+}

@@ -133,7 +133,7 @@ func formatTimings(t Timings) string {
 	add("TLS", t.TLS)
 	add("TTFB", t.TTFB)
 	add("Transfer", t.Transfer)
-	return strings.Join(parts, " · ")
+	return strings.Join(parts, " | ")
 }
 
 func decompressBody(resp *http.Response) io.ReadCloser {

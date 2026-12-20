@@ -83,6 +83,14 @@ type Editor struct {
 	HideSidebar          widget.Bool
 	CompactMenus         widget.Bool
 	RestoreTabsOnStartup widget.Bool
+	TabAutoCloseUnsaved  widget.Bool
+	TabAutoCloseSel      widget.Clickable
+	TabAutoCloseOpen     bool
+	TabAutoCloseItems    []widget.Clickable
+	tabAutoCloseShade    bool
+	tabAutoCloseMenu     bool
+	tabAutoCloseTopY     int
+	tabAutoCloseSize     image.Point
 	SelectEnvOnEdit      widget.Bool
 	LimitTabRows         widget.Bool
 
@@ -136,6 +144,9 @@ type Editor struct {
 	PreviewMaxDec           widget.Clickable
 	PreviewMaxInc           widget.Clickable
 	PreviewMaxEditor        widget.Editor
+	LinkPreviewDec          widget.Clickable
+	LinkPreviewInc          widget.Clickable
+	LinkPreviewEditor       widget.Editor
 	SyntaxHLMaxDec          widget.Clickable
 	SyntaxHLMaxInc          widget.Clickable
 	SyntaxHLMaxEditor       widget.Editor
@@ -193,6 +204,7 @@ func NewEditor(current model.AppSettings) *Editor {
 		ThemeBtns:             make([]widget.Clickable, len(theme.Registry)),
 		DefaultMethodBtn:      make([]widget.Clickable, len(Methods)),
 		AcceptEncodingBtn:     make([]widget.Clickable, len(acceptEncodingOptions)),
+		TabAutoCloseItems:     make([]widget.Clickable, len(model.TabAutoCloseOptions)),
 		SyntaxOverrideEditors: make([]widget.Editor, len(theme.TokenColorTable)),
 		SyntaxResetBtns:       make([]widget.Clickable, len(theme.TokenColorTable)),
 		SyntaxSwatchBtns:      make([]widget.Clickable, len(theme.TokenColorTable)),
@@ -226,6 +238,7 @@ func NewEditor(current model.AppSettings) *Editor {
 	s.HideSidebar.Value = current.HideSidebar
 	s.CompactMenus.Value = current.CompactMenus
 	s.RestoreTabsOnStartup.Value = current.RestoreTabsOnStartup
+	s.TabAutoCloseUnsaved.Value = current.TabAutoCloseUnsaved
 	s.SelectEnvOnEdit.Value = current.SelectEnvOnEdit
 	s.LimitTabRows.Value = current.LimitTabRows
 	s.FollowRedirects.Value = current.FollowRedirects
@@ -308,6 +321,7 @@ func (e *Editor) Apply(host *Host) {
 	e.Draft.HideSidebar = e.HideSidebar.Value
 	e.Draft.CompactMenus = e.CompactMenus.Value
 	e.Draft.RestoreTabsOnStartup = e.RestoreTabsOnStartup.Value
+	e.Draft.TabAutoCloseUnsaved = e.TabAutoCloseUnsaved.Value
 	e.Draft.SelectEnvOnEdit = e.SelectEnvOnEdit.Value
 	e.Draft.LimitTabRows = e.LimitTabRows.Value
 
@@ -420,6 +434,7 @@ func (e *Editor) Reset() {
 	e.HideSidebar.Value = def.HideSidebar
 	e.CompactMenus.Value = def.CompactMenus
 	e.RestoreTabsOnStartup.Value = def.RestoreTabsOnStartup
+	e.TabAutoCloseUnsaved.Value = def.TabAutoCloseUnsaved
 	e.SelectEnvOnEdit.Value = def.SelectEnvOnEdit
 	e.LimitTabRows.Value = def.LimitTabRows
 
@@ -456,6 +471,7 @@ func (e *Editor) Reset() {
 	e.MaxConnsEditor.SetText(strconv.Itoa(def.MaxConnsPerHost))
 	e.JSONIndentEditor.SetText(strconv.Itoa(def.JSONIndentSpaces))
 	e.PreviewMaxEditor.SetText(strconv.Itoa(def.PreviewMaxMB))
+	e.LinkPreviewEditor.SetText(strconv.Itoa(def.LinkPreviewMaxMB))
 	e.SyntaxHLMaxEditor.SetText(strconv.Itoa(def.SyntaxHighlightMaxMB))
 
 	e.syntaxEditorsThemeID = ""
@@ -488,7 +504,7 @@ func (e *Editor) Update(gtx layout.Context, host *Host) bool {
 		e.Reset()
 		resetChanged = true
 	}
-	if e.ColorPicker.IsOpen() || e.NewThemeDialogOpen || e.ResetArmed || e.DelArmedID != "" {
+	if e.ColorPicker.IsOpen() || e.NewThemeDialogOpen || e.ResetArmed || e.DelArmedID != "" || e.TabAutoCloseOpen {
 		for {
 			ev, ok := gtx.Event(key.Filter{Name: key.NameEscape})
 			if !ok {
@@ -498,6 +514,8 @@ func (e *Editor) Update(gtx layout.Context, host *Host) bool {
 				continue
 			}
 			switch {
+			case e.TabAutoCloseOpen:
+				e.TabAutoCloseOpen = false
 			case e.ColorPicker.IsOpen():
 				e.ColorPicker.Close()
 			case e.NewThemeDialogOpen:
@@ -892,6 +910,9 @@ func (e *Editor) Update(gtx layout.Context, host *Host) bool {
 			changed = true
 		}
 	}
+	if e.updateTabAutoClose(gtx) {
+		changed = true
+	}
 	for i := range e.AcceptEncodingBtn {
 		for e.AcceptEncodingBtn[i].Clicked(gtx) {
 			if e.Draft.DefaultAcceptEncoding != acceptEncodingOptions[i].Value {
@@ -933,6 +954,18 @@ func (e *Editor) Update(gtx layout.Context, host *Host) bool {
 	for e.PreviewMaxInc.Clicked(gtx) {
 		if e.Draft.PreviewMaxMB < 500 {
 			e.Draft.PreviewMaxMB++
+			changed = true
+		}
+	}
+	for e.LinkPreviewDec.Clicked(gtx) {
+		if e.Draft.LinkPreviewMaxMB > 1 {
+			e.Draft.LinkPreviewMaxMB--
+			changed = true
+		}
+	}
+	for e.LinkPreviewInc.Clicked(gtx) {
+		if e.Draft.LinkPreviewMaxMB < 1024 {
+			e.Draft.LinkPreviewMaxMB++
 			changed = true
 		}
 	}
@@ -1018,6 +1051,10 @@ func (e *Editor) Update(gtx layout.Context, host *Host) bool {
 	}
 	if v, ok := intStepperUpdate(gtx, &e.PreviewMaxEditor, e.Draft.PreviewMaxMB, 1, 500); ok {
 		e.Draft.PreviewMaxMB = v
+		changed = true
+	}
+	if v, ok := intStepperUpdate(gtx, &e.LinkPreviewEditor, e.Draft.LinkPreviewMaxMB, 1, 1024); ok {
+		e.Draft.LinkPreviewMaxMB = v
 		changed = true
 	}
 	if v, ok := intStepperUpdate(gtx, &e.SyntaxHLMaxEditor, e.Draft.SyntaxHighlightMaxMB, 1, 500); ok {
@@ -1200,6 +1237,9 @@ func (e *Editor) Update(gtx layout.Context, host *Host) bool {
 		changed = true
 	}
 	if e.RestoreTabsOnStartup.Update(gtx) {
+		changed = true
+	}
+	if e.TabAutoCloseUnsaved.Update(gtx) {
 		changed = true
 	}
 	if e.SelectEnvOnEdit.Update(gtx) {
@@ -1420,40 +1460,144 @@ func methodGrid(th *material.Theme, e *Editor, gtx layout.Context) layout.Dimens
 	})
 }
 
-func acceptEncodingGrid(th *material.Theme, e *Editor, gtx layout.Context) layout.Dimensions {
-	height := tileHeight(gtx)
-	gap := gtx.Dp(unit.Dp(4))
-	return tileRows(gtx, len(acceptEncodingOptions), tileMinW(gtx, 96), gap, height, func(gtx layout.Context, i int) layout.Dimensions {
-		opt := acceptEncodingOptions[i]
-		{
-			return handClickable(gtx, &e.AcceptEncodingBtn[i], func(gtx layout.Context) layout.Dimensions {
-				size := image.Pt(gtx.Constraints.Max.X, height)
-				gtx.Constraints.Min = size
-				gtx.Constraints.Max = size
-				borderC := theme.Border
-				borderW := gtx.Dp(unit.Dp(1))
-				active := e.Draft.DefaultAcceptEncoding == opt.Value
-				if active {
-					borderC = selectedBorderColor()
-					borderW = gtx.Dp(unit.Dp(2))
-				} else if e.AcceptEncodingBtn[i].Hovered() {
-					borderC = theme.BorderLight
-				}
-				paint.FillShape(gtx.Ops, borderC, clip.Rect{Max: size}.Op())
-				inner := image.Rect(borderW, borderW, size.X-borderW, size.Y-borderW)
-				paint.FillShape(gtx.Ops, theme.BgField, clip.Rect(inner).Op())
-				return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					lbl := material.Label(th, unit.Sp(11), opt.Label)
+func tabAutoCloseLabel(v string) string {
+	v = model.NormalizeTabAutoClose(v)
+	for _, o := range model.TabAutoCloseOptions {
+		if o.Value == v {
+			return o.Label
+		}
+	}
+	return v
+}
+
+func (e *Editor) updateTabAutoClose(gtx layout.Context) bool {
+	changed := false
+	for e.TabAutoCloseSel.Clicked(gtx) {
+		e.TabAutoCloseOpen = !e.TabAutoCloseOpen
+		e.tabAutoCloseTopY = int(widgets.GlobalPointerPos.Y) - tileHeight(gtx)/2
+	}
+	for i := range e.TabAutoCloseItems {
+		for e.TabAutoCloseItems[i].Clicked(gtx) {
+			e.TabAutoCloseOpen = false
+			if v := model.TabAutoCloseOptions[i].Value; model.NormalizeTabAutoClose(e.Draft.TabAutoClose) != v {
+				e.Draft.TabAutoClose = v
+				changed = true
+			}
+		}
+	}
+	for {
+		ev, ok := gtx.Event(pointer.Filter{Target: &e.tabAutoCloseShade, Kinds: pointer.Press})
+		if !ok {
+			break
+		}
+		if pe, ok := ev.(pointer.Event); ok && pe.Kind == pointer.Press && !pe.Position.Round().In(image.Rectangle{Max: e.tabAutoCloseSize}) {
+			e.TabAutoCloseOpen = false
+		}
+	}
+	return changed
+}
+
+func tabAutoCloseSelector(th *material.Theme, e *Editor, gtx layout.Context) layout.Dimensions {
+	cur := model.NormalizeTabAutoClose(e.Draft.TabAutoClose)
+	size := image.Pt(min(gtx.Dp(unit.Dp(180)), gtx.Constraints.Max.X), tileHeight(gtx))
+	gtx.Constraints = layout.Exact(size)
+	e.tabAutoCloseSize = size
+	dims := handClickable(gtx, &e.TabAutoCloseSel, func(gtx layout.Context) layout.Dimensions {
+		borderC := theme.Border
+		if e.TabAutoCloseOpen {
+			borderC = selectedBorderColor()
+		} else if e.TabAutoCloseSel.Hovered() {
+			borderC = theme.BorderLight
+		}
+		bw := gtx.Dp(unit.Dp(1))
+		paint.FillShape(gtx.Ops, borderC, clip.Rect{Max: size}.Op())
+		paint.FillShape(gtx.Ops, theme.BgField, clip.Rect(image.Rect(bw, bw, size.X-bw, size.Y-bw)).Op())
+		return layout.Inset{Left: unit.Dp(10), Right: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+					lbl := material.Label(th, unit.Sp(12), tabAutoCloseLabel(cur))
 					lbl.Color = theme.Fg
-					if active {
-						lbl.Font.Weight = font.Bold
-					}
 					lbl.MaxLines = 1
 					return lbl.Layout(gtx)
-				})
-			})
-		}
+				}),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					sz := gtx.Dp(unit.Dp(18))
+					gtx.Constraints = layout.Exact(image.Pt(sz, sz))
+					return widgets.IconDropDown.Layout(gtx, theme.FgMuted)
+				}),
+			)
+		})
 	})
+	if e.TabAutoCloseOpen {
+		deferTabAutoCloseMenu(th, e, gtx, size, cur)
+	}
+	return dims
+}
+
+func deferTabAutoCloseMenu(th *material.Theme, e *Editor, gtx layout.Context, size image.Point, cur string) {
+	shade := op.Record(gtx.Ops)
+	far := 1 << 20
+	area := clip.Rect{Min: image.Pt(-far, -far), Max: image.Pt(far, far)}.Push(gtx.Ops)
+	pass := pointer.PassOp{}.Push(gtx.Ops)
+	event.Op(gtx.Ops, &e.tabAutoCloseShade)
+	pass.Pop()
+	area.Pop()
+	op.Defer(gtx.Ops, shade.Stop())
+
+	items := make([]widgets.MenuItem, len(model.TabAutoCloseOptions))
+	for i, o := range model.TabAutoCloseOptions {
+		items[i] = widgets.MenuItem{Label: o.Label, Click: &e.TabAutoCloseItems[i], Checked: o.Value == cur}
+	}
+	gap := gtx.Dp(unit.Dp(2))
+	minW := int(float32(size.X) / max(gtx.Metric.PxPerDp, 1))
+	below := widgets.MenuAnchor{Pt: image.Pt(0, size.Y+gap)}
+	above := widgets.MenuAnchor{Pt: image.Pt(0, -gap), AlignBottom: true}
+	limit := 0
+	if ws := widgets.GlobalWindowSize; ws.Y > e.tabAutoCloseTopY {
+		limit = ws.Y - e.tabAutoCloseTopY
+	}
+	widgets.DeferMenuFlipBetween(gtx, th, &e.tabAutoCloseMenu, below, above, -e.tabAutoCloseTopY, limit, minW, items)
+}
+
+func optionTiles(th *material.Theme, gtx layout.Context, btns []widget.Clickable, labels []string, active []bool, minWDp int) layout.Dimensions {
+	height := tileHeight(gtx)
+	gap := gtx.Dp(unit.Dp(4))
+	return tileRows(gtx, len(labels), tileMinW(gtx, float32(minWDp)), gap, height, func(gtx layout.Context, i int) layout.Dimensions {
+		return handClickable(gtx, &btns[i], func(gtx layout.Context) layout.Dimensions {
+			size := image.Pt(gtx.Constraints.Max.X, height)
+			gtx.Constraints.Min = size
+			gtx.Constraints.Max = size
+			borderC := theme.Border
+			borderW := gtx.Dp(unit.Dp(1))
+			if active[i] {
+				borderC = selectedBorderColor()
+				borderW = gtx.Dp(unit.Dp(2))
+			} else if btns[i].Hovered() {
+				borderC = theme.BorderLight
+			}
+			paint.FillShape(gtx.Ops, borderC, clip.Rect{Max: size}.Op())
+			inner := image.Rect(borderW, borderW, size.X-borderW, size.Y-borderW)
+			paint.FillShape(gtx.Ops, theme.BgField, clip.Rect(inner).Op())
+			return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				lbl := material.Label(th, unit.Sp(11), labels[i])
+				lbl.Color = theme.Fg
+				if active[i] {
+					lbl.Font.Weight = font.Bold
+				}
+				lbl.MaxLines = 1
+				return lbl.Layout(gtx)
+			})
+		})
+	})
+}
+
+func acceptEncodingGrid(th *material.Theme, e *Editor, gtx layout.Context) layout.Dimensions {
+	labels := make([]string, len(acceptEncodingOptions))
+	active := make([]bool, len(acceptEncodingOptions))
+	for i, o := range acceptEncodingOptions {
+		labels[i], active[i] = o.Label, e.Draft.DefaultAcceptEncoding == o.Value
+	}
+	return optionTiles(th, gtx, e.AcceptEncodingBtn, labels, active, 96)
 }
 
 func (e *Editor) layoutHeader(gtx layout.Context, host *Host) layout.Dimensions {
@@ -1601,6 +1745,8 @@ func (e *Editor) sectionsAppearance(host *Host) []layout.Widget {
 	maxRowsHint := "Maximum number of tab rows shown when limiting is on. Default: " + strconv.Itoa(def.MaxTabRows) + "."
 	compactMenusHint := "Drop the empty space above the first and below the last item in context menus and dropdowns. " + defaultOnOff(def.CompactMenus)
 	restoreHint := "Reopen previously open tabs when the app starts. " + defaultOnOff(def.RestoreTabsOnStartup)
+	autoCloseHint := "Close tabs that have not been used for this long. The active tab and tabs with a running request stay open. Default: " + tabAutoCloseLabel(def.TabAutoClose) + "."
+	autoCloseUnsavedHint := "Let auto-close also close tabs with unsaved edits or never-saved content; their changes are lost. " + defaultOnOff(def.TabAutoCloseUnsaved)
 	selectEnvHint := "Opening an environment for editing also makes it the active environment. " + defaultOnOff(def.SelectEnvOnEdit)
 	activeThemeName := defName
 	for _, t := range theme.Registry {
@@ -1651,6 +1797,19 @@ func (e *Editor) sectionsAppearance(host *Host) []layout.Widget {
 		func(gtx layout.Context) layout.Dimensions {
 			sw := styledSwitch(host.Theme, &e.RestoreTabsOnStartup)
 			return settingsSwitchRow(host.Theme, "Restore tabs on startup", restoreHint, sw)(gtx)
+		},
+		spacerH(20),
+		settingsSectionTitle(host.Theme, "Auto-close tabs"),
+		spacerH(4),
+		settingsHint(host.Theme, autoCloseHint),
+		spacerH(8),
+		func(gtx layout.Context) layout.Dimensions {
+			return tabAutoCloseSelector(host.Theme, e, gtx)
+		},
+		spacerH(12),
+		func(gtx layout.Context) layout.Dimensions {
+			sw := styledSwitch(host.Theme, &e.TabAutoCloseUnsaved)
+			return settingsSwitchRow(host.Theme, "Auto-close unsaved tabs", autoCloseUnsavedHint, sw)(gtx)
 		},
 		spacerH(20),
 		settingsSectionTitle(host.Theme, "Environments"),
@@ -2106,6 +2265,13 @@ func (e *Editor) sectionsAdvanced(host *Host) []layout.Widget {
 		settingsHint(host.Theme, "Maximum response size loaded into the preview editor before 'Load more' is required. Default: "+strconv.Itoa(def.PreviewMaxMB)+" MB."),
 		spacerH(8),
 		stepperEditableRow(host.Theme, &e.PreviewMaxDec, &e.PreviewMaxInc, &e.PreviewMaxEditor, "MB", e.Draft.PreviewMaxMB > 1, e.Draft.PreviewMaxMB < 500),
+		spacerH(20),
+
+		settingsSectionTitle(host.Theme, "Selection preview download cap"),
+		spacerH(4),
+		settingsHint(host.Theme, "Largest file a link Preview may download from the context menu. Bigger or non-previewable downloads are cancelled. Default: "+strconv.Itoa(def.LinkPreviewMaxMB)+" MB."),
+		spacerH(8),
+		stepperEditableRow(host.Theme, &e.LinkPreviewDec, &e.LinkPreviewInc, &e.LinkPreviewEditor, "MB", e.Draft.LinkPreviewMaxMB > 1, e.Draft.LinkPreviewMaxMB < 1024),
 		spacerH(20),
 
 		settingsSectionTitle(host.Theme, "Syntax highlighting cap"),

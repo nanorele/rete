@@ -109,6 +109,9 @@ type AppUI struct {
 	minSizeScale     float32
 	uiTaskMu         sync.Mutex
 	uiTasks          []func()
+	uiTaskSince      time.Time
+	tabAutoCloseAt   time.Time
+	frameless        bool
 	sidebarWidthPx   float32
 	scriptsDivY      int
 	envDivY          int
@@ -205,8 +208,8 @@ type AppUI struct {
 	SettingsOpen  bool
 	SettingsBtn   widget.Clickable
 	SettingsState *settings.Editor
-	BugReportBtn  widget.Clickable
-	BugReportURL  string
+
+	mcp mcpState
 
 	SidebarDropTag bool
 	LastPointerPos f32.Point
@@ -332,6 +335,7 @@ func NewAppUI() *AppUI {
 	ui.initDropzones()
 	ui.loadState()
 	ui.initNetlimit()
+	ui.initMCP()
 	return ui
 }
 
@@ -577,7 +581,10 @@ func (ui *AppUI) Run() error {
 			e.Frame(gtx.Ops)
 			ui.flushSaveState()
 			ui.flushCollectionSaves()
+			ui.frameless = false
+			continue
 		}
+		ui.runFrameless()
 	}
 }
 
@@ -591,12 +598,13 @@ func closeTabMenus(t *workspace.RequestTab) {
 	t.BodyTypeOpen = false
 	t.ExampleListOpen = false
 	t.AuthTypeOpen = false
-	t.RespCtxOpen = false
+	t.CloseContextMenus()
 	t.CloseWSMenus()
 }
 
 func (ui *AppUI) persistForExit() {
 	ui.closeNetlimit()
+	ui.closeMCP()
 	for _, tab := range ui.Tabs {
 		tab.CancelRequest()
 		tab.MarkClosed()
@@ -1062,49 +1070,7 @@ func (ui *AppUI) openRequestInTab(node *collections.CollectionNode) {
 		}
 	}
 
-	rt := workspace.NewRequestTab(node.Name)
-	rt.LinkedNode = node
-	req := node.Request
-	rt.Method = req.Method
-	rt.URLInput.SetText(req.URL)
-	rt.ReqEditor.SetText(req.Body)
-	for _, kv := range workspace.RequestHeaderRows(req) {
-		rt.AddHeader(kv.Key, kv.Value)
-	}
-	rt.BodyType = req.BodyType
-	for _, fp := range req.FormParts {
-		part := workspace.NewFormPart(fp.Key, fp.Value, fp.Kind, fp.FilePath, 0)
-		part.ApplyMeta(fp)
-		rt.FormParts = append(rt.FormParts, part)
-		if fp.Kind == model.FormPartFile && fp.FilePath != "" {
-			path := fp.FilePath
-			ui.statSizeAsync(path, func(size int64) {
-				if part.FilePath == path {
-					part.FileSize = size
-				}
-			})
-		}
-	}
-	for _, kv := range req.URLEncoded {
-		part := workspace.NewURLEncodedPart(kv.Key, kv.Value)
-		part.ApplyMeta(kv)
-		rt.URLEncoded = append(rt.URLEncoded, part)
-	}
-	rt.BinaryFilePath = req.BinaryPath
-	if req.BinaryPath != "" {
-		path := req.BinaryPath
-		ui.statSizeAsync(path, func(size int64) {
-			if rt.BinaryFilePath == path {
-				rt.BinaryFileSize = size
-			}
-		})
-	}
-	rt.ApplyAuth(req.Auth)
-	rt.ApplyCookies(req.Cookies)
-	rt.Examples = req.Examples
-	rt.ExampleSel = -1
-
-	rt.UpdateSystemHeaders()
+	rt := ui.newRequestTabFor(node)
 
 	ui.applySharedLayout(rt)
 
@@ -1112,6 +1078,36 @@ func (ui *AppUI) openRequestInTab(node *collections.CollectionNode) {
 	ui.ActiveIdx = len(ui.Tabs) - 1
 	ui.saveState()
 	ui.Window.Invalidate()
+}
+
+func (ui *AppUI) newRequestTabFor(node *collections.CollectionNode) *workspace.RequestTab {
+	rt := workspace.NewRequestTab(node.Name)
+	rt.LinkedNode = node
+	ui.loadTabRequest(rt, node.Request)
+	rt.Examples = node.Request.Examples
+	rt.ExampleSel = -1
+	return rt
+}
+
+func (ui *AppUI) loadTabRequest(rt *workspace.RequestTab, req *model.ParsedRequest) {
+	rt.LoadRequest(req)
+	for _, part := range rt.FormParts {
+		if part.Kind == model.FormPartFile && part.FilePath != "" {
+			path := part.FilePath
+			ui.statSizeAsync(path, func(size int64) {
+				if part.FilePath == path {
+					part.FileSize = size
+				}
+			})
+		}
+	}
+	if path := rt.BinaryFilePath; path != "" {
+		ui.statSizeAsync(path, func(size int64) {
+			if rt.BinaryFilePath == path {
+				rt.BinaryFileSize = size
+			}
+		})
+	}
 }
 
 func (ui *AppUI) restoreWindowPos() bool {
@@ -1292,15 +1288,17 @@ func (ui *AppUI) layoutApp(gtx layout.Context) layout.Dimensions {
 		}
 	}
 	flowDropOpen := ui.SidebarSection == "flows" && ui.Flow != nil && ui.Flow.EnvDropOpen()
+	ui.maybeAutoCloseTabs(time.Now())
 	var activeTab *workspace.RequestTab
 	if ui.ActiveIdx >= 0 && ui.ActiveIdx < len(ui.Tabs) {
 		activeTab = ui.Tabs[ui.ActiveIdx]
+		activeTab.LastActive = time.Now()
 	}
 	if ui.menuTab != activeTab {
 		closeTabMenus(ui.menuTab)
 		ui.menuTab = activeTab
 	}
-	tabMenuOpen := activeTab != nil && (activeTab.SendMenuOpen || activeTab.MethodListOpen || activeTab.ProtocolListOpen || activeTab.BodyTypeOpen || activeTab.ExampleListOpen || activeTab.AuthTypeOpen || activeTab.RespCtxOpen || activeTab.WSMenuOpen())
+	tabMenuOpen := activeTab != nil && (activeTab.SendMenuOpen || activeTab.MethodListOpen || activeTab.ProtocolListOpen || activeTab.BodyTypeOpen || activeTab.ExampleListOpen || activeTab.AuthTypeOpen || activeTab.ContextMenuOpen() || activeTab.WSMenuOpen())
 
 	closeAllPopups := func() {
 		ui.TabBar.TabCtxMenuOpen = false
@@ -1522,23 +1520,65 @@ type errReader struct{ err error }
 
 func (r errReader) Read([]byte) (int, error) { return 0, r.err }
 
+const uiFramelessDelay = 150 * time.Millisecond
+
+var minimizedWindow = winpos.Minimized
+
 func (ui *AppUI) postUI(fn func()) {
 	ui.uiTaskMu.Lock()
+	first := len(ui.uiTasks) == 0
 	ui.uiTasks = append(ui.uiTasks, fn)
-	ui.uiTaskMu.Unlock()
-	if ui.Window != nil {
-		ui.Window.Invalidate()
+	if first {
+		ui.uiTaskSince = time.Now()
 	}
+	ui.uiTaskMu.Unlock()
+	if ui.Window == nil {
+		return
+	}
+	ui.Window.Invalidate()
+	if first {
+		win := ui.Window
+		time.AfterFunc(uiFramelessDelay, func() {
+			if ui.uiTasksWaiting(uiFramelessDelay) {
+				win.Invalidate()
+			}
+		})
+	}
+}
+
+func (ui *AppUI) uiTasksWaiting(d time.Duration) bool {
+	ui.uiTaskMu.Lock()
+	defer ui.uiTaskMu.Unlock()
+	return len(ui.uiTasks) > 0 && time.Since(ui.uiTaskSince) >= d
 }
 
 func (ui *AppUI) drainUITasks() {
 	ui.uiTaskMu.Lock()
 	tasks := ui.uiTasks
 	ui.uiTasks = nil
+	ui.uiTaskSince = time.Time{}
 	ui.uiTaskMu.Unlock()
 	for _, fn := range tasks {
 		fn()
 	}
+}
+
+func (ui *AppUI) runFrameless() {
+	if !ui.frameless {
+		ui.uiTaskMu.Lock()
+		pending := len(ui.uiTasks) > 0
+		ui.uiTaskMu.Unlock()
+		if !pending && !ui.saveNeeded && len(ui.dirtyCollections) == 0 {
+			return
+		}
+		if !ui.uiTasksWaiting(uiFramelessDelay) && !minimizedWindow(ui.winHWND) {
+			return
+		}
+		ui.frameless = true
+	}
+	ui.drainUITasks()
+	ui.flushSaveState()
+	ui.flushCollectionSaves()
 }
 
 func (ui *AppUI) statSizeAsync(path string, apply func(size int64)) {

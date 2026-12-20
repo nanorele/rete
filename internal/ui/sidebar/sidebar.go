@@ -220,11 +220,9 @@ func stickyBandRowH(list *widget.List) int {
 }
 
 func stickyMaxRows(gtx layout.Context, host *Host) int {
-	maxRows := gtx.Constraints.Max.Y/max(1, gtx.Dp(unit.Dp(24))) - 2
-	if host.Settings != nil && host.Settings.StickyMaxLines > 0 {
-		if maxRows < 1 || host.Settings.StickyMaxLines < maxRows {
-			maxRows = host.Settings.StickyMaxLines
-		}
+	maxRows := max(0, gtx.Constraints.Max.Y/max(1, gtx.Dp(unit.Dp(24)))-2)
+	if host.Settings != nil && host.Settings.StickyMaxLines > 0 && host.Settings.StickyMaxLines < maxRows {
+		maxRows = host.Settings.StickyMaxLines
 	}
 	return maxRows
 }
@@ -995,7 +993,7 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 				}
 			}
 			slots := node.Depth
-			if maxRows := stickyMaxRows(gtx, host); maxRows >= 1 && slots > maxRows {
+			if maxRows := stickyMaxRows(gtx, host); slots > maxRows {
 				slots = maxRows
 			}
 			dock := slots * rowH
@@ -1083,47 +1081,11 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 
 			for node.DupBtn.Clicked(gtx) {
 				commitRename(*host.RenamingNode)
-				if node.Parent != nil {
-					dup := collections.CloneNode(node, node.Parent)
-					recalcDepth(dup, node.Depth)
-					at := siblingIndex(node) + 1
-					if at <= 0 || at > len(node.Parent.Children) {
-						at = len(node.Parent.Children)
-					}
-					sibs := node.Parent.Children
-					node.Parent.Children = append(sibs[:at:at], append([]*collections.CollectionNode{dup}, sibs[at:]...)...)
+				if dup := duplicateNode(host, node); dup != nil {
 					dup.IsRenaming = true
 					dup.NameEditor.SetText(dup.Name)
 					dup.NameEditor.SetCaret(0, len([]rune(dup.Name)))
 					*host.RenamingNode = dup
-					host.MarkCollectionDirty(node.Collection)
-				} else {
-					newCol := &collections.ParsedCollection{
-						ID:         persist.NewRandomID(),
-						Name:       node.Name + " Copy",
-						InfoExtras: cloneRawExtras(node.Collection.InfoExtras, "_postman_id"),
-						TopExtras:  cloneRawExtras(node.Collection.TopExtras),
-					}
-					dupRoot := collections.CloneNode(node, nil)
-					dupRoot.Collection = newCol
-					newCol.Root = dupRoot
-					collections.AssignParents(dupRoot, nil, newCol)
-					recalcDepth(dupRoot, 0)
-					at := len(*host.Collections)
-					for i, c := range *host.Collections {
-						if c != nil && c.Data == node.Collection {
-							at = i + 1
-							break
-						}
-					}
-					cols := *host.Collections
-					*host.Collections = append(cols[:at:at], append([]*collections.CollectionUI{{Data: newCol}}, cols[at:]...)...)
-					dupRoot.IsRenaming = true
-					dupRoot.NameEditor.SetText(dupRoot.Name)
-					dupRoot.NameEditor.SetCaret(0, len([]rune(dupRoot.Name)))
-					*host.RenamingNode = dupRoot
-					host.MarkCollectionDirty(newCol)
-					host.SaveState()
 				}
 				node.MenuOpen = false
 				updateCols = true
@@ -1823,11 +1785,11 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 		}
 
 		chain := bandFor(first)
+		if len(chain) > maxRows {
+			chain = chain[len(chain)-maxRows:]
+		}
 		if len(chain) == 0 {
 			return layout.Dimensions{}
-		}
-		if maxRows >= 1 && len(chain) > maxRows {
-			chain = chain[len(chain)-maxRows:]
 		}
 		m := len(chain)
 
@@ -1919,7 +1881,7 @@ func Layout(gtx layout.Context, host *Host) layout.Dimensions {
 				return
 			}
 			next := bandFor(src)
-			if maxRows >= 1 && len(next) > maxRows {
+			if len(next) > maxRows {
 				next = next[len(next)-maxRows:]
 			}
 			for k := 0; k < len(next); k++ {

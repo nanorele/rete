@@ -146,6 +146,10 @@ type RequestTab struct {
 	RespListH          widget.List
 	WrapBtn            widget.Clickable
 	WrapEnabled        bool
+	TableBtn           widget.Clickable
+	TableEnabled       bool
+	RespTable          tableView
+	LastActive         time.Time
 	CopyBtn            widget.Clickable
 	Status             string
 	RespEditor         *ResponseViewer
@@ -216,6 +220,10 @@ type RequestTab struct {
 	LastTimings    Timings
 
 	ReqWrapEnabled    bool
+	ReqTableEnabled   bool
+	reqTableLive      bool
+	ReqTableBtn       widget.Clickable
+	ReqTable          tableView
 	jsonFmtState      *JSONFormatterState
 	ReqWrapBtn        widget.Clickable
 	ReqCopyBtn        widget.Clickable
@@ -254,17 +262,8 @@ type RequestTab struct {
 	AuthUser         widget.Editor
 	AuthPass         widget.Editor
 
-	RespCtxOpen       bool
-	RespCtxCopyBtn    widget.Clickable
-	RespCtxSelAllBtn  widget.Clickable
-	RespCtxPreviewBtn widget.Clickable
-	respCtxPos        image.Point
-	respCtxOrigin     menuOrigin
-	respCtxSelS       int
-	respCtxSelE       int
-	respCtxGen        uint64
-	respCtxImage      bool
-	ImgPreview        imagePreview
+	RespCtx textCtxMenu
+	ReqCtx  textCtxMenu
 
 	ErrDetailsBtn  widget.Clickable
 	ErrCopyBtn     widget.Clickable
@@ -378,6 +377,7 @@ func NewRequestTab(title string) *RequestTab {
 		splitRatio = 0.5
 	}
 	t := &RequestTab{
+		LastActive:       time.Now(),
 		Title:            title,
 		Method:           method,
 		LastHTTPMethod:   "GET",
@@ -1056,7 +1056,12 @@ func (t *RequestTab) SaveToCollection() *collections.ParsedCollection {
 	if t.LinkedNode == nil || t.LinkedNode.Request == nil {
 		return nil
 	}
-	req := t.LinkedNode.Request
+	t.fillRequest(t.LinkedNode.Request)
+	t.IsDirty = false
+	return t.LinkedNode.Collection
+}
+
+func (t *RequestTab) fillRequest(req *model.ParsedRequest) {
 	src := t.persistedFields()
 	req.URL = src.url
 	req.Method = src.method
@@ -1099,8 +1104,6 @@ func (t *RequestTab) SaveToCollection() *collections.ParsedCollection {
 		}
 		req.URLEncoded = append(req.URLEncoded, p)
 	}
-	t.IsDirty = false
-	return t.LinkedNode.Collection
 }
 
 type savedHeader struct {
@@ -2000,53 +2003,7 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 		}
 	}
 	t.drainBodyChans()
-
-	select {
-	case res := <-t.responseChan:
-		if res.requestID == t.requestID.Load() {
-			t.drainAppendChan()
-			t.Status = res.status
-			t.respSize = res.respSize
-			t.respFile = res.respFile
-			t.previewLoaded.Store(res.previewLoaded)
-			t.respIsJSON = res.isJSON
-			t.respBinary = res.binary
-			t.respContentType = res.contentType
-			t.SuggestedFile = res.filename
-			t.LastTimings = res.timings
-			t.isRequesting = false
-			if t.cancelFn != nil {
-				t.cancelFn()
-				t.cancelFn = nil
-			}
-			t.invalidateSearchCache()
-			if t.PreviewEnabled && res.body != "" {
-				if t.RespEditor.Len() != len(res.body) || !bytes.Equal(t.RespEditor.Bytes(), []byte(res.body)) {
-					t.RespEditor.SetText(res.body)
-				}
-			} else if !t.PreviewEnabled {
-				t.RespEditor.SetText("")
-			}
-			th.Shaper.ResetLayoutCache()
-		} else {
-			t.discardResponseFile(res.respFile)
-		}
-	default:
-	}
-
-	select {
-	case pr := <-t.previewChan:
-		if pr.requestID == t.requestID.Load() {
-			t.previewLoading.Store(false)
-			t.previewLoaded.Store(pr.previewLoaded)
-			t.respIsJSON = pr.isJSON
-			t.respBinary = pr.binary
-			t.RespEditor.SetText(pr.body)
-			t.invalidateSearchCache()
-			th.Shaper.ResetLayoutCache()
-		}
-	default:
-	}
+	t.PumpResponse(th.Shaper)
 
 	for t.SendMenuBtn.Clicked(gtx) {
 		t.SendMenuOpen = !t.SendMenuOpen
@@ -2077,6 +2034,27 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 	if t.RespBin.Update(gtx) && t.respBinary {
 		t.reformatBinaryResponse()
 		th.Shaper.ResetLayoutCache()
+	}
+	for t.TableBtn.Clicked(gtx) {
+		t.TableEnabled = !t.TableEnabled
+		if !t.TableEnabled {
+			t.RespTable.release()
+		}
+		t.RespCtx.Open = false
+		if t.RespCtx.Preview.Open {
+			t.RespCtx.Preview.Close()
+		}
+	}
+	for t.ReqTableBtn.Clicked(gtx) {
+		t.ReqTableEnabled = !t.ReqTableEnabled
+		t.reqTableLive = t.ReqTableEnabled
+		if !t.ReqTableEnabled {
+			t.ReqTable.release()
+		}
+		t.ReqCtx.Open = false
+		if t.ReqCtx.Preview.Open {
+			t.ReqCtx.Preview.Close()
+		}
 	}
 	for t.ReqWrapBtn.Clicked(gtx) {
 		t.ReqWrapEnabled = !t.ReqWrapEnabled
@@ -2424,11 +2402,17 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 	if t.RespSearch.Open && !t.respViewerShown() {
 		t.RespSearch.Close(t.RespEditor)
 	}
-	if t.RespCtxOpen && !t.respViewerShown() {
-		t.RespCtxOpen = false
+	if t.RespCtx.Open && !t.respViewerShown() {
+		t.RespCtx.Open = false
 	}
-	if t.ReqSearch.Open && (t.ReqBodyCollapsed || t.BodyType != model.BodyRaw || t.Method == MethodWS || t.Method == MethodGraphQL) {
-		t.ReqSearch.Close(&t.ReqEditor)
+	if t.ReqBodyCollapsed || t.BodyType != model.BodyRaw || t.Method == MethodWS || t.Method == MethodGraphQL {
+		if t.ReqSearch.Open {
+			t.ReqSearch.Close(&t.ReqEditor)
+		}
+		t.ReqCtx.Open = false
+		if t.ReqCtx.Preview.Open {
+			t.ReqCtx.Preview.Close()
+		}
 	}
 	if layoutSwitched {
 		t.splitPaneRec = 0
@@ -3124,6 +3108,12 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 												if t.BodyType != model.BodyRaw || t.ReqBodyCollapsed {
 													return layout.Dimensions{}
 												}
+												return toggleSquareBtn(gtx, &t.ReqTableBtn, widgets.IconTable, th, t.ReqTableEnabled)
+											}),
+											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+												if t.BodyType != model.BodyRaw || t.ReqBodyCollapsed {
+													return layout.Dimensions{}
+												}
 												return toggleSquareBtn(gtx, &t.ReqWrapBtn, iconWrap, th, t.ReqWrapEnabled)
 											}),
 											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -3165,6 +3155,10 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 										gtx.Constraints.Max = gtx.Constraints.Min
 										op.Offset(image.Pt(bdr, 0)).Add(gtx.Ops)
 										drawRaw := func(gtx layout.Context) layout.Dimensions {
+											if t.reqTableVisible(gtx, win) {
+												return t.layoutReqTable(gtx, th, win)
+											}
+											t.ReqCtx.updatePreview(gtx, &t.ReqEditor)
 											return layout.Stack{}.Layout(gtx,
 												layout.Expanded(func(gtx layout.Context) layout.Dimensions {
 													style := RequestEditorStyle{
@@ -3182,7 +3176,9 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 														Syntax:         theme.Syntax,
 														BracketCycle:   settings.BracketColorization,
 													}
-													return style.Layout(gtx)
+													dims := style.Layout(gtx)
+													t.ReqCtx.layout(gtx, th, &t.ReqEditor, win)
+													return dims
 												}),
 												layout.Stacked(func(gtx layout.Context) layout.Dimensions {
 													return t.layoutReqScrollbar(gtx, win)
@@ -3201,6 +3197,9 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 												}),
 												layout.Stacked(func(gtx layout.Context) layout.Dimensions {
 													return t.ReqEditor.LayoutScrollbarHover(gtx, t.ReqScrollDrag.Dragging() || t.ReqHScrollDrag.Dragging())
+												}),
+												layout.Expanded(func(gtx layout.Context) layout.Dimensions {
+													return t.ReqCtx.layoutPreview(gtx, th, &t.ReqEditor)
 												}),
 											)
 										}
@@ -3427,6 +3426,12 @@ func (t *RequestTab) Layout(gtx layout.Context, th *material.Theme, win *app.Win
 															if stacked && t.RespBodyCollapsed {
 																return layout.Dimensions{}
 															}
+															return toggleSquareBtn(gtx, &t.TableBtn, widgets.IconTable, th, t.TableEnabled)
+														}),
+														layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+															if stacked && t.RespBodyCollapsed {
+																return layout.Dimensions{}
+															}
 															return toggleSquareBtn(gtx, &t.WrapBtn, iconWrap, th, t.WrapEnabled)
 														}),
 														layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -3555,7 +3560,10 @@ func (t *RequestTab) layoutResponseBody(gtx layout.Context, th *material.Theme, 
 	gtx.Constraints.Min = image.Pt(rInner.Dx(), rInner.Dy())
 	gtx.Constraints.Max = gtx.Constraints.Min
 
-	t.updateImagePreview(gtx)
+	if t.respTableShown(win) {
+		return t.layoutRespTable(gtx, th, win)
+	}
+	t.RespCtx.updatePreview(gtx, t.RespEditor)
 	return layout.Stack{}.Layout(gtx,
 		layout.Expanded(func(gtx layout.Context) layout.Dimensions {
 			lang := t.responseLang()
@@ -3574,7 +3582,7 @@ func (t *RequestTab) layoutResponseBody(gtx layout.Context, th *material.Theme, 
 				BracketCycle:   settings.BracketColorization,
 			}
 			dims := vs.Layout(gtx)
-			t.layoutRespContextMenu(gtx, th)
+			t.RespCtx.layout(gtx, th, t.RespEditor, win)
 			return dims
 		}),
 		layout.Stacked(func(gtx layout.Context) layout.Dimensions {
@@ -3590,7 +3598,7 @@ func (t *RequestTab) layoutResponseBody(gtx layout.Context, th *material.Theme, 
 			return t.RespEditor.LayoutScrollbarHover(gtx, t.ScrollDrag.Dragging() || t.HScrollDrag.Dragging())
 		}),
 		layout.Expanded(func(gtx layout.Context) layout.Dimensions {
-			return t.layoutImagePreview(gtx, th)
+			return t.RespCtx.layoutPreview(gtx, th, t.RespEditor)
 		}),
 	)
 }
@@ -3851,5 +3859,74 @@ func formatSize(n int64) string {
 		return strconv.FormatFloat(float64(n)/float64(1<<10), 'f', 1, 64) + " KB"
 	default:
 		return strconv.FormatInt(n, 10) + " B"
+	}
+}
+
+func (t *RequestTab) ContextMenuOpen() bool {
+	return t.RespCtx.Open || t.ReqCtx.Open || t.RespTable.MenuOpen || t.ReqTable.MenuOpen
+}
+
+func (t *RequestTab) CloseContextMenus() {
+	t.RespCtx.Open = false
+	t.ReqCtx.Open = false
+	t.RespTable.MenuOpen = false
+	t.ReqTable.MenuOpen = false
+}
+
+func (t *RequestTab) PumpResponse(shaper *text.Shaper) {
+	select {
+	case res := <-t.responseChan:
+		if res.requestID == t.requestID.Load() {
+			t.drainAppendChan()
+			t.Status = res.status
+			t.respSize = res.respSize
+			t.respFile = res.respFile
+			t.previewLoaded.Store(res.previewLoaded)
+			t.respIsJSON = res.isJSON
+			t.respBinary = res.binary
+			t.respContentType = res.contentType
+			t.SuggestedFile = res.filename
+			t.LastTimings = res.timings
+			t.isRequesting = false
+			if t.cancelFn != nil {
+				t.cancelFn()
+				t.cancelFn = nil
+			}
+			t.invalidateSearchCache()
+			if !t.TableEnabled {
+				t.RespTable.release()
+			}
+			if t.PreviewEnabled && res.body != "" {
+				if t.RespEditor.Len() != len(res.body) || !bytes.Equal(t.RespEditor.Bytes(), []byte(res.body)) {
+					t.RespEditor.SetText(res.body)
+				}
+			} else if !t.PreviewEnabled {
+				t.RespEditor.SetText("")
+			}
+			resetShaper(shaper)
+		} else {
+			t.discardResponseFile(res.respFile)
+		}
+	default:
+	}
+
+	select {
+	case pr := <-t.previewChan:
+		if pr.requestID == t.requestID.Load() {
+			t.previewLoading.Store(false)
+			t.previewLoaded.Store(pr.previewLoaded)
+			t.respIsJSON = pr.isJSON
+			t.respBinary = pr.binary
+			t.RespEditor.SetText(pr.body)
+			t.invalidateSearchCache()
+			resetShaper(shaper)
+		}
+	default:
+	}
+}
+
+func resetShaper(shaper *text.Shaper) {
+	if shaper != nil {
+		shaper.ResetLayoutCache()
 	}
 }

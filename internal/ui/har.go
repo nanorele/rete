@@ -42,6 +42,10 @@ func (ui *AppUI) harHandleSearchShortcut(gtx layout.Context) {
 }
 
 func (ui *AppUI) harRunEntry(e *har.Entry) {
+	ui.harOpenEntry(e).URLSubmitted = true
+}
+
+func (ui *AppUI) harOpenEntry(e *har.Entry) *workspace.RequestTab {
 	isWS := e.IsWebSocket()
 	method := e.Request.Method
 	reqURL := e.Request.URL
@@ -69,9 +73,9 @@ func (ui *AppUI) harRunEntry(e *har.Entry) {
 	ui.Tabs = append(ui.Tabs, rt)
 	ui.ActiveIdx = len(ui.Tabs) - 1
 	ui.SetSidebarSection("requests")
-	rt.URLSubmitted = true
 	ui.saveState()
 	ui.Window.Invalidate()
+	return rt
 }
 
 func harSkipHeader(name string) bool {

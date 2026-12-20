@@ -1097,7 +1097,7 @@ func TestEndedAtStopped(t *testing.T) {
 
 func TestRunnerStatusText(t *testing.T) {
 	tab := NewRequestTab("t")
-	if got := tab.runnerStatusText(); got != "Multiple · ready to start" {
+	if got := tab.runnerStatusText(); got != "Multiple | ready to start" {
 		t.Errorf("fresh status = %q", got)
 	}
 	r := tab.EnsureRun()

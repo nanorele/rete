@@ -378,7 +378,7 @@ func (t *RequestTab) respViewerShown() bool {
 }
 
 func (t *RequestTab) HandleSearchShortcut(gtx layout.Context) {
-	if gtx.Focused(&t.ReqEditor) || gtx.Focused(&t.ReqSearch.Editor) {
+	if gtx.Focused(&t.ReqEditor) || gtx.Focused(&t.ReqSearch.Editor) || gtx.Focused(&t.ReqTable) {
 		t.toggleSearch(gtx, &t.ReqSearch, &t.ReqEditor)
 		return
 	}
@@ -503,7 +503,7 @@ func (s *SearchBox) Process(gtx layout.Context, ed SearchableEditor) {
 }
 
 func (t *RequestTab) layoutSearchOverlay(gtx layout.Context, th *material.Theme, box *SearchBox) layout.Dimensions {
-	if box == &t.RespSearch && t.ImgPreview.Open {
+	if box == &t.RespSearch && t.RespCtx.Preview.Open || box == &t.ReqSearch && t.ReqCtx.Preview.Open {
 		return layout.Dimensions{}
 	}
 	return SearchOverlay(gtx, th, box)

@@ -399,15 +399,7 @@ func statusCell(th *material.Theme, f *Flow, bg color.NRGBA) func(layout.Context
 	}
 }
 
-func (s *UIState) filteredFlows() []*Flow {
-	q := strings.TrimSpace(strings.ToLower(s.Filter.Text()))
-	hideNoise := s.HideNoiseSw.Value
-	key := flowFilterKey{rev: s.Store.Rev(), query: q, hideNoise: hideNoise, col: s.SortColumn, asc: s.SortAsc}
-	if s.flowFilterValid && s.flowFilterKey == key {
-		return s.flowFilterBuf
-	}
-	flows := s.Store.SnapshotMeta()
-
+func matchFlows(flows []*Flow, q string, hideNoise bool, out []*Flow) []*Flow {
 	var srcFilter, statusFilter, mimeFilter string
 	var textTokens []string
 	if q != "" {
@@ -425,7 +417,6 @@ func (s *UIState) filteredFlows() []*Flow {
 		}
 	}
 
-	out := s.flowFilterBuf[:0]
 	for _, f := range flows {
 		if hideNoise && isNoise(f) {
 			continue
@@ -462,6 +453,18 @@ func (s *UIState) filteredFlows() []*Flow {
 		}
 		out = append(out, f)
 	}
+	return out
+}
+
+func (s *UIState) filteredFlows() []*Flow {
+	q := strings.TrimSpace(strings.ToLower(s.Filter.Text()))
+	hideNoise := s.HideNoiseSw.Value
+	key := flowFilterKey{rev: s.Store.Rev(), query: q, hideNoise: hideNoise, col: s.SortColumn, asc: s.SortAsc}
+	if s.flowFilterValid && s.flowFilterKey == key {
+		return s.flowFilterBuf
+	}
+	flows := s.Store.SnapshotMeta()
+	out := matchFlows(flows, q, hideNoise, s.flowFilterBuf[:0])
 	s.flowFilterBuf = out
 	sortFlows(out, s.SortColumn, s.SortAsc)
 	s.flowFilterKey = key

@@ -210,7 +210,7 @@ func (s *UIState) wsDetail(gtx layout.Context) layout.Dimensions {
 			}
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					lbl := material.Label(s.host.Theme, unit.Sp(10), WSOpcodeName(m.Opcode)+" · "+dirName(m.ToServer)+" · "+strconv.Itoa(len(m.Payload))+" bytes · "+m.URL)
+					lbl := material.Label(s.host.Theme, unit.Sp(10), WSOpcodeName(m.Opcode)+" | "+dirName(m.ToServer)+" | "+strconv.Itoa(len(m.Payload))+" bytes | "+m.URL)
 					lbl.Color = theme.FgMuted
 					lbl.MaxLines = 1
 					return lbl.Layout(gtx)

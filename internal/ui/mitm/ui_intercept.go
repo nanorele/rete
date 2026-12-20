@@ -95,9 +95,9 @@ func heldEditable(raw []byte) (text string, tail []byte, note string) {
 		return string(raw), nil, ""
 	}
 	if binary {
-		note = "binary body · " + humanSize(int64(len(body))) + " · not shown, forwarded unchanged"
+		note = "binary body | " + humanSize(int64(len(body))) + " | not shown, forwarded unchanged"
 	} else {
-		note = "body · " + humanSize(int64(len(body))) + " · too large to edit, forwarded unchanged"
+		note = "body | " + humanSize(int64(len(body))) + " | too large to edit, forwarded unchanged"
 	}
 	return string(raw[:len(raw)-len(body)]), body, note
 }
@@ -130,7 +130,7 @@ func (s *UIState) heldEditorView(gtx layout.Context, head *Held) layout.Dimensio
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(6), Left: unit.Dp(10), Right: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				lbl := material.Label(s.host.Theme, unit.Sp(11), kind+"  ·  "+head.Method+"  "+head.URL)
+				lbl := material.Label(s.host.Theme, unit.Sp(11), kind+"  |  "+head.Method+"  "+head.URL)
 				lbl.Color = onPane(theme.Accent)
 				lbl.Font.Typeface = widgets.MonoTypeface
 				lbl.MaxLines = 1

@@ -55,6 +55,8 @@ var (
 	IconRecord     *widget.Icon
 	IconGallery    *widget.Icon
 	IconSeparator  *widget.Icon
+	IconPreviewBad *widget.Icon
+	IconTable      *widget.Icon
 )
 
 func mustIcon(data []byte) *widget.Icon {
@@ -154,4 +156,6 @@ func init() {
 	IconRecord = mustIcon(icons.AVFiberManualRecord)
 	IconGallery = mustIcon(icons.ImagePhotoLibrary)
 	IconSeparator = separatorIcon()
+	IconPreviewBad = mustIcon(icons.ImageBrokenImage)
+	IconTable = mustIcon(icons.ActionViewList)
 }

@@ -748,7 +748,7 @@ func TestP5W4ContextMenuFlagClearsWhenTheViewerIsHidden(t *testing.T) {
 	rig.frame()
 	rig.r.Queue(pointerRelease(x, y))
 	rig.frames(2)
-	if !rig.tab.RespCtxOpen {
+	if !rig.tab.RespCtx.Open {
 		t.Fatalf("setup: a right-click at %d,%d did not open the response context menu", x, y)
 	}
 	rig.tab.PreviewEnabled = false
@@ -757,7 +757,7 @@ func TestP5W4ContextMenuFlagClearsWhenTheViewerIsHidden(t *testing.T) {
 	if rig.tab.respViewerShown() {
 		t.Fatalf("setup: the response viewer is still shown")
 	}
-	if rig.tab.RespCtxOpen {
+	if rig.tab.RespCtx.Open {
 		t.Errorf("the response viewer is gone (response saved to a file) but its context menu still counts as open, so the app keeps a popup backdrop that eats the next click")
 	}
 }

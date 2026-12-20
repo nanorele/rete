@@ -1256,7 +1256,7 @@ func TestRunnerRunsRequestScenario(t *testing.T) {
 	if r.EdgeState(s.Edges[0].ID) != StOK {
 		t.Error("edge must be marked taken")
 	}
-	if got := r.Status(); got != "Finished · 1 ok · 0 failed" {
+	if got := r.Status(); got != "Finished | 1 ok | 0 failed" {
 		t.Errorf("status = %q", got)
 	}
 
@@ -1264,7 +1264,7 @@ func TestRunnerRunsRequestScenario(t *testing.T) {
 	if rec == nil || !rec.Done || rec.Failed || rec.Stopped {
 		t.Fatalf("run record wrong: %+v", rec)
 	}
-	if rec.Seq != 1 || !strings.HasPrefix(rec.Label, "Run 1 · ") {
+	if rec.Seq != 1 || !strings.HasPrefix(rec.Label, "Run 1 | ") {
 		t.Errorf("record label = %q seq = %d", rec.Label, rec.Seq)
 	}
 	entries := r.Entries(rec)
@@ -1309,7 +1309,7 @@ func TestRunnerRecordsFailures(t *testing.T) {
 	if r.NodeState(req.ID) != StFail {
 		t.Errorf("failed request node state = %d, want StFail", r.NodeState(req.ID))
 	}
-	if got := r.Status(); got != "Finished with errors · 0 ok · 1 failed" {
+	if got := r.Status(); got != "Finished with errors | 0 ok | 1 failed" {
 		t.Errorf("status = %q", got)
 	}
 	if rec := r.LatestRun(); rec == nil || !rec.Failed {
@@ -1437,7 +1437,7 @@ func TestRunnerLoopByCount(t *testing.T) {
 	if got := r.NodeInfo(loop.ID); got != "done ×3" {
 		t.Errorf("loop info = %q, want %q", got, "done ×3")
 	}
-	if got := r.Status(); got != "Finished · 3 ok · 0 failed" {
+	if got := r.Status(); got != "Finished | 3 ok | 0 failed" {
 		t.Errorf("status = %q", got)
 	}
 }
@@ -1561,7 +1561,7 @@ func TestRunnerStepModePausesAndResumes(t *testing.T) {
 	if !r.Paused() {
 		t.Fatal("step mode must pause before the first non-start node")
 	}
-	if !strings.HasPrefix(r.Status(), "Paused · ") {
+	if !strings.HasPrefix(r.Status(), "Paused: ") {
 		t.Errorf("status = %q, want a Paused prefix", r.Status())
 	}
 
@@ -1651,7 +1651,7 @@ func TestLayoutHistoryWithRuns(t *testing.T) {
 	ed := newTestEditor()
 	ed.mode = modeHistory
 
-	rec := &RunRecord{Label: "Run 1 · 12:00:00", Seq: 1, Clock: "12:00:00", Dur: 1500 * time.Millisecond, Done: true}
+	rec := &RunRecord{Label: "Run 1 | 12:00:00", Seq: 1, Clock: "12:00:00", Dur: 1500 * time.Millisecond, Done: true}
 	ed.Runner.runs = append(ed.Runner.runs, rec)
 	ed.Runner.addEntry(rec, &RunEntry{
 		Node: "Fetch", Detail: "GET http://x", Code: 200, Status: "200 OK",
@@ -1879,7 +1879,7 @@ func TestF5HistoryPanelReadsRunStateUnderTheRunnerLock(t *testing.T) {
 	}
 	shown := false
 	for _, l := range rig.screen().panelText() {
-		if strings.HasPrefix(l, rec.Label+" · ") && strings.HasSuffix(l, "ms") {
+		if strings.HasPrefix(l, rec.Label+" | ") && strings.HasSuffix(l, "ms") {
 			shown = true
 		}
 	}
@@ -1918,7 +1918,7 @@ func TestF5RunButtonTurnsIntoStopInTheClickFrame(t *testing.T) {
 
 func TestF5HistoryEntryExpandsInTheClickFrame(t *testing.T) {
 	rig := tallRig(t)
-	rec := &RunRecord{Label: "Run 1 · 10:00:00", Seq: 1, Clock: "10:00:00", Done: true}
+	rec := &RunRecord{Label: "Run 1 | 10:00:00", Seq: 1, Clock: "10:00:00", Done: true}
 	rec.entries = []*RunEntry{{Node: "Login", Detail: "GET https://x.test", Code: 200, Status: "200 OK", OK: true, Body: "hello-body"}}
 	rig.ed.Runner.SwapHistory([]*RunRecord{rec})
 	rig.ed.mode = modeHistory

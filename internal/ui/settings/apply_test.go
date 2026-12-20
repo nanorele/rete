@@ -1,11 +1,16 @@
 package settings
 
 import (
+	"context"
 	"crypto/tls"
+	"math/bits"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -330,6 +335,9 @@ func TestApply_ClampsDefaults(t *testing.T) {
 	if PreviewMaxMB != 100 {
 		t.Errorf("PreviewMaxMB should clamp from 0 to 100, got %d", PreviewMaxMB)
 	}
+	if LinkPreviewMaxMB != 100 {
+		t.Errorf("LinkPreviewMaxMB should clamp from 0 to 100, got %d", LinkPreviewMaxMB)
+	}
 	if DefaultMethod != "GET" {
 		t.Errorf("empty DefaultMethod should default to GET, got %q", DefaultMethod)
 	}
@@ -517,4 +525,159 @@ func TestScaleMetricAppliesUIScaleToBothUnits(t *testing.T) {
 	if m := ScaleMetric(unit.Metric{PxPerDp: 2, PxPerSp: 2}, s); m.PxPerDp != 2 || m.PxPerSp != 2 {
 		t.Errorf("unset sizes must leave the metric alone, got %+v", m)
 	}
+}
+
+func exhaustedDial(context.Context, string, string) (net.Conn, error) {
+	return nil, &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("bind", syscall.Errno(10055))}
+}
+
+func TestLoadDialerPinsASourcePortWhenTheSystemRunsOut(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer func() { _ = c.Close() }()
+		}
+	}()
+	d := &loadDialer{dial: exhaustedDial, slots: make(chan struct{}, 4), timeout: 5 * time.Second}
+	var conns []net.Conn
+	seen := map[int]bool{}
+	for range 5 {
+		c, err := d.DialContext(context.Background(), "tcp", ln.Addr().String())
+		if err != nil {
+			t.Fatalf("dial with exhausted ephemeral ports: %v", err)
+		}
+		port := c.LocalAddr().(*net.TCPAddr).Port
+		if port < loadPortLow || port > loadPortHigh || seen[port] {
+			t.Fatalf("source port %d must be a fresh one from %d..%d", port, loadPortLow, loadPortHigh)
+		}
+		seen[port] = true
+		conns = append(conns, c)
+	}
+	used := func() int {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		n := 0
+		for _, w := range d.used {
+			n += bits.OnesCount64(w)
+		}
+		return n
+	}
+	if used() < 5 {
+		t.Errorf("pinned ports are tracked: %d", used())
+	}
+	before := used()
+	for _, c := range conns {
+		_ = c.Close()
+		_ = c.Close()
+	}
+	if used() != before-5 {
+		t.Errorf("closing a connection returns its port: %d -> %d", before, used())
+	}
+}
+
+func TestLoadDialerRetriesARefusedConnectionAFewTimes(t *testing.T) {
+	calls, refuseFirst := 0, 2
+	d := &loadDialer{slots: make(chan struct{}, 1), timeout: time.Second}
+	d.dial = func(context.Context, string, string) (net.Conn, error) {
+		calls++
+		if calls <= refuseFirst {
+			return nil, &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}
+		}
+		a, b := net.Pipe()
+		_ = b.Close()
+		return a, nil
+	}
+	start := time.Now()
+	c, err := d.DialContext(context.Background(), "tcp", "example.invalid:80")
+	if err != nil || calls != 3 {
+		t.Fatalf("a connection refused while the server catches up is retried: %v calls=%d", err, calls)
+	}
+	_ = c.Close()
+	if waited := time.Since(start); waited < loadRefusedWait {
+		t.Errorf("retries are spaced out, waited only %s", waited)
+	}
+
+	calls, refuseFirst = 0, 1<<30
+	if _, err := d.DialContext(context.Background(), "tcp", "example.invalid:80"); err == nil || !connectionRefused(err) || calls != loadRefusedTries {
+		t.Errorf("a server that keeps refusing is reported after %d attempts: %v calls=%d", loadRefusedTries, err, calls)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	d.resumeAt.Store(time.Now().Add(time.Hour).UnixNano())
+	if _, err := d.DialContext(ctx, "tcp", "example.invalid:80"); err == nil {
+		t.Error("a cancelled request does not wait out the pause")
+	}
+}
+
+func TestLoadClientKeepsOneConnectionPerWorker(t *testing.T) {
+	c, done := LoadClient(5000)
+	defer done()
+	tr, ok := c.Transport.(*http.Transport)
+	if !ok || tr == Request().Client.Transport || tr.MaxIdleConnsPerHost != 5000 || tr.MaxIdleConns != 0 || tr.DialContext == nil {
+		t.Fatalf("load client transport = %+v", c.Transport)
+	}
+	if shared, _ := Request().Client.Transport.(*http.Transport); shared.MaxIdleConnsPerHost == 5000 {
+		t.Error("the shared client is left alone")
+	}
+	if c.Jar != Request().Client.Jar || c.Timeout != Request().Client.Timeout {
+		t.Error("cookies and timeouts follow the settings")
+	}
+}
+
+func TestLoadDialerLeavesSystemPortsForOtherPrograms(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer func() { _ = c.Close() }()
+		}
+	}()
+	d := &loadDialer{dial: (&net.Dialer{Timeout: 5 * time.Second}).DialContext, slots: make(chan struct{}, 4), timeout: 5 * time.Second}
+	c1, err := d.DialContext(context.Background(), "tcp", ln.Addr().String())
+	if err != nil || d.system.Load() != 1 {
+		t.Fatalf("an ordinary dial uses a system port: %v held=%d", err, d.system.Load())
+	}
+	if _, pinned := c1.(*pinnedConn); pinned {
+		t.Error("small runs do not pin ports")
+	}
+	d.system.Store(loadSystemPorts)
+	c2, err := d.DialContext(context.Background(), "tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if port := c2.LocalAddr().(*net.TCPAddr).Port; port < loadPortLow || port > loadPortHigh {
+		t.Errorf("past the budget the run uses its own port range, got %d", port)
+	}
+	_ = c2.Close()
+	d.system.Store(1)
+	_ = c1.Close()
+	_ = c1.Close()
+	if d.system.Load() != 0 {
+		t.Errorf("closing returns the system port to the budget: %d", d.system.Load())
+	}
+	for i := range d.used {
+		d.used[i] = ^uint64(0)
+	}
+	d.system.Store(loadSystemPorts)
+	c3, err := d.DialContext(context.Background(), "tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatalf("with the own range used up the run falls back to system ports: %v", err)
+	}
+	_ = c3.Close()
 }

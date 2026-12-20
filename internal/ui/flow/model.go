@@ -299,7 +299,7 @@ func (n *Node) summaryText() string {
 			s = "repeat " + strconv.Itoa(c) + "×"
 		}
 		if d := strings.TrimSpace(n.DelayEd.Text()); d != "" && d != "0" {
-			s += " · " + d + " ms"
+			s += " | " + d + " ms"
 		}
 		return s
 	case KindDelay:
@@ -391,7 +391,7 @@ func (n *Node) bodySource() (*widget.Editor, string) {
 		case "urlencoded":
 			return &n.BodyEd, "key=value per line"
 		case "form":
-			return &n.BodyEd, "field=value · file=@path"
+			return &n.BodyEd, "field=value | file=@path"
 		}
 		return &n.BodyEd, "request body"
 	case KindGQLRequest:

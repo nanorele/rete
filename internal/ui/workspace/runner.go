@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -149,22 +150,22 @@ func (t *RequestTab) EnsureRun() *RequestRunner {
 func (t *RequestTab) runnerStatusText() string {
 	r := t.EnsureRun()
 	if e := r.errText(); e != "" {
-		return "Multiple · cannot run: " + e
+		return "Multiple | cannot run: " + e
 	}
 	if !r.started {
-		return "Multiple · ready to start"
+		return "Multiple | ready to start"
 	}
 	snap := r.snapshot()
 	if r.running.Load() {
 		if r.plannedN > 0 {
-			return "Multiple · running " + strconv.FormatInt(snap.completed, 10) + "/" + strconv.Itoa(r.plannedN)
+			return "Multiple | running " + strconv.FormatInt(snap.completed, 10) + "/" + strconv.Itoa(r.plannedN)
 		}
-		return "Multiple · running · " + strconv.FormatInt(snap.completed, 10) + " done"
+		return "Multiple | running | " + strconv.FormatInt(snap.completed, 10) + " done"
 	}
 	if r.endedAtStopped() {
-		return "Multiple · stopped at " + strconv.FormatInt(snap.completed, 10)
+		return "Multiple | stopped at " + strconv.FormatInt(snap.completed, 10)
 	}
-	return "Multiple · finished " + strconv.FormatInt(snap.completed, 10) + " in " + snap.elapsed.Round(time.Millisecond).String()
+	return "Multiple | finished " + strconv.FormatInt(snap.completed, 10) + " in " + snap.elapsed.Round(time.Millisecond).String()
 }
 
 func runToggleSized(gtx layout.Context, th *material.Theme, clk *widget.Clickable, label string, on bool) layout.Dimensions {
@@ -250,7 +251,13 @@ func splitValues(s string) []string {
 	return out
 }
 
+const (
+	runFreeMemoryFrom  = 512
+	runFreeMemoryAfter = 3 * time.Second
+)
+
 type runSpec struct {
+	client      *http.Client
 	method      string
 	urlTmpl     string
 	headers     [][2]string
@@ -494,7 +501,11 @@ func runOnceSpec(ctx context.Context, s *runSpec, env map[string]string) (int, t
 	if err != nil {
 		return 0, time.Since(start), false
 	}
-	resp, err := settings.Request().Client.Do(req)
+	client := s.client
+	if client == nil {
+		client = settings.Request().Client
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return 0, time.Since(start), false
 	}
@@ -591,11 +602,14 @@ func (t *RequestTab) StartRun(parent context.Context, win *app.Window, baseEnv m
 	r.setErr("")
 	r.showConfig = false
 
-	workers := atoiDefault(r.WorkEditor.Text(), 4, 1)
-	delay := time.Duration(atoiDefault(r.DelayEditor.Text(), 0, 0)) * time.Millisecond
+	workers := min(atoiDefault(r.WorkEditor.Text(), 4, 1), RunMaxWorkers)
+	delay := time.Duration(min(atoiDefault(r.DelayEditor.Text(), 0, 0), RunMaxDelayMs)) * time.Millisecond
 	iters := atoiDefault(r.IterEditor.Text(), 100, 1)
-	durSec := atoiDefault(r.DurEditor.Text(), 10, 1)
+	durSec := min(atoiDefault(r.DurEditor.Text(), 10, 1), RunMaxDurationSec)
 	mode := r.Mode
+	if mode == runByIterations {
+		workers = min(workers, iters)
+	}
 
 	r.resetCounters()
 	r.userStop.Store(false)
@@ -620,6 +634,7 @@ func (t *RequestTab) StartRun(parent context.Context, win *app.Window, baseEnv m
 	r.running.Store(true)
 	r.mu.Unlock()
 	finished := make(chan struct{})
+	client, closeIdle := settings.LoadClient(workers)
 
 	go func() {
 		tk := time.NewTicker(100 * time.Millisecond)
@@ -647,12 +662,17 @@ func (t *RequestTab) StartRun(parent context.Context, win *app.Window, baseEnv m
 			close(finished)
 			cancel()
 			win.Invalidate()
+			if workers >= runFreeMemoryFrom {
+				time.AfterFunc(runFreeMemoryAfter, debug.FreeOSMemory)
+			}
 		}()
 
 		if err := spec.loadBody(); err != nil {
 			r.setErr(err.Error())
 			return
 		}
+		spec.client = client
+		defer closeIdle()
 
 		work := make(chan int)
 		var wg sync.WaitGroup

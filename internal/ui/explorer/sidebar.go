@@ -246,14 +246,14 @@ func (s *Section) layoutProfileRow(gtx layout.Context, p *profileRow) layout.Dim
 							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 								txt := p.Data.Engine.Label()
 								if tabs > 0 {
-									txt += " · " + strconv.Itoa(tabs)
+									txt += " | " + strconv.Itoa(tabs)
 								}
 								c := mutedOn(bg)
 								if running {
 									c = goodOn(bg)
 								}
 								if p.Data.Proxy.Active() {
-									txt = "proxy · " + txt
+									txt = "proxy: " + txt
 								}
 								return label(th, unit.Sp(10), txt, c).Layout(gtx)
 							}),

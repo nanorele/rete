@@ -31,7 +31,6 @@ type rig struct {
 	now time.Time
 
 	title      string
-	bugURL     string
 	settings   bool
 	onSettings func()
 }
@@ -67,7 +66,7 @@ func (rg *rig) gtx() layout.Context {
 func (rg *rig) frame() layout.Dimensions {
 	rg.now = rg.now.Add(16 * time.Millisecond)
 	gtx := rg.gtx()
-	dims := rg.b.Layout(gtx, rg.th, rg.win, rg.title, rg.bugURL, rg.settings, rg.onSettings)
+	dims := rg.b.Layout(gtx, rg.th, rg.win, rg.title, rg.settings, rg.onSettings)
 	rg.r.Frame(gtx.Ops)
 	return dims
 }
@@ -164,11 +163,16 @@ func TestSettingsButtonClickWithNilCallback(t *testing.T) {
 	rg.frames(2)
 }
 
-func TestBugButtonClickWithEmptyURL(t *testing.T) {
+func TestMCPButtonClickDoesNotToggle(t *testing.T) {
 	rg := newRig(t, 900)
+	calls := 0
+	rg.b.MCP.OnToggle = func() { calls++ }
 	rg.frames(2)
-	rg.b.BugReportBtn.Click()
+	rg.b.MCP.Btn.Click()
 	rg.frames(2)
+	if calls != 0 {
+		t.Fatalf("calls=%d", calls)
+	}
 }
 
 func TestNetBadgeToggleAndCancel(t *testing.T) {
@@ -409,7 +413,7 @@ func TestWindowButtonHoverStates(t *testing.T) {
 		{"maximize", func() bool { return rg.b.BtnMaximize.Hovered() }},
 		{"close", func() bool { return rg.b.BtnClose.Hovered() }},
 		{"settings", func() bool { return rg.b.SettingsBtn.Hovered() }},
-		{"bug", func() bool { return rg.b.BugReportBtn.Hovered() }},
+		{"mcp", func() bool { return rg.b.MCP.Btn.Hovered() }},
 	}
 	seen := map[string]bool{}
 	for x := float32(2); x < 900; x += 2 {
@@ -502,7 +506,7 @@ func TestBar_Layout_DefaultTitleAndNilWin(t *testing.T) {
 	}()
 
 	gtx := makeGtx(800, 30)
-	dim := b.Layout(gtx, th, nil, "", "", false, nil)
+	dim := b.Layout(gtx, th, nil, "", false, nil)
 	if dim.Size.X != 800 {
 		t.Errorf("expected width 800, got %d", dim.Size.X)
 	}
@@ -516,7 +520,7 @@ func TestBar_Layout_WithTitleAndActiveSettings(t *testing.T) {
 	b := &Bar{}
 
 	gtx := makeGtx(800, 30)
-	b.Layout(gtx, th, nil, "MyApp", "https://example.com/bugs", true, func() {})
+	b.Layout(gtx, th, nil, "MyApp", true, func() {})
 }
 
 func TestBar_Layout_NarrowWindow(t *testing.T) {
@@ -524,10 +528,10 @@ func TestBar_Layout_NarrowWindow(t *testing.T) {
 	b := &Bar{}
 
 	gtx := makeGtx(200, 30)
-	b.Layout(gtx, th, nil, "T", "", false, nil)
+	b.Layout(gtx, th, nil, "T", false, nil)
 
 	gtx2 := makeGtx(50, 30)
-	b.Layout(gtx2, th, nil, "T", "", false, nil)
+	b.Layout(gtx2, th, nil, "T", false, nil)
 }
 
 func TestBar_Layout_MaximizedStateAffectsIcon(t *testing.T) {
@@ -535,11 +539,11 @@ func TestBar_Layout_MaximizedStateAffectsIcon(t *testing.T) {
 	b := &Bar{Maximized: true}
 
 	gtx := makeGtx(800, 30)
-	b.Layout(gtx, th, nil, "x", "", false, nil)
+	b.Layout(gtx, th, nil, "x", false, nil)
 
 	b.Maximized = false
 	gtx = makeGtx(800, 30)
-	b.Layout(gtx, th, nil, "x", "", false, nil)
+	b.Layout(gtx, th, nil, "x", false, nil)
 }
 
 func TestBar_layoutBtn_AllKinds(t *testing.T) {
@@ -593,15 +597,16 @@ func TestBar_layoutSettingsBtn_NilOnToggle(t *testing.T) {
 	b.layoutSettingsBtn(gtx, th, nil, false, nil)
 }
 
-func TestBar_layoutBugBtn_EmptyURL(t *testing.T) {
+func TestBar_layoutMCPBtn_States(t *testing.T) {
 	th := newTheme()
 	b := &Bar{}
-
-	gtx := makeGtx(100, 30)
-	b.layoutBugBtn(gtx, th, "")
-
-	gtx2 := makeGtx(100, 30)
-	b.layoutBugBtn(gtx2, th, "https://example.com")
+	b.layoutMCPBtn(makeGtx(100, 30), th, nil, 0)
+	b.MCP.On = true
+	b.MCP.URL = "http://127.0.0.1:1/mcp"
+	b.MCP.PopupOpen = true
+	b.layoutMCPBtn(makeGtx(100, 30), th, nil, 0)
+	b.MCP.Err = "port in use"
+	b.layoutMCPBtn(makeGtx(100, 30), th, nil, 0)
 }
 
 func TestBar_DoubleClickTimingFields(t *testing.T) {
@@ -631,7 +636,7 @@ func TestBar_Layout_RepeatedFrames(t *testing.T) {
 
 	for i := 0; i < 5; i++ {
 		gtx := makeGtx(800, 30)
-		b.Layout(gtx, th, nil, "Frame", "https://x", i%2 == 0, func() {})
+		b.Layout(gtx, th, nil, "Frame", i%2 == 0, func() {})
 	}
 }
 
@@ -651,12 +656,12 @@ func TestBar_Layout_NetBadge(t *testing.T) {
 	}()
 
 	gtx := makeGtx(900, 30)
-	b.Layout(gtx, th, nil, "App", "https://x", false, nil)
+	b.Layout(gtx, th, nil, "App", false, nil)
 
 	b.NetActive = false
 	b.NetPaused = true
 	gtx2 := makeGtx(900, 30)
-	b.Layout(gtx2, th, nil, "App", "https://x", false, nil)
+	b.Layout(gtx2, th, nil, "App", false, nil)
 
 	_ = toggled
 	_ = canceled
@@ -672,7 +677,7 @@ func TestSettingsStaysReachableWhenBarIsNarrow(t *testing.T) {
 		rg.release(x, 15)
 	}
 	if calls == 0 {
-		t.Fatal("the Settings button must stay clickable on a narrow title bar (it was covered by Report Bug and the window buttons)")
+		t.Fatal("the Settings button must stay clickable on a narrow title bar (it was covered by the MCP and window buttons)")
 	}
 }
 
@@ -719,7 +724,7 @@ func TestTextButtonsGrowWithTheUITextSize(t *testing.T) {
 			Metric:      unit.Metric{PxPerDp: 1, PxPerSp: sp},
 			Constraints: layout.Exact(image.Pt(1280, 30)),
 		}
-		for _, label := range []string{"Settings", "Report Bug"} {
+		for _, label := range []string{"Settings", "MCP"} {
 			text := widgets.MeasureTextWidth(gtx, th, unit.Sp(12), font.Font{}, label)
 			got := textBtnWidth(gtx, th, label)
 			if need := text + 16 + 6; got < need {
@@ -856,7 +861,8 @@ func TestTitleBarTextIsReadableInEveryTheme(t *testing.T) {
 			{"close glyph on the hovered close button", theme.ContrastRatio(theme.CloseHoverFg, theme.CloseHover), 4.5},
 			{"active Settings label", theme.ContrastRatio(theme.AccentText, theme.Bg), 4.5},
 			{"active Settings label, hovered", theme.ContrastRatio(theme.AccentText, theme.BgHover), 4.5},
-			{"hovered Report Bug label", theme.ContrastRatio(theme.DangerText, theme.BgHover), 4.5},
+			{"MCP error text on the popup", theme.ContrastRatio(theme.DangerText, theme.BgMenu), 4.5},
+			{"active MCP label, hovered", theme.ContrastRatio(theme.AccentText, theme.BgHover), 4.5},
 			{"title", theme.ContrastRatio(theme.FgMuted, theme.Bg), 4.5},
 			{"network-limit dot", theme.ContrastRatio(theme.AccentMark, theme.Bg), 3},
 			{"network-limit cancel glyph, hovered", theme.ContrastRatio(theme.CloseHoverFg, theme.CloseHover), 3},

@@ -62,6 +62,11 @@ type textCore struct {
 	selEnd     int
 	dragActive bool
 
+	ctxTag     bool
+	ctxPending bool
+	ctxPos     image.Point
+	ctxOrigin  menuOrigin
+
 	dragPos      image.Point
 	dragPosValid bool
 

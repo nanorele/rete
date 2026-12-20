@@ -877,6 +877,24 @@ func easyjsonBd887cf1DecodeReteInternalPersist2(in *jlexer.Lexer, out *TabState)
 			} else {
 				out.RespRatioSaved = float32(in.Float32())
 			}
+		case "req_table":
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.ReqTable = bool(in.Bool())
+			}
+		case "resp_table":
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.RespTable = bool(in.Bool())
+			}
+		case "last_active":
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.LastActive = int64(in.Int64())
+			}
 		case "req_wrap_enabled":
 			if in.IsNull() {
 				in.Skip()
@@ -1205,6 +1223,24 @@ func easyjsonBd887cf1DecodeReteInternalPersist2(in *jlexer.Lexer, out *TabState)
 				} else {
 					out.RespRatioSaved = float32(in.Float32())
 				}
+			case "req_table":
+				if in.IsNull() {
+					in.Skip()
+				} else {
+					out.ReqTable = bool(in.Bool())
+				}
+			case "resp_table":
+				if in.IsNull() {
+					in.Skip()
+				} else {
+					out.RespTable = bool(in.Bool())
+				}
+			case "last_active":
+				if in.IsNull() {
+					in.Skip()
+				} else {
+					out.LastActive = int64(in.Int64())
+				}
 			case "req_wrap_enabled":
 				if in.IsNull() {
 					in.Skip()
@@ -1530,6 +1566,21 @@ func easyjsonBd887cf1EncodeReteInternalPersist2(out *jwriter.Writer, in TabState
 		const prefix string = ",\"req_wrap_enabled\":"
 		out.RawString(prefix)
 		out.Bool(bool(*in.ReqWrapEnabled))
+	}
+	if in.ReqTable {
+		const prefix string = ",\"req_table\":"
+		out.RawString(prefix)
+		out.Bool(bool(in.ReqTable))
+	}
+	if in.RespTable {
+		const prefix string = ",\"resp_table\":"
+		out.RawString(prefix)
+		out.Bool(bool(in.RespTable))
+	}
+	if in.LastActive != 0 {
+		const prefix string = ",\"last_active\":"
+		out.RawString(prefix)
+		out.Int64(int64(in.LastActive))
 	}
 	if in.CollectionID != "" {
 		const prefix string = ",\"collection_id\":"

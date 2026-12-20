@@ -174,6 +174,7 @@ func TestImportDroppedData(t *testing.T) {
 }
 
 func TestRevealLinkedNode(t *testing.T) {
+	setupTestConfigDir(t)
 	ui := NewAppUI()
 	col := &collections.ParsedCollection{
 		ID: "col1",
@@ -261,6 +262,7 @@ func TestRelinkTabs(t *testing.T) {
 }
 
 func TestScheduleCollectionFlush(t *testing.T) {
+	setupTestConfigDir(t)
 	ui := NewAppUI()
 	col := &collections.ParsedCollection{ID: "c1"}
 	ui.markCollectionDirty(col)
@@ -270,6 +272,7 @@ func TestScheduleCollectionFlush(t *testing.T) {
 }
 
 func TestBuildStateSnapshot(t *testing.T) {
+	setupTestConfigDir(t)
 	ui := NewAppUI()
 	tab := workspace.NewRequestTab("test")
 	tab.Method = "POST"
@@ -3137,7 +3140,7 @@ func TestLiveAppSections(t *testing.T) {
 func seedExplorer(t *testing.T, netOpen bool) {
 	t.Helper()
 	work := profile.Profile{ID: "p-work", Name: "Work account", Color: profile.Colors[0], Engine: engine.Chrome}
-	shop := profile.Profile{ID: "p-shop", Name: "Shop · DE proxy", Color: profile.Colors[1], Engine: engine.Firefox,
+	shop := profile.Profile{ID: "p-shop", Name: "Shop - DE proxy", Color: profile.Colors[1], Engine: engine.Firefox,
 		Proxy: forward.Proxy{Enabled: true, Scheme: forward.SchemeSOCKS5, Host: "de.proxy.example", Port: 1080, User: "user", Pass: "secret"}}
 	test := profile.Profile{ID: "p-test", Name: "Clean test", Color: profile.Colors[2], Engine: engine.Edge}
 	if err := profile.SaveState(profile.State{
@@ -3615,7 +3618,7 @@ func TestMenusOfATabCloseWhenAnotherTabBecomesActive(t *testing.T) {
 	draw := func() { rig.frame(func(gtx layout.Context) { u.layoutApp(gtx) }) }
 	draw()
 	a.MethodListOpen = true
-	a.RespCtxOpen = true
+	a.RespCtx.Open = true
 	draw()
 	if !u.popupOpen {
 		t.Fatal("setup: an open tab menu must count as a popup")
@@ -3628,8 +3631,8 @@ func TestMenusOfATabCloseWhenAnotherTabBecomesActive(t *testing.T) {
 	}
 	u.ActiveIdx = 0
 	draw()
-	if a.MethodListOpen || a.RespCtxOpen {
-		t.Errorf("coming back to the tab its menus are open again (method=%v response=%v): they must close when the tab is left", a.MethodListOpen, a.RespCtxOpen)
+	if a.MethodListOpen || a.RespCtx.Open {
+		t.Errorf("coming back to the tab its menus are open again (method=%v response=%v): they must close when the tab is left", a.MethodListOpen, a.RespCtx.Open)
 	}
 }
 
@@ -3707,7 +3710,7 @@ func respTab(ui *AppUI) *workspace.RequestTab {
 	tab.URLInput.SetText("https://api.example.com/v2/users/search?page=2&limit=50")
 	tab.ReqEditor.SetText("{\n  \"query\": \"alice\",\n  \"filters\": {\"active\": true}\n}")
 	tab.RespEditor.SetText("{\n  \"users\": [\n    {\"id\": 1, \"name\": \"alice\"}\n  ],\n  \"count\": 1\n}")
-	tab.Status = "200 OK · 1.2 KB · 231 ms"
+	tab.Status = "200 OK | 1.2 KB | 231 ms"
 	tab.AddHeader("Authorization", "Bearer abcdef")
 	tab.HeadersExpanded = true
 	return tab
@@ -9177,5 +9180,148 @@ func TestWindowModeChangesAreIgnoredBeforeTheWindowIsShown(t *testing.T) {
 	}
 	if _, changed := nextWindowMode(app.Maximized, app.Maximized, true, false); changed {
 		t.Error("an unchanged mode must not ask for a save")
+	}
+}
+
+func stubMinimized(t *testing.T, v bool) {
+	t.Helper()
+	prev := minimizedWindow
+	minimizedWindow = func(uintptr) bool { return v }
+	t.Cleanup(func() { minimizedWindow = prev })
+}
+
+func TestRunFramelessDrainsStalledTasksInOrderAndSaves(t *testing.T) {
+	rig := newUIRig(t, image.Pt(800, 600))
+	ui := rig.ui
+	stubMinimized(t, false)
+
+	ui.runFrameless()
+	if ui.frameless {
+		t.Fatal("an idle window must not switch to frameless mode")
+	}
+
+	col := colWithID("frameless-col")
+	var order []int
+	for i := 0; i < 3; i++ {
+		ui.postUI(func() {
+			order = append(order, i)
+			if i == 1 {
+				ui.saveState()
+				ui.markCollectionDirty(col)
+			}
+		})
+	}
+	ui.runFrameless()
+	if len(order) != 0 || ui.frameless {
+		t.Fatalf("tasks ran before a frame could take them: %v", order)
+	}
+
+	ui.uiTaskMu.Lock()
+	ui.uiTaskSince = time.Now().Add(-2 * uiFramelessDelay)
+	ui.uiTaskMu.Unlock()
+	ui.runFrameless()
+	if len(order) != 3 || order[0] != 0 || order[1] != 1 || order[2] != 2 {
+		t.Fatalf("order = %v, want [0 1 2]", order)
+	}
+	if !ui.frameless {
+		t.Fatal("frameless mode was not latched")
+	}
+
+	ui.saveMarkedAt = time.Now().Add(-2 * stateSaveDebounce)
+	ui.dirtyCollections[col.ID].last = time.Now().Add(-2 * collectionSaveDebounce)
+	ui.runFrameless()
+	waitBackgroundSaves(ui)
+	if ui.saveNeeded || len(ui.dirtyCollections) != 0 {
+		t.Fatalf("saves still pending: state=%v collections=%d", ui.saveNeeded, len(ui.dirtyCollections))
+	}
+	if _, err := os.Stat(persist.StateFilePath()); err != nil {
+		t.Errorf("state not written: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(persist.CollectionsDir(), col.ID+".json")); err != nil {
+		t.Errorf("collection not written: %v", err)
+	}
+
+	ui.runFrameless()
+	ui.drainUITasks()
+	if len(order) != 3 {
+		t.Errorf("tasks ran again: %v", order)
+	}
+}
+
+func TestRunFramelessMinimizedRunsAtOnce(t *testing.T) {
+	rig := newUIRig(t, image.Pt(800, 600))
+	ui := rig.ui
+	stubMinimized(t, true)
+
+	ran := 0
+	ui.postUI(func() { ran++ })
+	ui.runFrameless()
+	if ran != 1 || !ui.frameless {
+		t.Fatalf("ran = %d, frameless = %v", ran, ui.frameless)
+	}
+	ui.postUI(func() { ran++ })
+	stubMinimized(t, false)
+	ui.runFrameless()
+	if ran != 2 {
+		t.Fatalf("a latched frameless window must keep draining, ran = %d", ran)
+	}
+}
+
+func TestPostUIWaitingTracksOldestTask(t *testing.T) {
+	rig := newUIRig(t, image.Pt(800, 600))
+	ui := rig.ui
+	if ui.uiTasksWaiting(0) {
+		t.Fatal("an empty queue is not waiting")
+	}
+	ui.postUI(func() {})
+	first := ui.uiTaskSince
+	ui.postUI(func() {})
+	if !ui.uiTaskSince.Equal(first) {
+		t.Error("a later task moved the oldest timestamp")
+	}
+	if !ui.uiTasksWaiting(0) || ui.uiTasksWaiting(time.Hour) {
+		t.Error("uiTasksWaiting does not compare against the oldest task")
+	}
+	ui.drainUITasks()
+	if !ui.uiTaskSince.IsZero() || ui.uiTasksWaiting(0) {
+		t.Error("draining did not reset the queue clock")
+	}
+}
+
+func TestTableMenuClosesOnOutsideClick(t *testing.T) {
+	rig := newUIRig(t, image.Pt(1200, 700))
+	u := rig.ui
+	u.TabBar = tabbar.NewStrip()
+	tab := workspace.NewRequestTab("table")
+	u.Tabs = append(u.Tabs, tab)
+	u.ActiveIdx = 0
+	t.Cleanup(func() {
+		tab.CancelRequest()
+		tab.MarkClosed()
+	})
+	draw := func() { rig.frame(func(gtx layout.Context) { u.layoutApp(gtx) }) }
+	draw()
+	for _, open := range []*bool{&tab.RespTable.MenuOpen, &tab.ReqTable.MenuOpen} {
+		*open = true
+		draw()
+		if !u.popupOpen || !tab.ContextMenuOpen() {
+			t.Fatal("an open table menu must count as a popup")
+		}
+		pos := f32.Pt(300, 400)
+		rig.r.Queue(
+			pointer.Event{Kind: pointer.Move, Position: pos, Source: pointer.Mouse},
+			pointer.Event{Kind: pointer.Press, Position: pos, Buttons: pointer.ButtonPrimary, Source: pointer.Mouse},
+			pointer.Event{Kind: pointer.Release, Position: pos, Source: pointer.Mouse},
+		)
+		draw()
+		draw()
+		if *open || tab.ContextMenuOpen() {
+			t.Error("a left click outside the table menu must close it")
+		}
+	}
+	tab.RespTable.MenuOpen, tab.ReqTable.MenuOpen = true, true
+	tab.CloseContextMenus()
+	if tab.RespTable.MenuOpen || tab.ReqTable.MenuOpen {
+		t.Error("CloseContextMenus must close the table menus")
 	}
 }

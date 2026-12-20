@@ -136,6 +136,8 @@ type Runner struct {
 	running  bool
 	paused   bool
 	stepMode bool
+	noStep   bool
+	skipStep bool
 	stepCh   chan struct{}
 	status   string
 	nodeSt   map[string]int
@@ -521,6 +523,7 @@ func (r *Runner) Start(parent context.Context, win *app.Window, s *Scenario, act
 	}
 	r.running = true
 	r.paused = false
+	r.noStep, r.skipStep = r.skipStep, false
 	r.status = "Running..."
 	r.nodeSt = make(map[string]int)
 	r.nodeInfo = make(map[string]string)
@@ -529,7 +532,7 @@ func (r *Runner) Start(parent context.Context, win *app.Window, s *Scenario, act
 	r.runSeq++
 	clock := time.Now().Format("15:04:05")
 	rec := &RunRecord{
-		Label: "Run " + strconv.Itoa(r.runSeq) + " · " + clock,
+		Label: "Run " + strconv.Itoa(r.runSeq) + " | " + clock,
 		Seq:   r.runSeq,
 		Clock: clock,
 	}
@@ -575,13 +578,13 @@ func (r *Runner) Start(parent context.Context, win *app.Window, s *Scenario, act
 		waitStep := func(n *execNode) {
 			r.mu.Lock()
 			ch := r.stepCh
-			if !r.stepMode || n.kind == KindStart {
+			if !r.stepMode || r.noStep || n.kind == KindStart {
 				r.mu.Unlock()
 				return
 			}
 			r.drainStepLocked()
 			r.paused = true
-			r.status = "Paused · " + n.name
+			r.status = "Paused: " + n.name
 			r.mu.Unlock()
 			win.Invalidate()
 			select {
@@ -682,7 +685,7 @@ func (r *Runner) Start(parent context.Context, win *app.Window, s *Scenario, act
 				case rr.hasResp:
 					ent.Status = strconv.Itoa(rr.status) + " " + http.StatusText(rr.status)
 					if rr.errMsg != "" {
-						ent.Status += " · " + rr.errMsg
+						ent.Status += " | " + rr.errMsg
 					}
 					body := rr.body
 					if len(body) > maxHistoryBody {
@@ -833,7 +836,7 @@ func (r *Runner) Start(parent context.Context, win *app.Window, s *Scenario, act
 		r.stepCh = nil
 		rec.Done = true
 		rec.Dur = time.Since(started)
-		counts := " · " + strconv.Itoa(okReq) + " ok · " + strconv.Itoa(failReq) + " failed"
+		counts := " | " + strconv.Itoa(okReq) + " ok | " + strconv.Itoa(failReq) + " failed"
 		switch {
 		case ctx.Err() != nil:
 			r.status = "Stopped" + counts

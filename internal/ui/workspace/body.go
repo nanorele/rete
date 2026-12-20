@@ -313,7 +313,7 @@ func (t *RequestTab) layoutBinaryBody(gtx layout.Context, th *material.Theme, wi
 						paint.FillShape(gtx.Ops, bg, clip.Rect{Max: size}.Op())
 						label := "Choose a file..."
 						if t.BinaryFilePath != "" {
-							label = filepath.Base(t.BinaryFilePath) + "  ·  " + formatSize(t.BinaryFileSize)
+							label = filepath.Base(t.BinaryFilePath) + "  |  " + formatSize(t.BinaryFileSize)
 						}
 						lbl := widgets.MonoLabel(th, unit.Sp(11), label)
 						if t.BinaryFilePath == "" {
@@ -401,7 +401,7 @@ func formFilePicker(gtx layout.Context, th *material.Theme, p *FormDataPart) lay
 		widgets.PaintBorder1px(gtx, size, theme.Border)
 		label := "Choose a file..."
 		if p.FilePath != "" {
-			label = filepath.Base(p.FilePath) + "  ·  " + formatSize(p.FileSize)
+			label = filepath.Base(p.FilePath) + "  |  " + formatSize(p.FileSize)
 		}
 		lbl := widgets.MonoLabel(th, unit.Sp(11), label)
 		if p.FilePath == "" {

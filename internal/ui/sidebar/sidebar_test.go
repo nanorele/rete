@@ -1904,6 +1904,7 @@ func TestSidebarRig_ScrollWheelMovesLists(t *testing.T) {
 
 func TestSidebarRig_StickyHeadersRenderWhenScrolled(t *testing.T) {
 	rig := newSideRig(t, image.Pt(260, 300))
+	*rig.host.EnvsExpanded = false
 	root := rig.addCollection("Col")
 	folder := mkNode("folder", true)
 	folder.Expanded = true
@@ -3814,6 +3815,42 @@ func TestStickyBandComposition(t *testing.T) {
 				t.Errorf("First=%d: innermost sticky header = %q, want parent %q",
 					first, deepest.Name, visible[first].Parent.Name)
 			}
+		}
+	}
+}
+
+func TestStickyMaxRowsBoundedByArea(t *testing.T) {
+	host, cleanup := newTestHost()
+	defer cleanup()
+	host.Settings = &model.AppSettings{StickyMaxLines: 5}
+	for _, tc := range []struct{ h, want int }{{0, 0}, {20, 0}, {37, 0}, {71, 0}, {72, 1}, {120, 3}, {1000, 5}} {
+		gtx := layout.Context{Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}, Constraints: layout.Exact(image.Pt(240, tc.h))}
+		if got := stickyMaxRows(gtx, host); got != tc.want {
+			t.Errorf("h=%d: stickyMaxRows = %d, want %d", tc.h, got, tc.want)
+		}
+	}
+}
+
+func TestStickyBandHiddenInTinyArea(t *testing.T) {
+	host, cleanup, visible := stickyAnchorHost(t, 12)
+	defer cleanup()
+	host.Settings = &model.AppSettings{StickyMaxLines: 5}
+
+	r := new(input.Router)
+	for _, h := range []int{48, 60, 70} {
+		host.ColList.Position.First = len(visible) - 1
+		host.ColList.Position.Offset = 0
+		ops := new(op.Ops)
+		gtx := layout.Context{
+			Ops:         ops,
+			Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
+			Constraints: layout.Exact(image.Pt(240, h)),
+			Source:      r.Source(),
+		}
+		Layout(gtx, host)
+		r.Frame(gtx.Ops)
+		if len(host.StickyRows) != 0 || *host.StickyBandH != 0 {
+			t.Errorf("h=%d: sticky band pinned %d rows (%dpx) in a section too small to hold it", h, len(host.StickyRows), *host.StickyBandH)
 		}
 	}
 }

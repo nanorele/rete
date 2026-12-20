@@ -381,6 +381,9 @@ func (t *RequestTab) layoutGraphQLResponsePane(gtx layout.Context, th *material.
 									return toggleSquareBtn(gtx, &t.SearchBtn, widgets.IconSearch, th, t.RespSearch.Open)
 								}),
 								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+									return toggleSquareBtn(gtx, &t.TableBtn, widgets.IconTable, th, t.TableEnabled)
+								}),
+								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 									return toggleSquareBtn(gtx, &t.WrapBtn, iconWrap, th, t.WrapEnabled)
 								}),
 								layout.Rigid(func(gtx layout.Context) layout.Dimensions {

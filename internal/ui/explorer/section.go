@@ -582,7 +582,7 @@ func (s *Section) layoutNetBar(gtx layout.Context, rt *runtime) layout.Dimension
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				gtx.Constraints.Max.X = min(gtx.Constraints.Max.X, gtx.Dp(unit.Dp(220)))
 				gtx.Constraints.Min.X = 0
-				l := label(th, unit.Sp(12), "Network · "+name, textOn(bar))
+				l := label(th, unit.Sp(12), "Network: "+name, textOn(bar))
 				l.Font.Weight = font.Bold
 				return l.Layout(gtx)
 			}),

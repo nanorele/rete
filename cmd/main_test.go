@@ -86,9 +86,6 @@ func TestAppMetadata(t *testing.T) {
 	if appTitle == "" {
 		t.Error("appTitle must not be empty")
 	}
-	if bugReportURL == "" {
-		t.Error("bugReportURL must not be empty")
-	}
 }
 
 func TestApplyDebugFlagEnablesLogOnlyWhenAsked(t *testing.T) {

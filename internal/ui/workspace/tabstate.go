@@ -3,6 +3,7 @@ package workspace
 import (
 	"os"
 	"sort"
+	"time"
 
 	"rete/internal/model"
 	"rete/internal/persist"
@@ -49,6 +50,11 @@ func TabFromState(ts persist.TabState) *RequestTab {
 	rt.respRatioSaved = ts.RespRatioSaved
 	if ts.ReqWrapEnabled != nil {
 		rt.ReqWrapEnabled = *ts.ReqWrapEnabled
+	}
+	rt.ReqTableEnabled = ts.ReqTable
+	rt.TableEnabled = ts.RespTable
+	if ts.LastActive > 0 {
+		rt.LastActive = time.Unix(ts.LastActive, 0)
 	}
 	rt.PendingColID = ts.CollectionID
 	rt.PendingNodePath = ts.NodePath
@@ -182,6 +188,9 @@ func StateFromTab(rt *RequestTab) persist.TabState {
 		ReqRatioSaved:    rt.reqRatioSaved,
 		RespRatioSaved:   rt.respRatioSaved,
 		ReqWrapEnabled:   &reqWrap,
+		ReqTable:         rt.ReqTableEnabled,
+		RespTable:        rt.TableEnabled,
+		LastActive:       unixOrZero(rt.LastActive),
 		BodyType:         src.bodyType.PostmanMode(),
 		BinaryPath:       src.binaryPath,
 	}
@@ -287,4 +296,11 @@ func opcodeToString(op ws.Opcode) string {
 		return "BIN"
 	}
 	return "TEXT"
+}
+
+func unixOrZero(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.Unix()
 }

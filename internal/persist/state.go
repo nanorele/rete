@@ -37,6 +37,9 @@ type TabState struct {
 	ReqRatioSaved    float32         `json:"req_ratio_saved,omitempty"`
 	RespRatioSaved   float32         `json:"resp_ratio_saved,omitempty"`
 	ReqWrapEnabled   *bool           `json:"req_wrap_enabled,omitempty"`
+	ReqTable         bool            `json:"req_table,omitempty"`
+	RespTable        bool            `json:"resp_table,omitempty"`
+	LastActive       int64           `json:"last_active,omitempty"`
 	CollectionID     string          `json:"collection_id,omitempty"`
 	NodePath         []int           `json:"node_path,omitempty"`
 	BodyType         string          `json:"body_type,omitempty"`

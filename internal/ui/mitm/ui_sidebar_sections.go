@@ -57,9 +57,9 @@ func (s *UIState) secTLS() []layout.Widget {
 
 	caState := "not installed"
 	if installed {
-		caState = "loaded · trusted"
+		caState = "loaded, trusted"
 	} else if ca != nil {
-		caState = "loaded · not trusted"
+		caState = "loaded, not trusted"
 	}
 
 	rows := []layout.Widget{
@@ -423,7 +423,7 @@ func (s *UIState) secMR() []layout.Widget {
 				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							lbl := material.Label(s.host.Theme, unit.Sp(10), m.Type+" · "+m.Area)
+							lbl := material.Label(s.host.Theme, unit.Sp(10), m.Type+" | "+m.Area)
 							lbl.Color = theme.FgMuted
 							return lbl.Layout(gtx)
 						}),

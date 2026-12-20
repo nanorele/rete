@@ -318,7 +318,7 @@ func btnFill(gtx layout.Context, th *material.Theme, clk *widget.Clickable, labe
 func (s *UIState) secTargets() []layout.Widget {
 	targets := s.Proxy.Targets.Snapshot()
 	rows := []layout.Widget{
-		s.secHeader(&s.SecTargetsHdr, "Targets · reverse proxy", strconv.Itoa(len(targets)), &s.SecTargetsOpen),
+		s.secHeader(&s.SecTargetsHdr, "Targets: reverse proxy", strconv.Itoa(len(targets)), &s.SecTargetsOpen),
 	}
 	if !s.SecTargetsOpen {
 		return rows
@@ -415,7 +415,7 @@ func (s *UIState) targetRow(t TargetView) layout.Widget {
 										if t.Status == StatusError && t.LastErr != "" {
 											status = "error: " + t.LastErr
 										}
-										lbl := material.Label(s.host.Theme, unit.Sp(10), status+" · "+strconv.FormatInt(t.Requests, 10)+" req · "+HostsLine(t.Domain))
+										lbl := material.Label(s.host.Theme, unit.Sp(10), status+" | "+strconv.FormatInt(t.Requests, 10)+" req | "+HostsLine(t.Domain))
 										lbl.Color = theme.FgMuted
 										lbl.MaxLines = 1
 										lbl.Truncator = "…"

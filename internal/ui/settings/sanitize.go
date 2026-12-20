@@ -84,6 +84,13 @@ func Sanitize(s model.AppSettings) model.AppSettings {
 	if s.PreviewMaxMB > 500 {
 		s.PreviewMaxMB = 500
 	}
+	s.TabAutoClose = model.NormalizeTabAutoClose(s.TabAutoClose)
+	if s.LinkPreviewMaxMB < 1 {
+		s.LinkPreviewMaxMB = 100
+	}
+	if s.LinkPreviewMaxMB > 1024 {
+		s.LinkPreviewMaxMB = 1024
+	}
 	if s.SyntaxHighlightMaxMB < 1 {
 		s.SyntaxHighlightMaxMB = 100
 	}

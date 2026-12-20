@@ -409,7 +409,7 @@ func (rig *respBodyRig) linePos(line, x int) (int, int) {
 func (rig *respBodyRig) waitDecoded(t *testing.T) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
-	for rig.tab.ImgPreview.loading {
+	for rig.tab.RespCtx.Preview.loading {
 		if time.Now().After(deadline) {
 			t.Fatal("image preview never finished decoding")
 		}
@@ -431,12 +431,12 @@ func TestResponseContextMenuPreviewFlow(t *testing.T) {
 	if got := v.SelectedText(); got != b64 {
 		t.Fatalf("double-click inside the value must select it whole, got %q", got)
 	}
-	if tab.RespCtxOpen {
+	if tab.RespCtx.Open {
 		t.Fatal("left clicks must not open the context menu")
 	}
 
 	rig.press(pointer.ButtonSecondary, x, y)
-	if !tab.RespCtxOpen {
+	if !tab.RespCtx.Open {
 		t.Fatal("right-click on the selected value must open the context menu")
 	}
 	if got := v.SelectedText(); got != b64 {
@@ -446,17 +446,17 @@ func TestResponseContextMenuPreviewFlow(t *testing.T) {
 		t.Fatal("an image payload must enable Preview")
 	}
 
-	tab.RespCtxPreviewBtn.Click()
+	tab.RespCtx.PreviewBtn.Click()
 	rig.frame()
-	if tab.RespCtxOpen {
+	if tab.RespCtx.Open {
 		t.Error("choosing an item must close the menu")
 	}
-	if !tab.ImgPreview.Open {
+	if !tab.RespCtx.Preview.Open {
 		t.Fatal("Preview must open the image overlay")
 	}
 	rig.waitDecoded(t)
-	p := &tab.ImgPreview
-	if p.errText != "" || p.natural != image.Pt(20, 12) || !strings.HasPrefix(p.info, "PNG · 20 × 12") {
+	p := &tab.RespCtx.Preview
+	if p.errText != "" || p.natural != image.Pt(20, 12) || !strings.HasPrefix(p.info, "PNG | 20 × 12") {
 		t.Fatalf("preview state: err=%q natural=%v info=%q", p.errText, p.natural, p.info)
 	}
 	if got := v.SelectedText(); got != b64 {
@@ -477,7 +477,7 @@ func TestResponseContextMenuPreviewFlow(t *testing.T) {
 	}
 
 	rig.press(pointer.ButtonSecondary, x, y)
-	tab.RespCtxPreviewBtn.Click()
+	tab.RespCtx.PreviewBtn.Click()
 	rig.frame()
 	rig.waitDecoded(t)
 	if !p.Open {
@@ -492,7 +492,7 @@ func TestResponseContextMenuPreviewFlow(t *testing.T) {
 	}
 
 	rig.press(pointer.ButtonSecondary, x, y)
-	tab.RespCtxPreviewBtn.Click()
+	tab.RespCtx.PreviewBtn.Click()
 	rig.frame()
 	rig.waitDecoded(t)
 	rig.press(pointer.ButtonPrimary, rig.size.X-21, 19)
@@ -504,7 +504,7 @@ func TestResponseContextMenuPreviewFlow(t *testing.T) {
 	}
 
 	rig.press(pointer.ButtonSecondary, x, y)
-	tab.RespCtxPreviewBtn.Click()
+	tab.RespCtx.PreviewBtn.Click()
 	rig.frame()
 	rig.waitDecoded(t)
 	tab.RespEditor.SetText("{}")
@@ -521,28 +521,28 @@ func TestResponseContextMenuWithoutImage(t *testing.T) {
 
 	x, y := rig.linePos(1, 150)
 	rig.press(pointer.ButtonSecondary, x, y)
-	if !tab.RespCtxOpen {
+	if !tab.RespCtx.Open {
 		t.Fatal("right-click must open the context menu")
 	}
 	if !previewItem(t, tab).Disabled {
 		t.Error("Preview must be disabled when there is nothing to preview")
 	}
-	tab.RespCtxPreviewBtn.Click()
+	tab.RespCtx.PreviewBtn.Click()
 	rig.frame()
-	if tab.ImgPreview.Open {
+	if tab.RespCtx.Preview.Open {
 		t.Error("a disabled Preview must not open the overlay")
 	}
 	rig.press(pointer.ButtonSecondary, x, y)
-	if !tab.RespCtxOpen {
+	if !tab.RespCtx.Open {
 		t.Fatal("right-click must reopen the context menu")
 	}
 	if s, e := v.SelectionRange(); s != e {
 		t.Errorf("right-click on an ordinary value must not select anything, got %q", v.text[s:e])
 	}
 
-	tab.RespCtxSelAllBtn.Click()
+	tab.RespCtx.SelAllBtn.Click()
 	rig.frame()
-	if tab.RespCtxOpen {
+	if tab.RespCtx.Open {
 		t.Error("choosing an item must close the menu")
 	}
 	if got := v.SelectedText(); got != v.Text() {
@@ -558,16 +558,16 @@ func TestRightClickSelectsUnselectedImageValue(t *testing.T) {
 	if got := rig.tab.RespEditor.SelectedText(); got != b64 {
 		t.Fatalf("right-click inside an unselected base64 value must select it, got %q", got)
 	}
-	if !rig.tab.RespCtxOpen || previewItem(t, rig.tab).Disabled {
+	if !rig.tab.RespCtx.Open || previewItem(t, rig.tab).Disabled {
 		t.Error("the menu must open with Preview enabled")
 	}
 }
 
 func previewItem(t *testing.T, tab *RequestTab) widgets.MenuItem {
 	t.Helper()
-	for _, it := range tab.respContextItems() {
+	for _, it := range tab.RespCtx.items() {
 		if it.Label == "Preview" {
-			if it.Icon != widgets.IconGallery || it.Click != &tab.RespCtxPreviewBtn {
+			if it.Icon != widgets.IconGallery || it.Click != &tab.RespCtx.PreviewBtn {
 				t.Errorf("Preview must carry the gallery icon and its own click target")
 			}
 			return it

@@ -1108,7 +1108,7 @@ func TestNodeSummary(t *testing.T) {
 		{
 			"loop with delay",
 			mkNode(KindLoop, 0, 0, func(n *Node) { n.DelayEd.SetText("250") }),
-			"repeat 3× · 250 ms",
+			"repeat 3× | 250 ms",
 		},
 		{
 			"loop over source",

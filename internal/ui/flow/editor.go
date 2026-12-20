@@ -847,7 +847,7 @@ func (ed *Editor) ToggleRun(host *Host) {
 	ed.syncFrameEnvs(host)
 	ed.note = ""
 	if warns := ed.validateScenario(); len(warns) > 0 {
-		ed.note = warnNote + strings.Join(warns, " · ")
+		ed.note = warnNote + strings.Join(warns, "; ")
 	}
 	w, h := ed.defSizes()
 	var env map[string]string
@@ -864,7 +864,7 @@ func (ed *Editor) refreshWarnNote() {
 		return
 	}
 	if warns := ed.validateScenario(); len(warns) > 0 {
-		ed.note = warnNote + strings.Join(warns, " · ")
+		ed.note = warnNote + strings.Join(warns, "; ")
 	} else {
 		ed.note = ""
 	}
@@ -3438,7 +3438,7 @@ func (ed *Editor) drawViewBadges(gtx layout.Context, th *material.Theme, size im
 	ed.fitBadge = badge("fit view", &ed.fitBadge)
 	ed.zoomBadge = image.Rectangle{}
 	if ed.zoom < 0.999 || ed.zoom > 1.001 {
-		ed.zoomBadge = badge("zoom "+itoa(int(ed.zoom*100+0.5))+"% · reset", &ed.zoomBadge)
+		ed.zoomBadge = badge("zoom "+itoa(int(ed.zoom*100+0.5))+"% | reset", &ed.zoomBadge)
 	}
 }
 
@@ -3805,9 +3805,9 @@ func (ed *Editor) drawNode(gtx layout.Context, th *material.Theme, n *Node) {
 	ed.drawText(gtx, th, image.Pt(x+padX, y+int(float32(gtx.Dp(unit.Dp(28)))*ed.zoom)), w-padX*2, ed.csp(10), n.Summary(), theme.FgMuted)
 
 	if isLoop {
-		endLbl := "iteration end · ×"
+		endLbl := "iteration end: ×"
 		if src := strings.TrimSpace(n.LoopSrcEd.Text()); src != "" {
-			endLbl = "iteration end · each " + src
+			endLbl = "iteration end: each " + src
 		} else {
 			cnt, _ := loopIterations(n.CountEd.Text())
 			endLbl += strconv.Itoa(cnt)

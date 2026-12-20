@@ -40,13 +40,16 @@ type Log struct {
 	file     *os.File
 	paused   bool
 	loaded   bool
+	ready    chan struct{}
 	clears   uint64
 	onChange func()
 }
 
 func New(path string) *Log {
-	return &Log{path: path, index: make(map[uint64]int), changed: make(map[int]struct{}), nextID: 1}
+	return &Log{path: path, index: make(map[uint64]int), changed: make(map[int]struct{}), nextID: 1, ready: make(chan struct{})}
 }
+
+func (l *Log) WaitLoaded() { <-l.ready }
 
 func (l *Log) OnChange(fn func()) {
 	l.mu.Lock()
@@ -65,12 +68,16 @@ func (l *Log) notify() {
 
 func (l *Log) Load() {
 	l.mu.Lock()
-	if l.loaded || l.path == "" {
-		l.loaded = true
+	if l.loaded {
 		l.mu.Unlock()
 		return
 	}
 	l.loaded = true
+	defer close(l.ready)
+	if l.path == "" {
+		l.mu.Unlock()
+		return
+	}
 	path := l.path
 	clears := l.clears
 	var size int64

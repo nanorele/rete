@@ -10,7 +10,8 @@ import (
 func (ui *AppUI) layoutTitleBar(gtx layout.Context) layout.Dimensions {
 	ui.wireNetTitlebar()
 	ui.wireMITMTitlebar()
-	return ui.TitleBar.Layout(gtx, ui.Theme, ui.Window, ui.Title, ui.BugReportURL, ui.SettingsOpen, ui.toggleSettings)
+	ui.wireMCPTitlebar()
+	return ui.TitleBar.Layout(gtx, ui.Theme, ui.Window, ui.Title, ui.SettingsOpen, ui.toggleSettings)
 }
 
 func (ui *AppUI) toggleSettings() {

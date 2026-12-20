@@ -263,6 +263,9 @@ func fullTabState() TabState {
 		LayoutMode:       2,
 		HeaderSplitRatio: 0.3,
 		ReqWrapEnabled:   boolPtr(true),
+		ReqTable:         true,
+		RespTable:        true,
+		LastActive:       1700000000,
 		CollectionID:     "col-1",
 		NodePath:         []int{1, 2, 3},
 		BodyType:         "raw",
@@ -829,7 +832,7 @@ func TestDecodeCaseInsensitiveContainerBranches(t *testing.T) {
 		decodeInto(t, []byte(upperKeys(`{"headers":[{"key":"a","value":"b"}],"node_path":[5],`+
 			`"form_parts":[{"key":"f"}],"url_encoded":[{"key":"u"}],"cookies":[{"key":"c"}],`+
 			`"ws":{"subprotocols":["s"],"saved_sends":[{"name":"n"}]},"auth":{"type":"bearer"},`+
-			`"gql":{"query":"q"},"req_wrap_enabled":false}`)), &got)
+			`"gql":{"query":"q"},"req_wrap_enabled":false,"req_table":false,"resp_table":true,"last_active":7}`)), &got)
 		if len(got.Headers) != 1 || got.Headers[0].Key != "a" {
 			t.Errorf("headers = %+v", got.Headers)
 		}
@@ -850,6 +853,12 @@ func TestDecodeCaseInsensitiveContainerBranches(t *testing.T) {
 		}
 		if got.ReqWrapEnabled == nil || *got.ReqWrapEnabled {
 			t.Errorf("req_wrap_enabled = %v", got.ReqWrapEnabled)
+		}
+		if got.ReqTable || !got.RespTable {
+			t.Errorf("table flags = %v %v", got.ReqTable, got.RespTable)
+		}
+		if got.LastActive != 7 {
+			t.Errorf("last_active = %d", got.LastActive)
 		}
 	})
 

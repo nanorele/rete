@@ -1561,6 +1561,11 @@ func TestEditorRig_IntSteppers(t *testing.T) {
 			func(e *Editor) *widget.Clickable { return &e.PreviewMaxInc },
 			func(e *Editor) int { return e.Draft.PreviewMaxMB },
 			func(e *Editor, v int) { e.Draft.PreviewMaxMB = v }, 100, 1, 500, 1},
+		{"LinkPreviewMaxMB",
+			func(e *Editor) *widget.Clickable { return &e.LinkPreviewDec },
+			func(e *Editor) *widget.Clickable { return &e.LinkPreviewInc },
+			func(e *Editor) int { return e.Draft.LinkPreviewMaxMB },
+			func(e *Editor, v int) { e.Draft.LinkPreviewMaxMB = v }, 100, 1, 1024, 1},
 		{"SyntaxHighlightMaxMB",
 			func(e *Editor) *widget.Clickable { return &e.SyntaxHLMaxDec },
 			func(e *Editor) *widget.Clickable { return &e.SyntaxHLMaxInc },
@@ -2309,5 +2314,109 @@ func TestEditorFlagsAnInvalidProxyUnderTheField(t *testing.T) {
 	rig.e.ProxyEditor.SetText("")
 	if problem := rig.e.proxyProblem(); problem != "" {
 		t.Errorf("an empty proxy is flagged: %q", problem)
+	}
+}
+
+func TestEditorRig_TabAutoCloseSelector(t *testing.T) {
+	rig := newEditorRig(t, image.Pt(1000, 4000))
+	rig.e.Category = 0
+	rig.frames(2)
+	for i, opt := range model.TabAutoCloseOptions {
+		rig.clickN(&rig.e.TabAutoCloseSel, 1)
+		if !rig.e.TabAutoCloseOpen {
+			t.Fatalf("option %d: clicking the selector must open the list", i)
+		}
+		rig.clickN(&rig.e.TabAutoCloseItems[i], 1)
+		if rig.e.Draft.TabAutoClose != opt.Value || rig.e.TabAutoCloseOpen {
+			t.Fatalf("option %d: draft = %q open=%v, want %q and closed", i, rig.e.Draft.TabAutoClose, rig.e.TabAutoCloseOpen, opt.Value)
+		}
+	}
+	if tabAutoCloseLabel("") != "2 weeks" || tabAutoCloseLabel("off") != "never" {
+		t.Error("labels")
+	}
+
+	sx, sy := float32(-1), float32(-1)
+	for y := float32(0); y < 4000 && sx < 0; y += 6 {
+		for _, x := range []float32{260, 300, 340} {
+			rig.r.Queue(pointer.Event{Kind: pointer.Move, Position: f32.Pt(x, y), Source: pointer.Mouse})
+			rig.frame()
+			if rig.e.TabAutoCloseSel.Hovered() {
+				sx, sy = x, y+2
+				break
+			}
+		}
+	}
+	if sx < 0 {
+		t.Fatal("selector not found on the page")
+	}
+	click := func(x, y float32) {
+		rig.r.Queue(
+			pointer.Event{Kind: pointer.Move, Position: f32.Pt(x, y), Source: pointer.Mouse},
+			pointer.Event{Kind: pointer.Press, Position: f32.Pt(x, y), Source: pointer.Mouse, Buttons: pointer.ButtonPrimary},
+		)
+		rig.frame()
+		rig.r.Queue(pointer.Event{Kind: pointer.Release, Position: f32.Pt(x, y), Source: pointer.Mouse})
+		rig.frames(2)
+	}
+	click(sx, sy)
+	if !rig.e.TabAutoCloseOpen {
+		t.Fatal("a real click opens the list")
+	}
+	click(sx, sy)
+	if rig.e.TabAutoCloseOpen {
+		t.Error("clicking the selector again closes the list instead of reopening it")
+	}
+	click(sx, sy)
+	click(900, sy+600)
+	if rig.e.TabAutoCloseOpen {
+		t.Error("a click outside closes the list")
+	}
+	click(sx, sy)
+	iy := float32(-1)
+	for y := sy + 10; y < sy+400; y += 3 {
+		rig.r.Queue(pointer.Event{Kind: pointer.Move, Position: f32.Pt(sx, y), Source: pointer.Mouse})
+		rig.frame()
+		if rig.e.TabAutoCloseItems[3].Hovered() {
+			iy = y
+			break
+		}
+	}
+	if iy < 0 {
+		t.Fatal("the list items are not under the pointer below the selector")
+	}
+	click(sx, iy)
+	if rig.e.Draft.TabAutoClose != model.TabAutoCloseOptions[3].Value || rig.e.TabAutoCloseOpen {
+		t.Errorf("clicking a list item picks it: %q open=%v", rig.e.Draft.TabAutoClose, rig.e.TabAutoCloseOpen)
+	}
+	click(sx, sy)
+	rig.r.Queue(key.Event{Name: key.NameEscape, State: key.Press})
+	rig.frames(2)
+	if rig.e.TabAutoCloseOpen {
+		t.Error("escape closes the list")
+	}
+	if rig.closes != 0 {
+		t.Errorf("escape on the open list must not close settings: closes=%d", rig.closes)
+	}
+}
+
+func TestEditorTabAutoCloseRoundTrip(t *testing.T) {
+	cur := model.DefaultSettings()
+	cur.TabAutoClose = "1d"
+	cur.TabAutoCloseUnsaved = true
+	e := NewEditor(cur)
+	if !e.TabAutoCloseUnsaved.Value || e.Draft.TabAutoClose != "1d" {
+		t.Fatal("NewEditor seeds the auto-close settings")
+	}
+	e.TabAutoCloseUnsaved.Value = false
+	e.Draft.TabAutoClose = "1m"
+	host := &Host{Current: &cur, OnSave: func() {}}
+	e.Apply(host)
+	if cur.TabAutoCloseUnsaved || cur.TabAutoClose != "1m" {
+		t.Errorf("Apply writes them back: %q %v", cur.TabAutoClose, cur.TabAutoCloseUnsaved)
+	}
+	e.TabAutoCloseUnsaved.Value = true
+	e.Reset()
+	if e.TabAutoCloseUnsaved.Value || e.Draft.TabAutoClose != model.TabAutoCloseDefault {
+		t.Error("Reset restores the defaults")
 	}
 }

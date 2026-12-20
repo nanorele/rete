@@ -162,7 +162,7 @@ func TestAuditCA_NoCAOnDiskReportsNotGeneratedNotInstalled(t *testing.T) {
 	}
 	ls := rig.labels()
 	if _, ok := findLabel(ls, "not installed"); !ok {
-		for _, bad := range []string{"loaded · trusted", "loaded · not trusted"} {
+		for _, bad := range []string{"loaded, trusted", "loaded, not trusted"} {
 			if _, found := findLabel(ls, bad); found {
 				t.Errorf("TLS / CA header reads %q although this profile has no CA", bad)
 			}

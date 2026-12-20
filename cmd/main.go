@@ -14,7 +14,6 @@ import (
 )
 
 const appTitle = "Rete Beta"
-const bugReportURL = "https://github.com/nanorele/rete/issues/new"
 const debugFlag = "--debug"
 
 func main() {
@@ -27,7 +26,6 @@ func main() {
 	go func() {
 		uiApp := ui.NewAppUI()
 		uiApp.Title = appTitle
-		uiApp.BugReportURL = bugReportURL
 		applyStartupArgs(uiApp, os.Args[1:])
 		if err := uiApp.Run(); err != nil {
 			os.Exit(1)

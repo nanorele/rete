@@ -660,6 +660,7 @@ func (v *RequestEditor) totalRunes() int {
 }
 
 func (v *RequestEditor) invalidateRuneCaches() {
+	v.textGen++
 	v.noWrapCache.valid = false
 	v.runesCacheDirty = true
 	v.asciiKnown = false
@@ -1042,6 +1043,7 @@ func (s RequestEditorStyle) Layout(gtx layout.Context) layout.Dimensions {
 	}
 	v.Click.Add(gtx.Ops)
 	event.Op(gtx.Ops, v)
+	event.Op(gtx.Ops, &v.ctxTag)
 	key.InputHintOp{Tag: v, Hint: key.HintText}.Add(gtx.Ops)
 
 	if pad > 0 {
@@ -1086,6 +1088,12 @@ func (s RequestEditorStyle) Layout(gtx layout.Context) layout.Dimensions {
 			v.dragPos = ev.Position
 			v.dragPosValid = true
 		}
+		hasSel = v.selStart != v.selEnd
+		v.blinkStart = gtx.Now
+		v.pushIMEState(gtx)
+	}
+
+	if v.pumpContextPress(gtx, v, pad, charAdv, exactLineH, innerW, s.Wrap) {
 		hasSel = v.selStart != v.selEnd
 		v.blinkStart = gtx.Now
 		v.pushIMEState(gtx)

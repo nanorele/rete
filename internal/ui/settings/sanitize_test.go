@@ -164,6 +164,21 @@ func TestSanitize_PreviewMaxMB(t *testing.T) {
 	}
 }
 
+func TestSanitize_LinkPreviewMaxMB(t *testing.T) {
+	out := Sanitize(model.AppSettings{Theme: "dark", LinkPreviewMaxMB: 0})
+	if out.LinkPreviewMaxMB != 100 {
+		t.Errorf("zero LinkPreviewMaxMB → 100, got %d", out.LinkPreviewMaxMB)
+	}
+	out = Sanitize(model.AppSettings{Theme: "dark", LinkPreviewMaxMB: 5000})
+	if out.LinkPreviewMaxMB != 1024 {
+		t.Errorf("huge LinkPreviewMaxMB → 1024, got %d", out.LinkPreviewMaxMB)
+	}
+	out = Sanitize(model.AppSettings{Theme: "dark", LinkPreviewMaxMB: 7})
+	if out.LinkPreviewMaxMB != 7 {
+		t.Errorf("in-range LinkPreviewMaxMB must be kept, got %d", out.LinkPreviewMaxMB)
+	}
+}
+
 func TestSanitize_ResponseBodyPadding(t *testing.T) {
 	out := Sanitize(model.AppSettings{Theme: "dark", ResponseBodyPadding: -1})
 	if out.ResponseBodyPadding != 0 {
@@ -252,5 +267,13 @@ func TestSanitize_DefaultSidebarWidthPx(t *testing.T) {
 	out = Sanitize(model.AppSettings{Theme: "dark", DefaultSidebarWidthPx: 9999})
 	if out.DefaultSidebarWidthPx != 1000 {
 		t.Errorf("huge DefaultSidebarWidthPx → 1000, got %d", out.DefaultSidebarWidthPx)
+	}
+}
+
+func TestSanitize_TabAutoClose(t *testing.T) {
+	for in, want := range map[string]string{"": "2w", "nope": "2w", "off": "off", "3d": "3d"} {
+		if got := Sanitize(model.AppSettings{Theme: "dark", TabAutoClose: in}).TabAutoClose; got != want {
+			t.Errorf("%q -> %q, want %q", in, got, want)
+		}
 	}
 }

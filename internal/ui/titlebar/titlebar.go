@@ -8,7 +8,6 @@ import (
 
 	"rete/internal/ui/theme"
 	"rete/internal/ui/widgets"
-	"rete/internal/ui/workspace"
 
 	"github.com/nanorele/gio/app"
 	"github.com/nanorele/gio/f32"
@@ -28,11 +27,12 @@ import (
 type Bar struct {
 	compact bool
 
-	BtnClose     widget.Clickable
-	BtnMinimize  widget.Clickable
-	BtnMaximize  widget.Clickable
-	SettingsBtn  widget.Clickable
-	BugReportBtn widget.Clickable
+	BtnClose    widget.Clickable
+	BtnMinimize widget.Clickable
+	BtnMaximize widget.Clickable
+	SettingsBtn widget.Clickable
+
+	MCP MCPState
 
 	NetActive    bool
 	NetPaused    bool
@@ -188,54 +188,7 @@ func (b *Bar) layoutSettingsBtn(gtx layout.Context, th *material.Theme, win *app
 	})
 }
 
-func (b *Bar) layoutBugBtn(gtx layout.Context, th *material.Theme, bugReportURL string) layout.Dimensions {
-	btnSize := image.Pt(textBtnWidth(gtx, th, "Report Bug"), gtx.Dp(unit.Dp(30)))
-	gtx.Constraints.Min = btnSize
-	gtx.Constraints.Max = btnSize
-
-	for b.BugReportBtn.Clicked(gtx) {
-		if bugReportURL != "" {
-			go workspace.OpenFile(bugReportURL)
-		}
-	}
-
-	return b.BugReportBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		clientArea(gtx, btnSize)
-
-		bg := theme.Bg
-		if b.BugReportBtn.Hovered() {
-			bg = theme.BgHover
-		}
-		paint.FillShape(gtx.Ops, bg, clip.Rect{Max: btnSize}.Op())
-		pointer.CursorPointer.Add(gtx.Ops)
-
-		col := theme.FgMuted
-		if b.BugReportBtn.Hovered() {
-			col = theme.DangerText
-		}
-
-		layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					size := gtx.Dp(unit.Dp(16))
-					gtx.Constraints = layout.Exact(image.Pt(size, size))
-					return widgets.IconBug.Layout(gtx, col)
-				}),
-				layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					lbl := material.Label(th, unit.Sp(12), "Report Bug")
-					lbl.MaxLines = 1
-					lbl.Color = col
-					return lbl.Layout(gtx)
-				}),
-			)
-		})
-
-		return layout.Dimensions{Size: btnSize}
-	})
-}
-
-func (b *Bar) Layout(gtx layout.Context, th *material.Theme, win *app.Window, title string, bugReportURL string, settingsActive bool, onToggleSettings func()) layout.Dimensions {
+func (b *Bar) Layout(gtx layout.Context, th *material.Theme, win *app.Window, title string, settingsActive bool, onToggleSettings func()) layout.Dimensions {
 	height := gtx.Dp(unit.Dp(30))
 	gtx.Constraints.Min.Y = height
 	gtx.Constraints.Max.Y = height
@@ -274,10 +227,10 @@ func (b *Bar) Layout(gtx layout.Context, th *material.Theme, win *app.Window, ti
 	btnW := gtx.Dp(unit.Dp(46))
 	const numBtns = 3
 	rowW := btnW * numBtns
-	bugBtnW := textBtnWidth(gtx, th, "Report Bug")
+	mcpBtnW := mcpBtnWidth(gtx, th)
 	minimizeStartX := totalW - rowW
-	bugStartX := max(minimizeStartX-bugBtnW, 0)
-	leftMaxW := bugStartX
+	mcpStartX := max(minimizeStartX-mcpBtnW, 0)
+	leftMaxW := mcpStartX
 
 	if title == "" {
 		title = "Rete"
@@ -298,7 +251,7 @@ func (b *Bar) Layout(gtx layout.Context, th *material.Theme, win *app.Window, ti
 	settingsNeed := textBtnWidth(gtx, th, "Settings")
 	titleNeed := gtx.Dp(unit.Dp(12)) + titleW + gtx.Dp(unit.Dp(8))
 	if leftMaxW < titleNeed+settingsNeed {
-		bugStartX = minimizeStartX
+		mcpStartX = minimizeStartX
 		leftMaxW = max(minimizeStartX, 0)
 	}
 	showTitle := leftMaxW >= titleNeed+settingsNeed
@@ -404,10 +357,10 @@ func (b *Bar) Layout(gtx layout.Context, th *material.Theme, win *app.Window, ti
 		}
 	}
 
-	if bugStartX < minimizeStartX {
-		bugOff := op.Offset(image.Pt(bugStartX, 0)).Push(gtx.Ops)
-		b.layoutBugBtn(gtx, th, bugReportURL)
-		bugOff.Pop()
+	if mcpStartX < minimizeStartX {
+		mcpOff := op.Offset(image.Pt(mcpStartX, 0)).Push(gtx.Ops)
+		b.layoutMCPBtn(gtx, th, win, mcpStartX)
+		mcpOff.Pop()
 	}
 
 	maxKind := 1
@@ -481,9 +434,9 @@ func (b *Bar) layoutMITMBadge(gtx layout.Context, th *material.Theme) layout.Dim
 		label = "MITM off"
 	}
 	if b.MITMActive {
-		label = "MITM Active: " + b.MITMAddr + "  ·  " + itoa(b.MITMFlows) + " flows"
+		label = "MITM Active: " + b.MITMAddr + "  |  " + itoa(b.MITMFlows) + " flows"
 		if b.compact {
-			label = "MITM · " + itoa(b.MITMFlows)
+			label = "MITM: " + itoa(b.MITMFlows)
 		}
 	}
 	fill, edge, fg, dot := mitmBadgeColors(b.MITMActive, b.MITMLink && b.BtnMITM.Hovered())
